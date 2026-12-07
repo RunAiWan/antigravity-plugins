@@ -1861,6 +1861,18 @@ app.api('/api/pull', async (data) => {
   }
 }, 'POST');
 
+function formatPushError(errMsg, targetBranch = '') {
+  const raw = String(errMsg || '');
+  if (/not allowed to push code to protected branches/i.test(raw)) {
+    const label = targetBranch ? `「${targetBranch}」` : '';
+    return `受保护分支${label}不允许当前账号直接推送，请推送到临时分支后在 GitLab 提 MR 合入`;
+  }
+  if (/fetch first|non-fast-forward|Updates were rejected/i.test(raw)) {
+    return '远端分支已有新提交（non-fast-forward），请先 Fetch / Pull 或基于最新远端重新合并后再推送';
+  }
+  return raw;
+}
+
 function resolvePushArgs(curState) {
   const up = String(curState.upstream || '');
   const upBranch = up.includes('/') ? up.split('/').slice(1).join('/') : up;
@@ -1905,7 +1917,20 @@ app.api('/api/push', async (data) => {
       return { ok: true, message, state };
     }
 
-    if (curState.detached) return { ok: false, error: '当前处于 detached HEAD，无法推送' };
+    if (curState.detached) {
+      const conflictMeta = await readWorktreeConflictMeta(repoRoot).catch(() => null);
+      if (conflictMeta?.targetEnv) {
+        const targetEnv = conflictMeta.targetEnv;
+        try {
+          await runGit(repoRoot, ['push', 'origin', `HEAD:refs/heads/${targetEnv}`], 60000);
+          const state = await getRepoState(repoRoot);
+          return { ok: true, message: `已推送到 origin/${targetEnv}`, state };
+        } catch (pushErr) {
+          return { ok: false, error: formatPushError(pushErr.message, targetEnv) };
+        }
+      }
+      return { ok: false, error: '当前处于 detached HEAD，无法直接推送，请先新建或切换到分支' };
+    }
     const { needsPublish, args } = resolvePushArgs(curState);
     await runGit(repoRoot, args, 60000);
     const state = await getRepoState(repoRoot);
@@ -1914,7 +1939,7 @@ app.api('/api/push', async (data) => {
       : `已推送到远端 (${curState.currentBranch})`;
     return { ok: true, message, state };
   } catch (err) {
-    return { ok: false, error: err.message };
+    return { ok: false, error: formatPushError(err.message, targetBranch) };
   }
 }, 'POST');
 
@@ -2001,17 +2026,42 @@ app.api('/api/commit', async (data) => {
     let msg = isMerging ? '合并提交成功' : '提交成功';
     if (andPush) {
       const curState = await getRepoState(repoRoot);
-      const { needsPublish, args } = resolvePushArgs(curState);
-      await runGit(repoRoot, args, 60000);
-      msg = needsPublish
-        ? `已提交并发布分支到远端 (origin/${curState.currentBranch})`
-        : `已提交并推送到远端 (${curState.currentBranch})`;
+      if (curState.detached) {
+        const conflictMeta = await readWorktreeConflictMeta(repoRoot).catch(() => null);
+        if (conflictMeta?.targetEnv) {
+          const targetEnv = conflictMeta.targetEnv;
+          try {
+            await runGit(repoRoot, ['push', 'origin', `HEAD:refs/heads/${targetEnv}`], 60000);
+            msg = `${isMerging ? '合并提交' : '提交'}成功并推送到 origin/${targetEnv}`;
+          } catch (pushErr) {
+            const state = await getRepoState(repoRoot).catch(() => null);
+            return {
+              ok: false,
+              error: `${isMerging ? '合并提交' : '提交'}已完成，但推送失败：${formatPushError(pushErr.message, targetEnv)}`,
+              state,
+            };
+          }
+        } else {
+          const state = await getRepoState(repoRoot).catch(() => null);
+          return {
+            ok: false,
+            error: `${isMerging ? '合并提交' : '提交'}已完成，但当前处于 detached HEAD，无法直接推送，请先新建或切换到分支`,
+            state,
+          };
+        }
+      } else {
+        const { needsPublish, args } = resolvePushArgs(curState);
+        await runGit(repoRoot, args, 60000);
+        msg = needsPublish
+          ? `已提交并发布分支到远端 (origin/${curState.currentBranch})`
+          : `已提交并推送到远端 (${curState.currentBranch})`;
+      }
     }
     const state = await getRepoState(repoRoot);
     return { ok: true, message: msg, state };
   } catch (err) {
     const state = await getRepoState(repoRoot).catch(() => null);
-    return { ok: false, error: err.message, state };
+    return { ok: false, error: formatPushError(err.message), state };
   }
 }, 'POST');
 
@@ -3073,7 +3123,7 @@ app.api('/api/worktree/conflict-finish', async (data) => {
 
     return { ok: true, message: `已推送至 origin/${targetEnv}` };
   } catch (err) {
-    return { ok: false, error: err.message };
+    return { ok: false, error: formatPushError(err.message) };
   }
 }, 'POST');
 

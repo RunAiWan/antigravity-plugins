@@ -179,6 +179,25 @@
       border-color: rgba(34, 197, 94, 0.45);
       color: #bbf7d0;
     }
+    .merge-banner.ai-resolving {
+      background: rgba(59, 130, 246, 0.14);
+      border-color: rgba(96, 165, 250, 0.55);
+      color: #bfdbfe;
+    }
+    .ai-status-dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #60a5fa;
+      margin-right: 6px;
+      vertical-align: middle;
+      animation: gb-pulse 1.2s ease-in-out infinite;
+    }
+    @keyframes gb-pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.35; transform: scale(0.75); }
+    }
     .merge-banner-actions {
       display: flex;
       align-items: center;
@@ -1064,6 +1083,7 @@
       <div class="merge-banner-actions">
         <button class="btn btn-sm" id="btnViewConflicts">查看冲突</button>
         <button class="btn btn-sm btn-primary" id="btnAiResolveConflicts">AI 解决冲突</button>
+        <button class="btn btn-sm hidden" id="btnCancelAiWait" title="停止自动检测 AI 解决进度">停止等待</button>
         <button class="btn btn-sm btn-primary hidden" id="btnFinishMerge">完成合并</button>
         <button class="btn btn-sm btn-green hidden" id="btnFinishMergePush">完成并 Push</button>
         <button class="btn btn-sm btn-danger" id="btnAbortMerge">中止合并</button>
@@ -1312,6 +1332,7 @@
       wtFormOpen: false,
       wtConflictOpen: false,
       mrConflictEnvs: [],
+      aiResolvingByWs: {},
     };
 
     const $ = (id) => document.getElementById(id);
@@ -1360,11 +1381,168 @@
         if ($('btnQuickStash')) $('btnQuickStash').disabled = totalChanges === 0;
         const stashPushBtn = $('listContainer')?.querySelector('[data-act="stash-push"]');
         if (stashPushBtn) stashPushBtn.disabled = totalChanges === 0;
+        syncDetachedPushState();
+        renderAiResolveState();
       }
       if (v && activeBtn) {
         const target = typeof activeBtn === 'string' ? $(activeBtn) : activeBtn;
         if (target) target.classList.add('is-loading');
       }
+    }
+
+    function getActiveConflictTargetEnv() {
+      const repo = state.repo;
+      if (!repo) return '';
+      const activeWtObj = (repo.worktrees || []).find((w) => w.isActive);
+      return activeWtObj?.conflictTarget?.targetEnv || '';
+    }
+
+    function syncDetachedPushState() {
+      const repo = state.repo;
+      if (!repo) return;
+      const conflictTargetEnv = getActiveConflictTargetEnv();
+      const isDetachedNoTarget = Boolean(repo.detached && !conflictTargetEnv);
+      const pushBtn = $('btnPush');
+      if (pushBtn) {
+        pushBtn.disabled = state.busy || isDetachedNoTarget;
+      }
+      const commitPushBtn = $('btnCommitPush');
+      if (commitPushBtn && isDetachedNoTarget && commitPushBtn.dataset.mode !== 'publish' && commitPushBtn.dataset.mode !== 'push') {
+        commitPushBtn.disabled = true;
+      }
+    }
+
+    function getAiResolvingEntry(ws = state.activeWorkspace) {
+      const key = normalizeWsPath(ws || '');
+      return key ? state.aiResolvingByWs[key] || null : null;
+    }
+
+    let aiResolvePollTimer = null;
+
+    function stopAiResolveTracking(silent = true, ws = state.activeWorkspace) {
+      const key = normalizeWsPath(ws || '');
+      if (key && state.aiResolvingByWs[key]) {
+        delete state.aiResolvingByWs[key];
+      }
+      if (!Object.keys(state.aiResolvingByWs).length && aiResolvePollTimer) {
+        clearInterval(aiResolvePollTimer);
+        aiResolvePollTimer = null;
+      }
+      renderAiResolveState();
+      if (!silent) {
+        showToast('已停止自动等待，可随时点击「刷新」查看最新状态', 'ok');
+      }
+    }
+
+    function renderAiResolveState() {
+      const repo = state.repo;
+      const entry = getAiResolvingEntry();
+      const cCount = repo?.changes?.conflicts || 0;
+      const isMerging = Boolean(repo?.isMerging);
+      const mergeReady = Boolean(isMerging && cCount === 0);
+      const active = Boolean(entry && isMerging && !mergeReady);
+
+      const banner = $('mergeBanner');
+      const bannerText = $('mergeBannerText');
+      const btnMain = $('btnAiResolveConflicts');
+      const btnPanel = $('btnPanelAiResolve');
+      const btnCancel = $('btnCancelAiWait');
+
+      if (banner) banner.classList.toggle('ai-resolving', active);
+      if (btnCancel) btnCancel.classList.toggle('hidden', !active);
+
+      if (active) {
+        const elapsed = Math.max(0, Math.floor((Date.now() - entry.startedAt) / 1000));
+        if (bannerText) {
+          bannerText.innerHTML = `<span class="ai-status-dot"></span>AI 正在解决 ${cCount} 个冲突文件…（已耗时 ${elapsed}s，每 3 秒自动刷新）`;
+        }
+        if (btnMain) {
+          btnMain.textContent = 'AI 解决中…';
+          btnMain.disabled = true;
+          btnMain.classList.add('is-loading');
+        }
+        if (btnPanel) {
+          btnPanel.textContent = 'AI 解决中…';
+          btnPanel.disabled = true;
+          btnPanel.classList.add('is-loading');
+        }
+      } else {
+        if (btnMain) {
+          btnMain.textContent = 'AI 解决冲突';
+          btnMain.disabled = state.busy;
+          btnMain.classList.remove('is-loading');
+        }
+        if (btnPanel) {
+          btnPanel.textContent = 'AI 解决冲突';
+          btnPanel.disabled = state.busy;
+          btnPanel.classList.remove('is-loading');
+        }
+        if (bannerText && isMerging) {
+          bannerText.textContent = mergeReady
+            ? '冲突已全部解决，可直接完成合并提交'
+            : (cCount > 0
+                ? `当前正在合并，存在 ${cCount} 个冲突文件`
+                : '当前正在合并（存在冲突），请先解决冲突或中止合并');
+        }
+      }
+    }
+
+    async function pollAiResolveProgress() {
+      const ws = state.activeWorkspace;
+      const entry = getAiResolvingEntry(ws);
+      if (!entry) {
+        if (!Object.keys(state.aiResolvingByWs).length && aiResolvePollTimer) {
+          clearInterval(aiResolvePollTimer);
+          aiResolvePollTimer = null;
+        }
+        return;
+      }
+      if (Date.now() - entry.startedAt > 5 * 60 * 1000) {
+        stopAiResolveTracking(true, ws);
+        showToast('AI 解决冲突等待超时，请查看对话窗口或点击「刷新」', 'err');
+        return;
+      }
+      renderAiResolveState();
+      if (state.busy || state.polling) return;
+      try {
+        const qs = ws ? `?workspace=${encodeURIComponent(ws)}` : '';
+        const res = await apiGet(`/api/state${qs}`);
+        if (res?.ok && res.state && normalizeWsPath(ws) === normalizeWsPath(state.activeWorkspace)) {
+          const prevConflicts = state.repo?.changes?.conflicts || 0;
+          state.repo = res.state;
+          state.etag = res.state.etag || '';
+          const nextConflicts = res.state.changes?.conflicts || 0;
+          if (!res.state.isMerging || nextConflicts === 0) {
+            stopAiResolveTracking(true, ws);
+            render();
+            if (!$('conflictPanel').classList.contains('hidden')) {
+              loadConflicts(true);
+            }
+            if (res.state.isMerging && nextConflicts === 0) {
+              showToast('AI 已完成冲突解决！请确认后点击「完成合并」或「完成并 Push」', 'ok');
+            }
+          } else {
+            if (prevConflicts !== nextConflicts) {
+              render();
+              if (!$('conflictPanel').classList.contains('hidden')) {
+                loadConflicts(true);
+              }
+            } else {
+              renderAiResolveState();
+            }
+          }
+        }
+      } catch {}
+    }
+
+    function startAiResolveTracking(totalFiles) {
+      const key = normalizeWsPath(state.activeWorkspace || '');
+      if (!key) return;
+      state.aiResolvingByWs[key] = { startedAt: Date.now(), totalFiles: totalFiles || 0 };
+      if (!aiResolvePollTimer) {
+        aiResolvePollTimer = setInterval(pollAiResolveProgress, 3000);
+      }
+      renderAiResolveState();
     }
 
     async function apiGet(path) {
@@ -1601,16 +1779,29 @@
       }
       const cCount = repo.changes?.conflicts || 0;
       const mergeReady = Boolean(repo.isMerging && cCount === 0);
+      const conflictTargetEnv = getActiveConflictTargetEnv();
+      const isDetachedNoTarget = Boolean(repo.detached && !conflictTargetEnv);
+      if (!repo.isMerging || mergeReady) {
+        stopAiResolveTracking(true);
+      }
       $('mergeBanner').classList.toggle('ready', mergeReady);
       $('btnViewConflicts').classList.toggle('hidden', mergeReady);
       $('btnAiResolveConflicts').classList.toggle('hidden', mergeReady);
       $('btnFinishMerge').classList.toggle('hidden', !mergeReady);
-      $('btnFinishMergePush').classList.toggle('hidden', !mergeReady);
+      $('btnFinishMergePush').classList.toggle('hidden', !mergeReady || isDetachedNoTarget);
+      if (conflictTargetEnv) {
+        $('btnFinishMergePush').textContent = `完成并推至 ${conflictTargetEnv}`;
+        $('btnFinishMergePush').dataset.tip = `完成合并提交并推送到 origin/${conflictTargetEnv}`;
+      } else {
+        $('btnFinishMergePush').textContent = '完成并 Push';
+        $('btnFinishMergePush').dataset.tip = '完成合并提交并推送到远端';
+      }
       $('mergeBannerText').textContent = mergeReady
         ? '冲突已全部解决，可直接完成合并提交'
         : (cCount > 0
             ? `当前正在合并，存在 ${cCount} 个冲突文件`
             : '当前正在合并（存在冲突），请先解决冲突或中止合并');
+      renderAiResolveState();
       $('btnToggleMr').classList.toggle('hidden', !repo.hasMrScript);
       $('mrPkgSelect').classList.toggle('hidden', !repo.hasMods);
       const modsOpt = $('mrPkgSelect').querySelector('option[value="mods"]');
@@ -1624,14 +1815,27 @@
       const pushBtn = $('btnPush');
       pushBtn.classList.remove('btn-primary');
       pushBtn.classList.add('btn-green');
-      pushBtn.textContent = repo.ahead > 0 ? `Push ↑${repo.ahead}` : 'Push';
-      pushBtn.dataset.tip = isUnpublished
-        ? `推送并发布当前分支到远端 (origin/${repo.currentBranch})`
-        : '推送当前分支到远端';
+      if (conflictTargetEnv) {
+        pushBtn.textContent = repo.ahead > 0 ? `Push ↑${repo.ahead} → ${conflictTargetEnv}` : `Push → ${conflictTargetEnv}`;
+        pushBtn.dataset.tip = `推送当前解冲突提交到 origin/${conflictTargetEnv}`;
+      } else if (repo.detached) {
+        pushBtn.textContent = 'Push';
+        pushBtn.dataset.tip = '当前处于 detached HEAD，请先新建或切换到分支后再推送';
+      } else {
+        pushBtn.textContent = repo.ahead > 0 ? `Push ↑${repo.ahead}` : 'Push';
+        pushBtn.dataset.tip = isUnpublished
+          ? `推送并发布当前分支到远端 (origin/${repo.currentBranch})`
+          : '推送当前分支到远端';
+      }
 
       const commitOnlyBtn = $('btnCommitOnly');
       const commitPushBtn = $('btnCommitPush');
-      if (totalChanges === 0 && isUnpublished) {
+      if (isDetachedNoTarget) {
+        commitOnlyBtn.classList.remove('hidden');
+        commitPushBtn.dataset.mode = 'commit-push';
+        commitPushBtn.textContent = '提交并 Push';
+        commitPushBtn.title = '当前处于 detached HEAD，请先新建或切换到分支后再推送';
+      } else if (totalChanges === 0 && isUnpublished) {
         commitOnlyBtn.classList.add('hidden');
         commitPushBtn.dataset.mode = 'publish';
         commitPushBtn.textContent = '发布 Branch';
@@ -1644,11 +1848,16 @@
       } else {
         commitOnlyBtn.classList.remove('hidden');
         commitPushBtn.dataset.mode = 'commit-push';
-        commitPushBtn.textContent = isUnpublished ? '发布 Branch' : '提交并 Push';
-        commitPushBtn.title = isUnpublished
-          ? `提交当前更改并发布分支到远端 (origin/${repo.currentBranch})`
-          : '提交当前更改并推送到远端';
+        commitPushBtn.textContent = conflictTargetEnv
+          ? `提交并推至 ${conflictTargetEnv}`
+          : (isUnpublished ? '发布 Branch' : '提交并 Push');
+        commitPushBtn.title = conflictTargetEnv
+          ? `提交当前更改并推送到 origin/${conflictTargetEnv}`
+          : (isUnpublished
+              ? `提交当前更改并发布分支到远端 (origin/${repo.currentBranch})`
+              : '提交当前更改并推送到远端');
       }
+      syncDetachedPushState();
 
       const isSubWorktree = Boolean(
         repo.mainRepoRoot
@@ -2250,7 +2459,7 @@
               <div class="item-actions">
                 <button class="btn btn-xs" data-act="sub-fetch" ${wsAttr} data-tip="拉取子仓库远程更新">Fetch</button>
                 <button class="btn btn-xs" data-act="sub-pull" ${wsAttr} data-tip="Pull 子仓库">Pull</button>
-                <button class="btn btn-xs btn-green" data-act="sub-push" ${wsAttr} data-tip="Push 子仓库">${pushText}</button>
+                <button class="btn btn-xs btn-green" data-act="sub-push" ${wsAttr} ${sub.detached ? 'disabled' : ''} data-tip="${sub.detached ? '当前处于 detached HEAD，无法直接推送' : 'Push 子仓库'}">${pushText}</button>
                 <button class="btn btn-xs btn-amber" data-act="stash-push" ${wsAttr} ${changesTotal === 0 ? 'disabled' : ''} data-tip="一键 Stash 子仓库改动">Stash</button>
                 <button class="btn btn-xs btn-primary" data-act="sub-create" ${wsAttr} data-tip="为子仓库新建分支">+ 新建</button>
                 <button class="btn btn-xs" data-act="switch-workspace" ${wsAttr} data-tip="切为主视图管理">切入</button>
@@ -2803,7 +3012,8 @@
           `请检查上述冲突文件的 \`<<<<<<< / ======= / >>>>>>>\` 标记，结合两边语义正确解决冲突并执行 \`git add\` 暂存解决后的文件（暂不要自动 commit，除非需要我确认）。`,
         ].filter(Boolean);
         await window.sidecar.agent.sendMessage(promptLines.join('\n'));
-        showToast('已发送给 AI 解决冲突，完成后点右上角「刷新」确认状态', 'ok');
+        startAiResolveTracking(files.length);
+        showToast('已发送给 AI 解决冲突，正在每 3 秒自动检测解决进度…', 'ok');
       } catch (err) {
         showToast(err.message || '发送 AI 请求失败', 'err');
       } finally {
@@ -2823,6 +3033,7 @@
     $('btnCloseConflicts').addEventListener('click', () => $('conflictPanel').classList.add('hidden'));
     $('btnAiResolveConflicts').addEventListener('click', askAiResolveConflicts);
     $('btnPanelAiResolve').addEventListener('click', askAiResolveConflicts);
+    $('btnCancelAiWait').addEventListener('click', () => stopAiResolveTracking(false));
     async function resolveConflictSide(file, side, triggerBtn = null) {
       if (!file || !side) return;
       setBusy(true, triggerBtn);
