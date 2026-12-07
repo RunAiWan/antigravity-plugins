@@ -97,6 +97,44 @@ async function resolveCwd(workspaceInput, conversationId) {
   return homedir();
 }
 
+function getDirIdentity(dirPath) {
+  if (!dirPath) return '';
+  try {
+    const st = statSync(dirPath);
+    if (!st.isDirectory()) return '';
+    return st.ino
+      ? `${st.dev}:${st.ino}:${Math.round(st.birthtimeMs || 0)}`
+      : `birth:${Math.round(st.birthtimeMs || 0)}`;
+  } catch {
+    return '';
+  }
+}
+
+function sameDirPath(a, b) {
+  if (!a || !b) return false;
+  return process.platform === 'win32'
+    ? a.toLowerCase() === b.toLowerCase()
+    : a === b;
+}
+
+function isSessionCwdStale(session) {
+  if (!session?.cwdIdentity) return false;
+  const curId = getDirIdentity(session.cwd);
+  return !curId || curId !== session.cwdIdentity;
+}
+
+function destroySession(session) {
+  if (!session) return;
+  if (session.cleanupTimer) clearTimeout(session.cleanupTimer);
+  writeToPty(session, { type: 'kill' });
+  session.exited = true;
+  notifyWaiters(session);
+  try {
+    session.proc.kill('SIGTERM');
+  } catch {}
+  sessions.delete(session.id);
+}
+
 const sessions = new Map();
 let tabSeq = 0;
 
@@ -122,6 +160,7 @@ function pushChunk(session, base64Data) {
 
 async function createSession({ workspace, conversationId, cols = 80, rows = 24 }) {
   const cwd = await resolveCwd(workspace, conversationId);
+  const cwdIdentity = getDirIdentity(cwd);
   const id = randomUUID().slice(0, 8);
   tabSeq += 1;
   const title = basename(cwd) || `zsh-${tabSeq}`;
@@ -136,6 +175,7 @@ async function createSession({ workspace, conversationId, cols = 80, rows = 24 }
     seq: tabSeq,
     title,
     cwd,
+    cwdIdentity,
     conversationId: conversationId || '',
     proc,
     chunks: [],
@@ -213,9 +253,14 @@ app.page('/addon-fit.js', () => new Response(readFileSync(join(__dirname, 'vendo
 app.api('/api/term/list', async (data) => {
   const hasScope = Boolean(data?.workspace || data?.conversationId);
   const targetCwd = hasScope ? await resolveCwd(data.workspace, data.conversationId) : '';
+  for (const s of Array.from(sessions.values())) {
+    if (isSessionCwdStale(s)) {
+      destroySession(s);
+    }
+  }
   const list = Array.from(sessions.values())
     .filter((s) => {
-      if (targetCwd) return s.cwd === targetCwd;
+      if (targetCwd) return sameDirPath(s.cwd, targetCwd);
       if (data?.conversationId) return s.conversationId === data.conversationId;
       return true;
     })
@@ -257,6 +302,10 @@ app.api('/api/term/poll', async (data) => {
   const session = sessions.get(String(data.id || ''));
   if (!session) {
     return { ok: false, notFound: true, error: '终端会话不存在或已关闭' };
+  }
+  if (!session.exited && isSessionCwdStale(session)) {
+    destroySession(session);
+    return { ok: false, notFound: true, cwdStale: true, error: '工作区目录已重建，原终端会话已失效' };
   }
   const reqCursor = Math.max(session.baseCursor, Number(data.cursor) || 0);
   if (session.cursor <= reqCursor && !session.exited) {
@@ -315,14 +364,7 @@ app.api('/api/term/close', async (data) => {
   const id = String(data.id || '');
   const session = sessions.get(id);
   if (!session) return { ok: true };
-  if (session.cleanupTimer) clearTimeout(session.cleanupTimer);
-  session.exited = true;
-  notifyWaiters(session);
-  writeToPty(session, { type: 'kill' });
-  try {
-    session.proc.kill('SIGTERM');
-  } catch {}
-  sessions.delete(id);
+  destroySession(session);
   return { ok: true };
 }, 'POST');
 

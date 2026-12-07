@@ -566,6 +566,26 @@
             });
             if (tab.disposed || state.activeId !== tab.id) break;
             if (res.notFound) {
+              if (res.cwdStale) {
+                tab.disposed = true;
+                clearTimeout(tab.flushTimer);
+                tab.pollController = null;
+                try { tab.term.dispose(); } catch {}
+                tab.paneEl.remove();
+                state.tabs.delete(tab.id);
+                if (state.activeId === tab.id) {
+                  const first = state.tabs.keys().next().value || null;
+                  state.activeId = first;
+                }
+                renderTabs();
+                showToast('检测到目录已重建，已自动重置终端');
+                if (state.tabs.size === 0) {
+                  await createNewTab();
+                } else if (state.activeId) {
+                  activateTab(state.activeId);
+                }
+                break;
+              }
               tab.exited = true;
               renderTabs();
               break;
