@@ -172,18 +172,18 @@
       gap: 8px;
       flex-wrap: wrap;
       font-size: 12px;
-      color: #fecaca;
+      color: color-mix(in srgb, var(--gb-red) 38%, var(--gb-fg));
     }
     .merge-banner.hidden { display: none; }
     .merge-banner.ready {
       background: rgba(34, 197, 94, 0.12);
       border-color: rgba(34, 197, 94, 0.45);
-      color: #bbf7d0;
+      color: color-mix(in srgb, var(--gb-green) 42%, var(--gb-fg));
     }
     .merge-banner.ai-resolving {
       background: rgba(59, 130, 246, 0.14);
       border-color: rgba(96, 165, 250, 0.55);
-      color: #bfdbfe;
+      color: color-mix(in srgb, var(--gb-primary) 42%, var(--gb-fg));
     }
     .ai-status-dot {
       display: inline-block;
@@ -214,7 +214,7 @@
       flex-wrap: wrap;
       padding-top: 5px;
       margin-top: 2px;
-      border-top: 1px dashed rgba(255, 255, 255, 0.12);
+      border-top: 1px dashed var(--gb-border);
       font-size: 11px;
       color: var(--gb-muted);
     }
@@ -230,9 +230,9 @@
     .ai-model-dot.err { background: #f87171; box-shadow: 0 0 6px rgba(248, 113, 113, 0.55); }
     .ai-model-dot.testing { background: #60a5fa; animation: gb-pulse 1s ease-in-out infinite; }
     .ai-model-select {
-      background: rgba(15, 23, 42, 0.72);
-      color: var(--gb-text, #e2e8f0);
-      border: 1px solid rgba(148, 163, 184, 0.3);
+      background: var(--gb-card);
+      color: var(--gb-fg);
+      border: 1px solid var(--gb-border);
       border-radius: 4px;
       padding: 2px 6px;
       font-size: 11px;
@@ -249,14 +249,14 @@
       white-space: nowrap;
       max-width: 240px;
     }
-    .ai-model-status.ok { color: #86efac; }
-    .ai-model-status.err { color: #fca5a5; }
+    .ai-model-status.ok { color: color-mix(in srgb, var(--gb-green) 65%, var(--gb-fg)); }
+    .ai-model-status.err { color: color-mix(in srgb, var(--gb-red) 65%, var(--gb-fg)); }
     .ai-report-panel {
       border-color: rgba(34, 197, 94, 0.45);
     }
     .ai-report-summary {
       font-size: 11.5px;
-      color: #86efac;
+      color: color-mix(in srgb, var(--gb-green) 65%, var(--gb-fg));
       padding: 4px 8px;
       background: rgba(34, 197, 94, 0.08);
       border-radius: 4px;
@@ -285,15 +285,15 @@
     .ai-report-orig summary {
       cursor: pointer;
       user-select: none;
-      color: #fca5a5;
+      color: color-mix(in srgb, var(--gb-red) 65%, var(--gb-fg));
     }
     .ai-report-orig pre {
       margin: 4px 0 0;
       padding: 6px 8px;
       border-radius: 4px;
-      background: rgba(69, 10, 10, 0.35);
-      border: 1px solid rgba(239, 68, 68, 0.25);
-      color: #fecaca;
+      background: rgba(239, 68, 68, 0.08);
+      border: 1px solid rgba(239, 68, 68, 0.28);
+      color: color-mix(in srgb, var(--gb-red) 45%, var(--gb-fg));
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       font-size: 10.5px;
       line-height: 1.4;
@@ -342,7 +342,7 @@
     }
     .conflict-file-name {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      color: #93c5fd;
+      color: color-mix(in srgb, var(--gb-primary) 75%, var(--gb-fg));
       cursor: pointer;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -373,13 +373,13 @@
     .conflict-ours {
       background: rgba(34, 197, 94, 0.1);
       border-left: 2px solid #22c55e;
-      color: #bbf7d0;
+      color: color-mix(in srgb, var(--gb-green) 45%, var(--gb-fg));
       margin-bottom: 4px;
     }
     .conflict-theirs {
       background: rgba(59, 130, 246, 0.1);
       border-left: 2px solid #3b82f6;
-      color: #bfdbfe;
+      color: color-mix(in srgb, var(--gb-primary) 45%, var(--gb-fg));
     }
 
     /* Current branch card */
@@ -928,8 +928,8 @@
       padding: 0 8px;
       white-space: pre;
     }
-    .diff-add { background: rgba(34, 197, 94, 0.14); color: #86efac; }
-    .diff-del { background: rgba(239, 68, 68, 0.16); color: #fca5a5; }
+    .diff-add { background: rgba(34, 197, 94, 0.14); color: color-mix(in srgb, var(--gb-green) 55%, var(--gb-fg)); }
+    .diff-del { background: rgba(239, 68, 68, 0.16); color: color-mix(in srgb, var(--gb-red) 55%, var(--gb-fg)); }
     .diff-hunk { background: rgba(59, 130, 246, 0.14); color: #93c5fd; font-weight: 600; }
     .diff-meta { color: var(--gb-subtle); }
 
@@ -1095,7 +1095,7 @@
       border-radius: 5px;
       background: rgba(245, 158, 11, 0.14);
       border: 1px solid rgba(245, 158, 11, 0.4);
-      color: #fde68a;
+      color: color-mix(in srgb, var(--gb-amber) 50%, var(--gb-fg));
       font-size: 11.5px;
     }
     .mr-prompt-bar.hidden { display: none; }
@@ -1281,7 +1281,7 @@
       </div>
       <div class="mr-result hidden" id="mrResult">
         <div class="mr-links" id="mrLinks"></div>
-        <div class="mr-prompt-bar hidden" id="mrMergedBanner" style="background:rgba(34,197,94,0.12);border-color:rgba(34,197,94,0.45);color:#bbf7d0"></div>
+        <div class="mr-prompt-bar hidden" id="mrMergedBanner" style="background:rgba(34,197,94,0.12);border-color:rgba(34,197,94,0.45);color:color-mix(in srgb, var(--gb-green) 42%, var(--gb-fg))"></div>
         <div class="mr-prompt-bar hidden" id="mrResolveBar" style="background:rgba(139,92,246,0.14);border-color:rgba(139,92,246,0.45);color:#ddd6fe">
           <span id="mrResolveText">⚡ 检测到合并冲突，可拉起隔离工作树解决：</span>
           <div class="merge-banner-actions">

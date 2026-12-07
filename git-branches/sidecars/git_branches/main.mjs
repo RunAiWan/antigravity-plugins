@@ -1440,6 +1440,17 @@ function killChildTree(child) {
   try { child.kill('SIGKILL'); } catch {}
 }
 
+function decodeCliBuffer(buf) {
+  if (!Buffer.isBuffer(buf)) return String(buf || '');
+  const utf8 = buf.toString('utf8');
+  if (process.platform === 'win32' && utf8.includes('\uFFFD')) {
+    try {
+      return new TextDecoder('gbk').decode(buf);
+    } catch {}
+  }
+  return utf8;
+}
+
 function runClaudePrompt(prompt, cwd, timeoutMs = 20000, model = '', onSpawn = null) {
   return new Promise((resolve, reject) => {
     const bin = findClaudeBin();
@@ -1453,7 +1464,7 @@ function runClaudePrompt(prompt, cwd, timeoutMs = 20000, model = '', onSpawn = n
     if (process.platform === 'win32' && !/\.exe$/i.test(bin)) {
       const quoteWinArg = (s) => `"${String(s).replace(/"/g, '\\"')}"`;
       const cmdLine = [quoteWinArg(bin), ...args.map(quoteWinArg)].join(' ');
-      child = spawn('cmd.exe', ['/d', '/s', '/c', `"${cmdLine}"`], {
+      child = spawn('cmd.exe', ['/d', '/s', '/c', `"chcp 65001 >nul && ${cmdLine}"`], {
         cwd,
         windowsVerbatimArguments: true,
         windowsHide: true,
@@ -1471,8 +1482,9 @@ function runClaudePrompt(prompt, cwd, timeoutMs = 20000, model = '', onSpawn = n
     if (typeof onSpawn === 'function') {
       try { onSpawn(child); } catch {}
     }
+    const stdoutChunks = [];
+    const stderrChunks = [];
     let stdout = '';
-    let stderr = '';
     let settled = false;
     const failFast = (msg) => {
       if (settled) return;
@@ -1491,14 +1503,14 @@ function runClaudePrompt(prompt, cwd, timeoutMs = 20000, model = '', onSpawn = n
     };
 
     child.stdout.on('data', (d) => {
-      const s = d.toString('utf-8');
+      stdoutChunks.push(d);
+      const s = decodeCliBuffer(d);
       stdout += s;
       checkChannelErr(s);
     });
     child.stderr.on('data', (d) => {
-      const s = d.toString('utf-8');
-      stderr += s;
-      checkChannelErr(s);
+      stderrChunks.push(d);
+      checkChannelErr(decodeCliBuffer(d));
     });
     child.on('error', (err) => {
       if (settled) return;
@@ -1510,10 +1522,16 @@ function runClaudePrompt(prompt, cwd, timeoutMs = 20000, model = '', onSpawn = n
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (code !== 0 && !stdout.trim()) {
-        reject(new Error(stderr.trim() || `claude exited with code ${code}`));
+      const fullOut = decodeCliBuffer(Buffer.concat(stdoutChunks));
+      const fullErr = decodeCliBuffer(Buffer.concat(stderrChunks)).trim();
+      if (code !== 0 && !fullOut.trim()) {
+        if (/不是内部或外部命令|is not recognized as an internal or external command/i.test(fullErr)) {
+          reject(new Error('未检测到 claude CLI，请先安装 Claude Code 并加入 PATH'));
+        } else {
+          reject(new Error(fullErr || `claude exited with code ${code}`));
+        }
       } else {
-        resolve(stdout);
+        resolve(fullOut);
       }
     });
 
