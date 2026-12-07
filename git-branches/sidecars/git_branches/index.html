@@ -1238,7 +1238,7 @@
         </div>
         <div class="quick-btns">
           <button class="btn btn-sm hidden" id="btnBackMainWt" data-tip="一键切回主工作区及其会话窗口">🏠 回主区</button>
-          <button class="btn btn-amber btn-sm" id="btnQuickStash" title="一键 Stash 暂存当前所有改动（含未跟踪文件）">Stash</button>
+          <button class="btn btn-amber btn-sm" id="btnQuickStash" title="一键 Stash 贮藏当前所有改动（含未跟踪文件）">Stash</button>
           <button class="btn btn-primary btn-sm" id="btnToggleCreate">+ 新建</button>
         </div>
       </div>
@@ -1329,7 +1329,7 @@
         <button class="tab" data-tab="remote" id="tabRemote">远程</button>
         <button class="tab" data-tab="worktrees" id="tabWorktrees">工作树</button>
         <button class="tab" data-tab="changes" id="tabChanges">提交</button>
-        <button class="tab" data-tab="stash" id="tabStash">暂存</button>
+        <button class="tab" data-tab="stash" id="tabStash">贮藏</button>
         <button class="tab" data-tab="commits" id="tabCommits">日志</button>
       </div>
 
@@ -2245,7 +2245,7 @@
         $('commitMsg').placeholder = isMacPlatform() ? '消息（⌘Enter 提交）' : '消息（Ctrl+Enter 提交）';
       }
       $('tabChanges').textContent = totalChanges > 0 ? `提交 (${totalChanges})` : '提交';
-      $('tabStash').textContent = stashesLen > 0 ? `暂存 (${stashesLen})` : '暂存';
+      $('tabStash').textContent = stashesLen > 0 ? `贮藏 (${stashesLen})` : '贮藏';
       $('tabCommits').textContent = '日志';
 
       populateBaseSelect();
@@ -2633,11 +2633,11 @@
         const list = repo.stashes || [];
         const totalChanges = repo.changes?.total || 0;
         const topBar = `<div class="section-head">
-          <span>Stash 暂存列表 (${list.length})</span>
-          <button class="btn btn-amber btn-sm" data-act="stash-push" ${wsAttr} ${totalChanges === 0 ? 'disabled' : ''}>+ 暂存当前改动</button>
+          <span>Stash 贮藏列表 (${list.length})</span>
+          <button class="btn btn-amber btn-sm" data-act="stash-push" ${wsAttr} ${totalChanges === 0 ? 'disabled' : ''}>+ 贮藏当前改动</button>
         </div>`;
         if (!list.length) {
-          return topBar + `<div class="empty">暂无 Stash 暂存记录</div>`;
+          return topBar + `<div class="empty">暂无 Stash 贮藏记录</div>`;
         }
         return topBar + list
           .map((s) => `<div class="item">
@@ -2831,7 +2831,7 @@
               <button class="tab ${tab === 'local' ? 'active' : ''}" data-act="sub-tab" data-tab="local" ${wsAttr}>本地 (${localsLen})</button>
               <button class="tab ${tab === 'remote' ? 'active' : ''}" data-act="sub-tab" data-tab="remote" ${wsAttr}>远程 (${remotesLen})</button>
               <button class="tab ${tab === 'changes' ? 'active' : ''}" data-act="sub-tab" data-tab="changes" ${wsAttr}>${changesTotal > 0 ? `提交 (${changesTotal})` : '提交'}</button>
-              <button class="tab ${tab === 'stash' ? 'active' : ''}" data-act="sub-tab" data-tab="stash" ${wsAttr}>${stashesLen > 0 ? `暂存 (${stashesLen})` : '暂存'}</button>
+              <button class="tab ${tab === 'stash' ? 'active' : ''}" data-act="sub-tab" data-tab="stash" ${wsAttr}>${stashesLen > 0 ? `贮藏 (${stashesLen})` : '贮藏'}</button>
               <button class="tab ${tab === 'commits' ? 'active' : ''}" data-act="sub-tab" data-tab="commits" ${wsAttr}>日志</button>
             </div>
             ${commitSection}

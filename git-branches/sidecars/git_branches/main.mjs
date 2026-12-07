@@ -2585,7 +2585,7 @@ app.api('/api/stash', async (data) => {
       if (message) args.push('-m', message);
       const { stdout } = await runGit(repoRoot, args);
       const state = await getRepoState(repoRoot);
-      const tip = stdout.includes('No local changes') ? '当前工作区无改动可暂存' : '已一键 Stash 暂存当前改动';
+      const tip = stdout.includes('No local changes') ? '当前工作区无改动可贮藏' : '已一键 Stash 贮藏当前改动';
       return { ok: true, message: tip, state };
     }
     if (!ref || !/^stash@\{\d+\}$/.test(ref)) {
