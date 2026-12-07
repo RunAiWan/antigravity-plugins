@@ -1,5 +1,9 @@
 # 更新日志 (Changelog)
 
+## v1.2.1 (2026-12-07)
+- **浅色/深色主题全适配**：修复 `git-branches` 合并横幅（`.merge-banner`）、模型下拉框（`.ai-model-select`）、状态提示、Diff 高亮及冲突对比等区域在浅色模式下文字发白看不清的问题，统一采用基于 `--gb-fg` 的 `color-mix` 自适应配色。
+- **Windows 中文乱码修复**：`runClaudePrompt` 增加 `chcp 65001` 与 GBK 自动回退解码，并针对未安装 `claude` CLI 的情况给出清晰中文提示，消除 `'claude' 不是内部或外部命令` 在 Windows 下的 `` 乱码。
+
 ## v1.2.0 (2026-12-07)
 - **内置更新检测与一键升级**：`git-branches` 与 `ghostty-terminal` 打开面板后自动在后台静默检查 GitHub 最新 Release（6 小时本地缓存，离线静默跳过）；发现新版本时顶部显示 `🆕 vX.X.X` 提示按钮，点击可直接拉取更新并提示重启生效（若文件被占用或未通过 `~/.antigravity-plugins` 安装，自动复制一键更新命令到剪贴板）。
 
