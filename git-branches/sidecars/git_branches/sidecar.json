@@ -1,0 +1,21 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "display_name": "Git 分支",
+  "description": "查看当前分支、切换分支、基于本地或远程分支一键新建分支、可视化管理 Git Worktree，并查看工作区改动与最近提交。",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": true
+  },
+  "ui_config": {
+    "display_name": "Git 分支",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "Git 分支"
+      }
+    ]
+  }
+}

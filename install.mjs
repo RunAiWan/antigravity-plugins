@@ -1,0 +1,142 @@
+#!/usr/bin/env node
+/**
+ * Antigravity 插件一键安装 / 更新 / 卸载脚本（支持 macOS / Windows / Linux）
+ *
+ * 用法：
+ *   node install.mjs              # 默认软链接安装（推荐，后续 git pull 即自动更新）
+ *   node install.mjs --copy       # 复制模式安装（适合发压缩包后删除原目录）
+ *   node install.mjs --uninstall  # 卸载这两款插件
+ */
+
+import { execFileSync } from 'node:child_process';
+import {
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  rmSync,
+  rmdirSync,
+  symlinkSync,
+  unlinkSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const isWin = process.platform === 'win32';
+const args = new Set(process.argv.slice(2));
+const useCopy = args.has('--copy');
+const isUninstall = args.has('--uninstall');
+
+const PLUGINS = [
+  { dir: 'git-branches', title: 'Git 分支 & Worktree 管理' },
+  { dir: 'ghostty-terminal', title: 'Ghostty 终端面板' },
+];
+
+const geminiDir = process.env.ANTIGRAVITY_GEMINI_DIR || join(homedir(), '.gemini');
+const targetRoot = join(geminiDir, 'config', 'plugins');
+
+function entryExists(p) {
+  try {
+    lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeRemoveEntry(p) {
+  if (!entryExists(p)) return;
+  const st = lstatSync(p);
+  if (st.isSymbolicLink()) {
+    unlinkSync(p);
+    return;
+  }
+  if (isWin && st.isDirectory()) {
+    // Windows Junction 可能被识别为目录，优先 unlink / rmdir（绝不递归清空源目录）
+    try {
+      unlinkSync(p);
+      return;
+    } catch {}
+    try {
+      rmdirSync(p);
+      return;
+    } catch {}
+  }
+  rmSync(p, { recursive: true, force: true });
+}
+
+function checkCmd(cmd) {
+  try {
+    execFileSync(cmd, ['--version'], { stdio: 'ignore', timeout: 5000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+console.log('========================================');
+console.log(' Antigravity 插件管理工具 (Mac / Windows)');
+console.log('========================================');
+console.log(`目标插件目录: ${targetRoot}\n`);
+
+if (isUninstall) {
+  for (const p of PLUGINS) {
+    const dest = join(targetRoot, p.dir);
+    if (entryExists(dest)) {
+      safeRemoveEntry(dest);
+      console.log(`✅ 已卸载: ${p.dir} (${p.title})`);
+    } else {
+      console.log(`ℹ️  未安装，跳过: ${p.dir}`);
+    }
+  }
+  console.log('\n卸载完成，请重启 Antigravity 客户端生效。');
+  process.exit(0);
+}
+
+mkdirSync(targetRoot, { recursive: true });
+
+for (const p of PLUGINS) {
+  const src = resolve(__dirname, p.dir);
+  const dest = join(targetRoot, p.dir);
+
+  if (!existsSync(join(src, 'plugin.json'))) {
+    console.error(`❌ 未找到插件源码: ${src}`);
+    process.exitCode = 1;
+    continue;
+  }
+
+  if (entryExists(dest)) {
+    safeRemoveEntry(dest);
+  }
+
+  let installedMode = '';
+  if (!useCopy) {
+    try {
+      symlinkSync(src, dest, isWin ? 'junction' : 'dir');
+      installedMode = isWin ? '目录联接 (Junction)' : '软链接 (Symlink)';
+    } catch {
+      cpSync(src, dest, { recursive: true });
+      installedMode = '复制模式 (降级)';
+    }
+  } else {
+    cpSync(src, dest, { recursive: true });
+    installedMode = '复制模式';
+  }
+  console.log(`✅ 已安装: ${p.dir} (${p.title}) [${installedMode}]`);
+}
+
+console.log('\n--- 环境依赖检查 ---');
+const hasGit = checkCmd('git');
+const hasPy = checkCmd('python3') || checkCmd('python');
+console.log(`${hasGit ? '✅' : '⚠️ '} Git: ${hasGit ? '已就绪' : '未检测到 git，请先安装 Git 并加入 PATH'}`);
+console.log(
+  `${hasPy ? '✅' : '⚠️ '} Python 3: ${
+    hasPy
+      ? '已就绪（终端插件可用）'
+      : '未检测到 Python 3（Windows 使用 ghostty-terminal 终端插件前请先安装 Python 3 并加入 PATH）'
+  }`
+);
+
+console.log('\n🎉 安装完成！请重启 Antigravity 客户端（或在「自定义/插件」设置中启用）即可在右侧面板使用。');

@@ -1,0 +1,619 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+
+function resolvePortFile() {
+  if (process.platform === 'win32') {
+    const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+    return path.join(appData, 'Antigravity', 'DevToolsActivePort');
+  }
+  if (process.platform === 'linux') {
+    const cfg = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+    return path.join(cfg, 'Antigravity', 'DevToolsActivePort');
+  }
+  return path.join(os.homedir(), 'Library/Application Support/Antigravity/DevToolsActivePort');
+}
+
+const PORT_FILE = resolvePortFile();
+const INJECT_VERSION = '8';
+
+function connectWS(wsUrl) {
+  const u = new URL(wsUrl);
+  return new Promise((resolve, reject) => {
+    const sock = net.createConnection(Number(u.port), u.hostname);
+    const key = crypto.randomBytes(16).toString('base64');
+    let upgraded = false;
+    let buf = Buffer.alloc(0);
+    let nextId = 1;
+    const pending = new Map();
+
+    const timer = setTimeout(() => {
+      sock.destroy();
+      reject(new Error('WS connect timeout'));
+    }, 4000);
+
+    sock.on('connect', () => {
+      sock.write(
+        `GET ${u.pathname}${u.search} HTTP/1.1\r\n` +
+        `Host: ${u.host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
+        `Sec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+      );
+    });
+
+    sock.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      if (!upgraded) {
+        const idx = buf.indexOf('\r\n\r\n');
+        if (idx === -1) return;
+        upgraded = true;
+        clearTimeout(timer);
+        buf = buf.subarray(idx + 4);
+        resolve({
+          call(method, params = {}) {
+            const id = nextId++;
+            const payload = Buffer.from(JSON.stringify({ id, method, params }), 'utf8');
+            const mask = crypto.randomBytes(4);
+            const hdr = payload.length < 126
+              ? Buffer.from([0x81, 0x80 | payload.length])
+              : Buffer.from([0x81, 0x80 | 126, (payload.length >> 8) & 255, payload.length & 255]);
+            const masked = Buffer.alloc(payload.length);
+            for (let i = 0; i < payload.length; i++) masked[i] = payload[i] ^ mask[i & 3];
+            sock.write(Buffer.concat([hdr, mask, masked]));
+            return new Promise((res, rej) => {
+              const t = setTimeout(() => {
+                pending.delete(id);
+                rej(new Error('CDP call timeout'));
+              }, 4000);
+              pending.set(id, {
+                res: (v) => { clearTimeout(t); res(v); },
+                rej: (e) => { clearTimeout(t); rej(e); },
+              });
+            });
+          },
+          close() { sock.end(); },
+        });
+      }
+      while (buf.length >= 2) {
+        let len = buf[1] & 127;
+        let off = 2;
+        if (len === 126) {
+          if (buf.length < 4) break;
+          len = buf.readUInt16BE(2);
+          off = 4;
+        } else if (len === 127) {
+          if (buf.length < 10) break;
+          len = Number(buf.readBigUInt64BE(2));
+          off = 10;
+        }
+        if (buf.length < off + len) break;
+        const opcode = buf[0] & 0x0f;
+        const data = buf.subarray(off, off + len);
+        buf = buf.subarray(off + len);
+        if (opcode === 8) {
+          sock.end();
+          break;
+        }
+        try {
+          const msg = JSON.parse(data.toString('utf8'));
+          if (msg.id && pending.has(msg.id)) {
+            const p = pending.get(msg.id);
+            pending.delete(msg.id);
+            if (msg.error) p.rej(msg.error);
+            else p.res(msg.result);
+          }
+        } catch {}
+      }
+    });
+
+    sock.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
+}
+
+function buildInjectScript(port, token) {
+  const fallbackUrl = `plugin://ghostty-terminal--ghostty_terminal-${port}/?token=${encodeURIComponent(token || '')}`;
+  return `(() => {
+    const VER = ${JSON.stringify(INJECT_VERSION)};
+    window.__agyGhosttyFallbackUrl = ${JSON.stringify(fallbackUrl)};
+
+    function resolvePluginUrl() {
+      const cidMatch = location.pathname.match(/\\/c\\/([a-z0-9-]+)/i);
+      const currentCid = cidMatch ? cidMatch[1] : '';
+      const existing = Array.from(document.querySelectorAll('iframe')).find(
+        (f) => f.id !== 'gt-float-iframe' && f.src && f.src.startsWith('plugin://ghostty-terminal--')
+      );
+      if (existing) {
+        if (!currentCid) return existing.src;
+        try {
+          const u = new URL(existing.src);
+          if (u.searchParams.get('conversationId') !== currentCid) {
+            u.searchParams.delete('workspace');
+            u.searchParams.set('conversationId', currentCid);
+          }
+          return u.toString();
+        } catch {
+          return existing.src;
+        }
+      }
+      const base = window.__agyGhosttyFallbackUrl || '';
+      return currentCid ? base + '&conversationId=' + currentCid : base;
+    }
+
+    function ensurePopover() {
+      let box = document.getElementById('gt-float-box');
+      if (box) return box;
+
+      if (!document.getElementById('gt-float-style')) {
+        const st = document.createElement('style');
+        st.id = 'gt-float-style';
+        st.textContent = \`
+          #gt-float-box {
+            position: fixed;
+            top: 44px;
+            right: 16px;
+            width: 680px;
+            height: 440px;
+            min-width: 380px;
+            min-height: 240px;
+            max-width: calc(100vw - 32px);
+            max-height: calc(100vh - 64px);
+            background: #181825;
+            border: 1px solid rgba(205, 214, 244, 0.16);
+            border-radius: 10px;
+            box-shadow: 0 20px 56px rgba(0, 0, 0, 0.55);
+            display: none;
+            flex-direction: column;
+            overflow: hidden;
+            z-index: 99999;
+          }
+          #gt-float-box.open {
+            display: flex;
+          }
+          #gt-float-box.dragging #gt-float-iframe {
+            pointer-events: none;
+          }
+          .gt-resize-handle {
+            position: absolute;
+            z-index: 10;
+          }
+          .gt-resize-w {
+            top: 32px;
+            left: 0;
+            bottom: 10px;
+            width: 6px;
+            cursor: ew-resize;
+          }
+          .gt-resize-e {
+            top: 32px;
+            right: 0;
+            bottom: 10px;
+            width: 6px;
+            cursor: ew-resize;
+          }
+          .gt-resize-s {
+            left: 10px;
+            right: 10px;
+            bottom: 0;
+            height: 6px;
+            cursor: ns-resize;
+          }
+          .gt-resize-sw {
+            left: 0;
+            bottom: 0;
+            width: 12px;
+            height: 12px;
+            cursor: nesw-resize;
+          }
+          .gt-resize-se {
+            right: 0;
+            bottom: 0;
+            width: 12px;
+            height: 12px;
+            cursor: nwse-resize;
+          }
+          #gt-float-header {
+            height: 32px;
+            padding: 0 10px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            background: #11111b;
+            border-bottom: 1px solid rgba(205, 214, 244, 0.09);
+            color: #cdd6f4;
+            font-size: 12px;
+            font-weight: 500;
+            user-select: none;
+            cursor: move;
+            flex-shrink: 0;
+          }
+          #gt-float-title {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+          }
+          .gt-float-hbtns {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+          }
+          .gt-float-hbtn {
+            width: 22px;
+            height: 22px;
+            border: none;
+            border-radius: 5px;
+            background: transparent;
+            color: #a6adc8;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 13px;
+          }
+          .gt-float-hbtn:hover {
+            background: rgba(205, 214, 244, 0.12);
+            color: #fff;
+          }
+          #gt-float-iframe {
+            flex: 1;
+            width: 100%;
+            height: 100%;
+            border: none;
+            background: #1e1e2e;
+          }
+          #gt-float-loading {
+            position: absolute;
+            top: 32px;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: #1e1e2e;
+            display: none;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            color: #a6adc8;
+            font-size: 12px;
+            z-index: 5;
+            pointer-events: none;
+          }
+          #gt-float-box.loading #gt-float-loading {
+            display: flex;
+          }
+          .gt-float-spinner {
+            width: 20px;
+            height: 20px;
+            border: 2px solid rgba(205, 214, 244, 0.16);
+            border-top-color: #89b4fa;
+            border-radius: 50%;
+            animation: gt-spin 0.75s linear infinite;
+          }
+          @keyframes gt-spin {
+            to { transform: rotate(360deg); }
+          }
+        \`;
+        document.head.appendChild(st);
+      }
+
+      box = document.createElement('div');
+      box.id = 'gt-float-box';
+      box.innerHTML = \`
+        <div id="gt-float-header">
+          <div id="gt-float-title">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#89b4fa" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="4 17 10 11 4 5"></polyline>
+              <line x1="12" y1="19" x2="20" y2="19"></line>
+            </svg>
+            <span>终端 (Ghostty)</span>
+          </div>
+          <div class="gt-float-hbtns">
+            <button id="gt-float-max" class="gt-float-hbtn" title="放大/还原">⛶</button>
+            <button id="gt-float-close" class="gt-float-hbtn" title="收起">✕</button>
+          </div>
+        </div>
+        <iframe id="gt-float-iframe" allow="clipboard-read; clipboard-write"></iframe>
+        <div id="gt-float-loading">
+          <div class="gt-float-spinner"></div>
+          <span>正在加载终端...</span>
+        </div>
+        <div class="gt-resize-handle gt-resize-w" data-dir="w"></div>
+        <div class="gt-resize-handle gt-resize-e" data-dir="e"></div>
+        <div class="gt-resize-handle gt-resize-s" data-dir="s"></div>
+        <div class="gt-resize-handle gt-resize-sw" data-dir="sw"></div>
+        <div class="gt-resize-handle gt-resize-se" data-dir="se"></div>
+      \`;
+      document.body.appendChild(box);
+
+      const STORE_KEY = 'agy_ghostty_float_rect_v1';
+      function saveRect() {
+        try {
+          const r = box.getBoundingClientRect();
+          if (r.width >= 380 && r.height >= 240) {
+            localStorage.setItem(STORE_KEY, JSON.stringify({
+              left: Math.round(r.left),
+              top: Math.round(r.top),
+              width: Math.round(r.width),
+              height: Math.round(r.height),
+            }));
+          }
+        } catch {}
+      }
+      try {
+        const saved = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
+        if (saved && saved.width && saved.height) {
+          box.style.right = 'auto';
+          box.style.left = Math.max(8, Math.min(window.innerWidth - 200, saved.left)) + 'px';
+          box.style.top = Math.max(36, Math.min(window.innerHeight - 120, saved.top)) + 'px';
+          box.style.width = Math.min(window.innerWidth - 24, saved.width) + 'px';
+          box.style.height = Math.min(window.innerHeight - 56, saved.height) + 'px';
+        }
+      } catch {}
+
+      const iframeEl = document.getElementById('gt-float-iframe');
+      if (iframeEl) {
+        iframeEl.addEventListener('load', () => {
+          box.classList.remove('loading');
+        });
+      }
+
+      const closeBtn = document.getElementById('gt-float-close');
+      closeBtn.addEventListener('click', () => {
+        box.classList.remove('open');
+        const btn = document.getElementById('gt-topbar-term-btn');
+        if (btn) btn.style.backgroundColor = '';
+      });
+
+      const maxBtn = document.getElementById('gt-float-max');
+      let preMaxRect = null;
+      maxBtn.addEventListener('click', () => {
+        if (!preMaxRect) {
+          const r = box.getBoundingClientRect();
+          preMaxRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+          box.style.right = 'auto';
+          box.style.left = '24px';
+          box.style.top = '44px';
+          box.style.width = (window.innerWidth - 48) + 'px';
+          box.style.height = (window.innerHeight - 68) + 'px';
+        } else {
+          box.style.right = 'auto';
+          box.style.left = preMaxRect.left + 'px';
+          box.style.top = preMaxRect.top + 'px';
+          box.style.width = preMaxRect.width + 'px';
+          box.style.height = preMaxRect.height + 'px';
+          preMaxRect = null;
+          saveRect();
+        }
+      });
+
+      const header = document.getElementById('gt-float-header');
+      let drag = null;
+      let resize = null;
+      header.addEventListener('mousedown', (e) => {
+        if (e.target.closest('.gt-float-hbtn')) return;
+        const rect = box.getBoundingClientRect();
+        drag = { sx: e.clientX, sy: e.clientY, left: rect.left, top: rect.top };
+        box.classList.add('dragging');
+        box.style.right = 'auto';
+        box.style.left = rect.left + 'px';
+        box.style.top = rect.top + 'px';
+        e.preventDefault();
+      });
+
+      box.querySelectorAll('.gt-resize-handle').forEach((handle) => {
+        handle.addEventListener('mousedown', (e) => {
+          const rect = box.getBoundingClientRect();
+          resize = {
+            dir: handle.getAttribute('data-dir'),
+            sx: e.clientX,
+            sy: e.clientY,
+            left: rect.left,
+            top: rect.top,
+            width: rect.width,
+            height: rect.height,
+          };
+          box.classList.add('dragging');
+          box.style.right = 'auto';
+          box.style.left = rect.left + 'px';
+          box.style.top = rect.top + 'px';
+          e.preventDefault();
+          e.stopPropagation();
+        });
+      });
+
+      window.addEventListener('mousemove', (e) => {
+        if (drag) {
+          const nx = Math.max(8, Math.min(window.innerWidth - 120, drag.left + e.clientX - drag.sx));
+          const ny = Math.max(36, Math.min(window.innerHeight - 80, drag.top + e.clientY - drag.sy));
+          box.style.left = nx + 'px';
+          box.style.top = ny + 'px';
+        } else if (resize) {
+          const dx = e.clientX - resize.sx;
+          const dy = e.clientY - resize.sy;
+          let left = resize.left;
+          let width = resize.width;
+          let height = resize.height;
+
+          if (resize.dir.includes('w')) {
+            const nextW = Math.max(380, Math.min(resize.left + resize.width - 8, resize.width - dx));
+            left = resize.left + (resize.width - nextW);
+            width = nextW;
+          }
+          if (resize.dir.includes('e')) {
+            width = Math.max(380, Math.min(window.innerWidth - resize.left - 8, resize.width + dx));
+          }
+          if (resize.dir.includes('s')) {
+            height = Math.max(240, Math.min(window.innerHeight - resize.top - 16, resize.height + dy));
+          }
+
+          box.style.left = left + 'px';
+          box.style.width = width + 'px';
+          box.style.height = height + 'px';
+        }
+      });
+      window.addEventListener('mouseup', () => {
+        if (drag || resize) {
+          box.classList.remove('dragging');
+          saveRect();
+        }
+        drag = null;
+        resize = null;
+      });
+
+      return box;
+    }
+
+    function closePopover() {
+      const box = document.getElementById('gt-float-box');
+      if (box) box.classList.remove('open');
+      const btn = document.getElementById('gt-topbar-term-btn');
+      if (btn) btn.style.backgroundColor = '';
+    }
+
+    function togglePopover() {
+      const box = ensurePopover();
+      const iframe = document.getElementById('gt-float-iframe');
+      const btn = document.getElementById('gt-topbar-term-btn');
+      const opening = !box.classList.contains('open');
+      if (opening) {
+        const nextUrl = resolvePluginUrl();
+        if (nextUrl && iframe.getAttribute('src') !== nextUrl) {
+          box.classList.add('loading');
+          iframe.setAttribute('src', nextUrl);
+        }
+        box.classList.add('open');
+        if (btn) btn.style.backgroundColor = 'rgba(255, 255, 255, 0.1)';
+        setTimeout(() => {
+          try { iframe.contentWindow?.focus?.(); } catch {}
+        }, 50);
+      } else {
+        box.classList.remove('open');
+        if (btn) btn.style.backgroundColor = '';
+      }
+    }
+
+    function mountTopbarButton() {
+      const btns = Array.from(document.querySelectorAll('button, [role="button"]'));
+      const openIde = btns.find((b) => {
+        const t = b.textContent || '';
+        return t.includes('打开 IDE') || t.includes('Open IDE');
+      });
+      if (!openIde || !openIde.parentElement) return false;
+
+      const parent = openIde.parentElement;
+      if (document.getElementById('gt-topbar-term-btn')) return true;
+
+      const btn = document.createElement('button');
+      btn.id = 'gt-topbar-term-btn';
+      btn.type = 'button';
+      btn.title = '打开/收起悬浮终端';
+      btn.className = openIde.className;
+      btn.innerHTML = \`
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0">
+          <polyline points="4 17 10 11 4 5"></polyline>
+          <line x1="12" y1="19" x2="20" y2="19"></line>
+        </svg>
+        <span>终端</span>
+      \`;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        togglePopover();
+      });
+      parent.insertBefore(btn, parent.firstChild);
+      return true;
+    }
+
+    if (window.__agyGhosttyTopbarVer === VER) {
+      mountTopbarButton();
+      const box = document.getElementById('gt-float-box');
+      const iframe = document.getElementById('gt-float-iframe');
+      if (box && iframe && box.classList.contains('open')) {
+        const nextUrl = resolvePluginUrl();
+        if (nextUrl && iframe.getAttribute('src') !== nextUrl) {
+          box.classList.add('loading');
+          iframe.setAttribute('src', nextUrl);
+        }
+      }
+      return 'already-mounted';
+    }
+    if (typeof window.__agyGhosttyTopbarCleanup === 'function') {
+      try { window.__agyGhosttyTopbarCleanup(); } catch {}
+    }
+    window.__agyGhosttyTopbarVer = VER;
+    document.getElementById('gt-topbar-term-btn')?.remove();
+    document.getElementById('gt-float-box')?.remove();
+    document.getElementById('gt-float-style')?.remove();
+
+    mountTopbarButton();
+    let lastPath = location.pathname;
+    const onRouteCheck = () => {
+      if (location.pathname !== lastPath) {
+        lastPath = location.pathname;
+        closePopover();
+      }
+    };
+    const obs = new MutationObserver(() => {
+      if (!document.getElementById('gt-topbar-term-btn')) {
+        mountTopbarButton();
+      }
+      onRouteCheck();
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
+    window.addEventListener('popstate', onRouteCheck);
+    window.__agyGhosttyTopbarCleanup = () => {
+      obs.disconnect();
+      window.removeEventListener('popstate', onRouteCheck);
+    };
+    return 'installed';
+  })()`;
+}
+
+export function startTopbarInjector(port, token) {
+  async function tick() {
+    if (!fs.existsSync(PORT_FILE)) return;
+    let cdpPort = '';
+    try {
+      cdpPort = fs.readFileSync(PORT_FILE, 'utf8').trim().split(/\r?\n/)[0].trim();
+    } catch {
+      return;
+    }
+    if (!cdpPort) return;
+
+    let targets = [];
+    try {
+      const res = await fetch(`http://127.0.0.1:${cdpPort}/json`);
+      targets = await res.json();
+    } catch {
+      return;
+    }
+
+    const pages = targets.filter(
+      (t) => t.type === 'page' && t.webSocketDebuggerUrl && (t.url || '').startsWith('https://127.0.0.1'),
+    );
+
+    for (const page of pages) {
+      try {
+        const ws = await connectWS(page.webSocketDebuggerUrl);
+        const probe = await ws.call('Runtime.evaluate', {
+          expression: `window.__agyGhosttyTopbarVer === ${JSON.stringify(INJECT_VERSION)} && !!document.getElementById('gt-topbar-term-btn')`,
+          returnByValue: true,
+        });
+        if (!probe?.result?.value) {
+          await ws.call('Runtime.evaluate', {
+            expression: buildInjectScript(port, token),
+            returnByValue: true,
+          });
+        }
+        ws.close();
+      } catch {
+        // retry on next tick
+      }
+    }
+  }
+
+  tick();
+  setInterval(tick, 4000);
+}

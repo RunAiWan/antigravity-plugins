@@ -1,0 +1,3858 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Git 分支</title>
+  <script src="/preload.js"></script>
+  <style>
+    :root {
+      --gb-bg: var(--background, #111317);
+      --gb-fg: var(--foreground, #e5e7eb);
+      --gb-muted: color-mix(in srgb, var(--gb-fg) 70%, transparent);
+      --gb-subtle: color-mix(in srgb, var(--gb-fg) 48%, transparent);
+      --gb-card: color-mix(in srgb, var(--gb-fg) 5%, var(--gb-bg));
+      --gb-card-hover: color-mix(in srgb, var(--gb-fg) 11%, var(--gb-bg));
+      --gb-tab-active: color-mix(in srgb, var(--gb-fg) 16%, var(--gb-bg));
+      --gb-border: color-mix(in srgb, var(--gb-fg) 15%, transparent);
+      --gb-primary: #3b82f6;
+      --gb-primary-fg: #ffffff;
+      --gb-green: #22c55e;
+      --gb-amber: #f59e0b;
+      --gb-red: #ef4444;
+      --gb-radius: 8px;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 0;
+      background: var(--gb-bg);
+      color: var(--gb-fg);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
+      font-size: 13px;
+      line-height: 1.45;
+      overflow-x: hidden;
+    }
+
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      padding: 10px 12px;
+      gap: 8px;
+    }
+
+    /* Header */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .repo-select-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex: 1;
+    }
+    .repo-name {
+      font-weight: 600;
+      font-size: 13.5px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .repo-select {
+      background: var(--gb-card);
+      color: var(--gb-fg);
+      border: 1px solid var(--gb-border);
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+      max-width: 100%;
+      outline: none;
+    }
+    .icon-actions {
+      display: flex;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      background: var(--gb-card);
+      color: var(--gb-fg);
+      border: 1px solid var(--gb-border);
+      border-radius: 6px;
+      padding: 5px 8px;
+      font-size: 12px;
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s;
+      white-space: nowrap;
+    }
+    .btn:hover:not(:disabled) {
+      background: var(--gb-card-hover);
+      border-color: color-mix(in srgb, var(--gb-fg) 26%, transparent);
+    }
+    .btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .btn.is-loading,
+    .gen-btn.is-loading {
+      opacity: 0.82;
+      cursor: wait;
+    }
+    .btn.is-loading::before,
+    .gen-btn.is-loading::before {
+      content: "";
+      display: inline-block;
+      width: 10px;
+      height: 10px;
+      border: 1.6px solid currentColor;
+      border-right-color: transparent;
+      border-radius: 50%;
+      animation: gb-spin 0.65s linear infinite;
+      flex-shrink: 0;
+    }
+    .btn-xs.is-loading::before {
+      width: 8px;
+      height: 8px;
+      border-width: 1.4px;
+    }
+    @keyframes gb-spin {
+      to { transform: rotate(360deg); }
+    }
+    .btn-primary {
+      background: var(--gb-primary);
+      color: var(--gb-primary-fg);
+      border-color: transparent;
+      font-weight: 500;
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: #2563eb;
+      border-color: transparent;
+    }
+    .btn-green {
+      background: rgba(34, 197, 94, 0.16);
+      color: #4ade80;
+      border-color: rgba(34, 197, 94, 0.4);
+    }
+    .btn-green:hover:not(:disabled) { background: rgba(34, 197, 94, 0.26); }
+    .btn-amber {
+      background: rgba(245, 158, 11, 0.14);
+      color: #fbbf24;
+      border-color: rgba(245, 158, 11, 0.35);
+    }
+    .btn-amber:hover:not(:disabled) { background: rgba(245, 158, 11, 0.24); }
+    .btn-danger {
+      color: #f87171;
+      border-color: rgba(239, 68, 68, 0.32);
+    }
+    .btn-danger:hover:not(:disabled) { background: rgba(239, 68, 68, 0.16); }
+    .btn-sm { padding: 3px 7px; font-size: 11.5px; }
+    .btn-xs { padding: 1px 6px; font-size: 11px; border-radius: 4px; }
+
+    /* Merge alert banner */
+    .merge-banner {
+      background: rgba(239, 68, 68, 0.12);
+      border: 1px solid rgba(239, 68, 68, 0.45);
+      border-radius: var(--gb-radius);
+      padding: 8px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: #fecaca;
+    }
+    .merge-banner.hidden { display: none; }
+    .merge-banner.ready {
+      background: rgba(34, 197, 94, 0.12);
+      border-color: rgba(34, 197, 94, 0.45);
+      color: #bbf7d0;
+    }
+    .merge-banner-actions {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+
+    /* Conflict preview panel */
+    .conflict-panel {
+      background: var(--gb-card);
+      border: 1px solid rgba(239, 68, 68, 0.4);
+      border-radius: var(--gb-radius);
+      padding: 9px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 46vh;
+      overflow-y: auto;
+    }
+    .conflict-panel.hidden { display: none; }
+    .conflict-panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .conflict-file-card {
+      border: 1px solid var(--gb-border);
+      border-radius: 6px;
+      overflow: hidden;
+      background: var(--gb-bg);
+    }
+    .conflict-file-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 9px;
+      background: rgba(239, 68, 68, 0.08);
+      border-bottom: 1px solid var(--gb-border);
+      font-size: 12px;
+    }
+    .conflict-file-name {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #93c5fd;
+      cursor: pointer;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .conflict-file-name:hover { text-decoration: underline; }
+    .conflict-hunk {
+      padding: 6px 9px;
+      border-bottom: 1px solid var(--gb-border);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      line-height: 1.4;
+    }
+    .conflict-hunk:last-child { border-bottom: none; }
+    .conflict-hunk-meta {
+      color: var(--gb-muted);
+      margin-bottom: 4px;
+      font-size: 10.5px;
+    }
+    .conflict-side {
+      margin: 0;
+      padding: 5px 7px;
+      border-radius: 4px;
+      white-space: pre-wrap;
+      word-break: break-all;
+      overflow-x: auto;
+    }
+    .conflict-ours {
+      background: rgba(34, 197, 94, 0.1);
+      border-left: 2px solid #22c55e;
+      color: #bbf7d0;
+      margin-bottom: 4px;
+    }
+    .conflict-theirs {
+      background: rgba(59, 130, 246, 0.1);
+      border-left: 2px solid #3b82f6;
+      color: #bfdbfe;
+    }
+
+    /* Current branch card */
+    .current-card {
+      background: var(--gb-card);
+      border: 1px solid var(--gb-border);
+      border-radius: var(--gb-radius);
+      padding: 9px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .current-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .branch-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 600;
+      font-size: 13.5px;
+      min-width: 0;
+    }
+    .branch-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--gb-green);
+      flex-shrink: 0;
+    }
+    .branch-title {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .quick-btns {
+      display: flex;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .meta-badges {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+      font-size: 11.5px;
+      color: var(--gb-muted);
+    }
+    .badge {
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--gb-fg) 8%, transparent);
+      border: 1px solid var(--gb-border);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--gb-muted);
+    }
+    .badge-amber {
+      color: var(--gb-amber);
+      border-color: rgba(245, 158, 11, 0.35);
+      background: rgba(245, 158, 11, 0.1);
+      cursor: pointer;
+    }
+    .badge-green {
+      color: var(--gb-green);
+      border-color: rgba(34, 197, 94, 0.35);
+      background: rgba(34, 197, 94, 0.1);
+    }
+    .badge-red {
+      color: #f87171;
+      border-color: rgba(239, 68, 68, 0.45);
+      background: rgba(239, 68, 68, 0.12);
+      cursor: pointer;
+    }
+    .badge-blue {
+      color: #60a5fa;
+      border-color: rgba(59, 130, 246, 0.4);
+      background: rgba(59, 130, 246, 0.14);
+    }
+
+    /* Collapsible panels */
+    .panel-box {
+      background: var(--gb-card);
+      border: 1px solid var(--gb-border);
+      border-radius: var(--gb-radius);
+      padding: 9px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      flex-shrink: 0;
+    }
+    .panel-box.hidden { display: none; }
+    .field-row {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .field-label {
+      font-size: 11.5px;
+      color: var(--gb-muted);
+    }
+    .input, .select, .textarea {
+      width: 100%;
+      background: var(--gb-bg);
+      color: var(--gb-fg);
+      border: 1px solid var(--gb-border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-size: 12.5px;
+      font-family: inherit;
+      outline: none;
+    }
+    .commit-input-wrap {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .textarea {
+      resize: vertical;
+      min-height: 54px;
+      max-height: 220px;
+      line-height: 1.45;
+      overflow-y: auto;
+      padding-right: 78px;
+    }
+    .gen-btn {
+      position: absolute;
+      top: 6px;
+      right: 6px;
+      padding: 3px 8px;
+      font-size: 11.5px;
+      border-radius: 5px;
+      background: var(--gb-primary);
+      color: #fff;
+      border: none;
+      cursor: pointer;
+      font-weight: 500;
+    }
+    .gen-btn:hover:not(:disabled) { background: #2563eb; }
+    .gen-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .input:focus, .select:focus, .textarea:focus { border-color: var(--gb-primary); }
+    .panel-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .panel-actions-right {
+      display: flex;
+      gap: 6px;
+    }
+
+    /* Tabs + search */
+    .tabs-bar {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      border-bottom: 1px solid var(--gb-border);
+      padding-bottom: 6px;
+      overflow-x: auto;
+    }
+    .tab {
+      padding: 5px 9px;
+      border-radius: 6px;
+      font-size: 12px;
+      color: var(--gb-muted);
+      cursor: pointer;
+      border: 1px solid transparent;
+      background: transparent;
+      white-space: nowrap;
+      transition: color 0.12s, background 0.12s, border-color 0.12s;
+    }
+    .tab:hover { color: var(--gb-fg); background: var(--gb-card-hover); }
+    .tab.active {
+      color: var(--gb-fg);
+      background: var(--gb-tab-active);
+      border-color: var(--gb-border);
+      font-weight: 600;
+    }
+
+    /* Context menu */
+    .ctx-menu {
+      position: fixed;
+      z-index: 9999;
+      min-width: 220px;
+      background: var(--gb-card);
+      border: 1px solid var(--gb-border);
+      border-radius: 8px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+      padding: 4px;
+      user-select: none;
+    }
+    .ctx-menu.hidden { display: none; }
+    .ctx-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      width: 100%;
+      padding: 6px 10px;
+      border: none;
+      background: transparent;
+      color: var(--gb-fg);
+      font-size: 12px;
+      text-align: left;
+      border-radius: 5px;
+      cursor: pointer;
+    }
+    .ctx-item:hover { background: var(--gb-card-hover); }
+    .ctx-item.primary { color: var(--gb-primary); font-weight: 500; }
+    .ctx-item.danger { color: var(--gb-danger); }
+    .ctx-sub { font-size: 11px; color: var(--gb-muted); }
+    .ctx-sep { height: 1px; background: var(--gb-border); margin: 4px 2px; }
+
+    .search-input {
+      width: 100%;
+      background: var(--gb-card);
+      color: var(--gb-fg);
+      border: 1px solid var(--gb-border);
+      border-radius: 6px;
+      padding: 6px 9px;
+      font-size: 12.5px;
+      outline: none;
+    }
+    .search-input:focus { border-color: var(--gb-primary); }
+    .search-input.hidden { display: none; }
+
+    /* List */
+    .list {
+      flex: 1;
+      min-height: 120px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding-right: 2px;
+    }
+    .list > * {
+      flex-shrink: 0;
+    }
+    .item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 7px 9px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: var(--gb-card);
+      flex-shrink: 0;
+      transition: background 0.1s, border-color 0.1s;
+    }
+    .item:hover {
+      background: var(--gb-card-hover);
+      border-color: var(--gb-border);
+    }
+    .item.is-current {
+      border-color: rgba(59, 130, 246, 0.45);
+      background: rgba(59, 130, 246, 0.08);
+    }
+    .item-main {
+      min-width: 0;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .item-name {
+      font-weight: 500;
+      font-size: 12.5px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .item-sub {
+      font-size: 11px;
+      color: var(--gb-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .item-actions {
+      display: flex;
+      gap: 4px;
+      flex-shrink: 0;
+      flex-wrap: nowrap;
+    }
+
+    /* VS Code style Change Group */
+    .subrepo-section {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--gb-border);
+    }
+    .subrepo-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 4px 6px;
+      margin-bottom: 4px;
+      border-radius: 6px;
+      background: var(--gb-card);
+      border: 1px solid var(--gb-border);
+    }
+    .subrepo-title {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: 1 1 200px;
+      min-width: 0;
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+    }
+    .subrepo-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+    .subrepo-title .badge {
+      flex-shrink: 0;
+      white-space: nowrap;
+    }
+    .subrepo-branch {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--gb-muted);
+      background: rgba(148, 163, 184, 0.12);
+      padding: 1px 6px;
+      border-radius: 999px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 120px;
+      flex-shrink: 0;
+    }
+    .subrepo-clean {
+      font-size: 11.5px;
+      color: var(--gb-subtle);
+      padding: 4px 8px;
+    }
+    .subrepos-dock {
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 2px;
+      max-height: 54vh;
+      overflow-y: auto;
+    }
+    .subrepos-dock.hidden { display: none; }
+    .subdock-card {
+      background: var(--gb-card);
+      border: 1px solid var(--gb-border);
+      border-radius: var(--gb-radius);
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+    }
+    .subdock-head {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 10px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .subdock-row1 {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .subdock-row1 .item-actions {
+      flex-shrink: 0;
+      margin-left: auto;
+    }
+    .subdock-head:hover { background: var(--gb-card-hover); }
+    .subdock-body {
+      border-top: 1px solid var(--gb-border);
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .subdock-body.hidden { display: none; }
+    .subdock-list {
+      max-height: 220px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .subdock-list > * { flex-shrink: 0; }
+    .mainrepo-body {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex: 1;
+      min-height: 0;
+    }
+    .mainrepo-body.hidden { display: none; }
+    .subrepos-dock.expanded-full {
+      flex: 1;
+      max-height: none;
+    }
+    .subrepos-dock.expanded-full .subdock-list {
+      max-height: 48vh;
+    }
+    .change-group {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      margin-bottom: 6px;
+    }
+    .group-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 4px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--gb-fg);
+      user-select: none;
+    }
+    .group-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+    .group-count {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--gb-fg) 14%, transparent);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--gb-fg);
+    }
+    .file-row-wrap {
+      display: flex;
+      flex-direction: column;
+      border-radius: 6px;
+      background: var(--gb-card);
+      border: 1px solid transparent;
+      overflow: hidden;
+    }
+    .file-row-wrap:hover { border-color: var(--gb-border); }
+    .file-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 8px;
+      cursor: pointer;
+    }
+    .file-row:hover { background: var(--gb-card-hover); }
+    .file-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex: 1;
+    }
+    .ext-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 24px;
+      height: 16px;
+      padding: 0 3px;
+      border-radius: 3px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 9.5px;
+      font-weight: 700;
+      flex-shrink: 0;
+      background: color-mix(in srgb, var(--gb-fg) 12%, transparent);
+      color: var(--gb-fg);
+    }
+    .ext-js { background: rgba(234, 179, 8, 0.22); color: #facc15; }
+    .ext-ts { background: rgba(59, 130, 246, 0.22); color: #60a5fa; }
+    .ext-vue { background: rgba(34, 197, 94, 0.22); color: #4ade80; }
+    .ext-css { background: rgba(168, 85, 247, 0.22); color: #c084fc; }
+    .ext-json { background: rgba(249, 115, 22, 0.22); color: #fb923c; }
+    .file-fname {
+      font-weight: 500;
+      font-size: 12.5px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .file-dir {
+      font-size: 11px;
+      color: var(--gb-subtle);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+    }
+    .file-right {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .status-letter {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-weight: 700;
+      font-size: 12px;
+      width: 16px;
+      text-align: center;
+    }
+    .st-M { color: #e2b93d; }
+    .st-U, .st-A { color: #4ade80; }
+    .st-D { color: #f87171; }
+    .st-C { color: #f87171; }
+
+    /* Inline Diff Viewer */
+    .diff-viewer {
+      border-top: 1px solid var(--gb-border);
+      background: var(--gb-bg);
+      max-height: 240px;
+      overflow: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      line-height: 1.45;
+      padding: 6px 0;
+    }
+    .diff-line {
+      padding: 0 8px;
+      white-space: pre;
+    }
+    .diff-add { background: rgba(34, 197, 94, 0.14); color: #86efac; }
+    .diff-del { background: rgba(239, 68, 68, 0.16); color: #fca5a5; }
+    .diff-hunk { background: rgba(59, 130, 246, 0.14); color: #93c5fd; font-weight: 600; }
+    .diff-meta { color: var(--gb-subtle); }
+
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 2px 2px;
+      font-size: 11.5px;
+      color: var(--gb-muted);
+      font-weight: 600;
+    }
+    .empty {
+      text-align: center;
+      color: var(--gb-muted);
+      padding: 24px 12px;
+      font-size: 12.5px;
+    }
+    .checkbox-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      color: var(--gb-muted);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    /* Floating instant tooltip */
+    .gb-tooltip {
+      position: fixed;
+      z-index: 9999;
+      pointer-events: none;
+      padding: 4px 8px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      line-height: 1.35;
+      white-space: nowrap;
+      background: #1f2430;
+      color: #f3f4f6;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+      opacity: 0;
+      transform: translateY(2px);
+      transition: opacity 0.1s ease, transform 0.1s ease;
+    }
+    .gb-tooltip.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      left: 12px;
+      right: 12px;
+      bottom: 12px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      background: #1e293b;
+      color: #f8fafc;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(8px);
+      transition: opacity 0.16s, transform 0.16s;
+      z-index: 50;
+      word-break: break-word;
+      max-height: 120px;
+      overflow-y: auto;
+    }
+    .btn-purple {
+      background: rgba(168, 85, 247, 0.16);
+      color: #c084fc;
+      border-color: rgba(168, 85, 247, 0.42);
+    }
+    .btn-purple:hover:not(:disabled) {
+      background: rgba(168, 85, 247, 0.28);
+    }
+    .mr-targets {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .mr-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--gb-border);
+      background: var(--gb-bg);
+      font-size: 12px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .mr-chip:has(input:checked) {
+      border-color: rgba(168, 85, 247, 0.6);
+      background: rgba(168, 85, 247, 0.14);
+      color: #e9d5ff;
+    }
+    .mr-opts {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+    .mr-result {
+      margin-top: 4px;
+      padding: 8px;
+      border-radius: 6px;
+      background: var(--gb-bg);
+      border: 1px solid var(--gb-border);
+      font-size: 11.5px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .mr-result.hidden { display: none; }
+    .mr-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .mr-link {
+      color: #60a5fa;
+      text-decoration: none;
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: rgba(59, 130, 246, 0.14);
+      border: 1px solid rgba(59, 130, 246, 0.35);
+      font-size: 11.5px;
+    }
+    .mr-link:hover { text-decoration: underline; }
+    .mr-log {
+      margin: 0;
+      max-height: 280px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--gb-fg);
+      line-height: 1.48;
+      background: rgba(0, 0, 0, 0.25);
+      padding: 8px;
+      border-radius: 5px;
+    }
+    .mr-line-ok { color: #4ade80; }
+    .mr-line-err { color: #f87171; }
+    .mr-line-warn { color: #fbbf24; }
+    .mr-line-info { color: #7dd3fc; }
+    .mr-line-head { color: #c4b5fd; font-weight: 600; }
+    .mr-prompt-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 6px 8px;
+      border-radius: 5px;
+      background: rgba(245, 158, 11, 0.14);
+      border: 1px solid rgba(245, 158, 11, 0.4);
+      color: #fde68a;
+      font-size: 11.5px;
+    }
+    .mr-prompt-bar.hidden { display: none; }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    .toast.err { background: #450a0a; border-color: rgba(239, 68, 68, 0.5); color: #fecaca; }
+    .toast.ok { background: #052e16; border-color: rgba(34, 197, 94, 0.45); color: #bbf7d0; }
+    /* Worktree UI */
+    .wt-modes {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 4px;
+    }
+    .wt-mode-btn {
+      background: var(--gb-bg);
+      color: var(--gb-muted);
+      border: 1px solid var(--gb-border);
+      border-radius: 5px;
+      padding: 4px 6px;
+      font-size: 11.5px;
+      cursor: pointer;
+      text-align: center;
+      transition: all 0.12s;
+    }
+    .wt-mode-btn:hover { color: var(--gb-fg); border-color: color-mix(in srgb, var(--gb-fg) 28%, transparent); }
+    .wt-mode-btn.active {
+      background: rgba(59, 130, 246, 0.16);
+      color: #60a5fa;
+      border-color: rgba(59, 130, 246, 0.48);
+      font-weight: 600;
+    }
+    .wt-path-preview {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--gb-subtle);
+      background: rgba(0, 0, 0, 0.2);
+      padding: 4px 7px;
+      border-radius: 5px;
+      word-break: break-all;
+    }
+    .wt-opts {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+    .wt-card-path {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--gb-subtle);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .current-card.is-worktree {
+      border-color: rgba(56, 189, 248, 0.55);
+      background: color-mix(in srgb, #38bdf8 8%, var(--gb-card));
+    }
+    .badge-cyan {
+      background: rgba(56, 189, 248, 0.16);
+      color: #38bdf8;
+      border-color: rgba(56, 189, 248, 0.42);
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="topbar">
+      <div class="repo-select-wrap" id="repoHeader">
+        <span class="repo-name">加载工作区中…</span>
+      </div>
+      <div class="icon-actions">
+        <button class="btn btn-sm" id="btnFetch" data-tip="同步远端分支 (git fetch --prune)">Fetch</button>
+        <button class="btn btn-sm" id="btnPull" data-tip="拉取更新 (git pull --ff-only)">Pull</button>
+        <button class="btn btn-sm btn-green" id="btnPush" data-tip="推送当前分支到远端">Push</button>
+        <button class="btn btn-sm btn-purple hidden" id="btnToggleMr" data-tip="调用项目 npm run mr 快捷建 MR 并合并">建 MR</button>
+        <button class="btn btn-sm" id="btnRefresh" data-tip="立即刷新状态">刷新</button>
+      </div>
+    </div>
+
+    <div class="merge-banner hidden" id="mergeBanner">
+      <span id="mergeBannerText">当前正在合并（存在冲突），请先解决冲突或中止合并</span>
+      <div class="merge-banner-actions">
+        <button class="btn btn-sm" id="btnViewConflicts">查看冲突</button>
+        <button class="btn btn-sm btn-primary" id="btnAiResolveConflicts">AI 解决冲突</button>
+        <button class="btn btn-sm btn-primary hidden" id="btnFinishMerge">完成合并</button>
+        <button class="btn btn-sm btn-green hidden" id="btnFinishMergePush">完成并 Push</button>
+        <button class="btn btn-sm btn-danger" id="btnAbortMerge">中止合并</button>
+      </div>
+    </div>
+
+    <!-- 冲突详情预览面板 -->
+    <div class="conflict-panel hidden" id="conflictPanel">
+      <div class="conflict-panel-head">
+        <span id="conflictPanelTitle">冲突文件详情</span>
+        <div class="merge-banner-actions">
+          <button class="btn btn-sm" id="btnRefreshConflicts">刷新</button>
+          <button class="btn btn-sm btn-primary" id="btnPanelAiResolve">AI 解决冲突</button>
+          <button class="btn btn-sm" id="btnCloseConflicts">收起</button>
+        </div>
+      </div>
+      <div id="conflictList"></div>
+    </div>
+
+    <div class="current-card" id="currentCard">
+      <div class="current-row">
+        <div class="branch-pill" id="btnToggleMainRepo" style="cursor:pointer" data-tip="点击折叠/展开主仓库面板">
+          <span id="mainRepoArrow" style="font-size:11px;color:var(--gb-muted)">▾</span>
+          <span class="branch-dot"></span>
+          <span class="branch-title" id="currentBranch">-</span>
+        </div>
+        <div class="quick-btns">
+          <button class="btn btn-sm hidden" id="btnBackMainWt" data-tip="一键切回主工作区及其会话窗口">🏠 回主区</button>
+          <button class="btn btn-amber btn-sm" id="btnQuickStash" title="一键 Stash 暂存当前所有改动（含未跟踪文件）">Stash</button>
+          <button class="btn btn-primary btn-sm" id="btnToggleCreate">+ 新建</button>
+        </div>
+      </div>
+      <div class="meta-badges" id="metaBadges"></div>
+    </div>
+
+    <!-- 快捷建 MR 面板（联动项目 npm run mr） -->
+    <div class="panel-box hidden" id="mrBox">
+      <div class="field-row">
+        <span class="field-label">目标环境分支（可多选，勾选 pre_prod 时脚本自动补全前置环境）</span>
+        <div class="mr-targets" id="mrTargets">
+          <label class="mr-chip"><input type="checkbox" value="uat" checked /> uat</label>
+          <label class="mr-chip"><input type="checkbox" value="test" /> test</label>
+          <label class="mr-chip"><input type="checkbox" value="demo" /> demo</label>
+          <label class="mr-chip"><input type="checkbox" value="stage" /> stage</label>
+          <label class="mr-chip"><input type="checkbox" value="pre_prod" /> pre_prod</label>
+        </div>
+      </div>
+      <div class="mr-opts">
+        <label class="checkbox-label"><input type="checkbox" id="mrAutoMerge" checked /> 自动合并</label>
+        <label class="checkbox-label"><input type="checkbox" id="mrToMaster" /> 联动 master</label>
+        <label class="checkbox-label"><input type="checkbox" id="mrJenkins" /> 触发 Jenkins</label>
+        <select class="select hidden" id="mrPkgSelect" style="width:auto;padding:3px 6px;font-size:11.5px">
+          <option value="root">主仓库</option>
+          <option value="mods">子包</option>
+          <option value="all">全部仓库</option>
+        </select>
+      </div>
+      <div class="field-row">
+        <input class="input" id="mrTitleInput" placeholder="MR 标题（留空则自动从 Commit 提取）" autocomplete="off" />
+      </div>
+      <div class="panel-actions">
+        <span class="field-label" id="mrSourceHint"></span>
+        <div class="panel-actions-right">
+          <button class="btn btn-sm btn-danger hidden" id="btnStopMr">中止</button>
+          <button class="btn btn-sm" id="btnCancelMr">关闭</button>
+          <button class="btn btn-primary btn-sm" id="btnRunMr">开始建 MR</button>
+        </div>
+      </div>
+      <div class="mr-result hidden" id="mrResult">
+        <div class="mr-links" id="mrLinks"></div>
+        <div class="mr-prompt-bar hidden" id="mrResolveBar" style="background:rgba(139,92,246,0.14);border-color:rgba(139,92,246,0.45);color:#ddd6fe">
+          <span>⚡ 检测到合并冲突，可拉起隔离工作树解决：</span>
+          <div class="merge-banner-actions" id="mrResolveBtns"></div>
+        </div>
+        <div class="mr-prompt-bar hidden" id="mrPromptBar">
+          <span id="mrPromptText">⚠️ 检测到需要确认的交互提示：</span>
+          <div class="mr-targets hidden" id="mrJenkinsChoices" style="margin:4px 0"></div>
+          <div class="merge-banner-actions">
+            <input class="input" id="mrPromptInput" style="width:190px;height:26px;padding:2px 8px;font-size:12px" placeholder="输入内容后回车，留空回车跳过" autocomplete="off" />
+            <button class="btn btn-sm btn-primary" id="btnMrPromptSend">发送</button>
+            <button class="btn btn-sm btn-primary hidden" id="btnMrJenkinsConfirm">确认构建</button>
+            <button class="btn btn-sm btn-danger" id="btnMrCloseAllConflicts">关闭全部 (a)</button>
+            <button class="btn btn-sm" id="btnMrSkipClose">跳过关闭</button>
+          </div>
+        </div>
+        <div class="mr-log" id="mrLog"></div>
+      </div>
+    </div>
+
+    <!-- 新建分支面板 -->
+    <div class="panel-box hidden" id="createBox">
+      <div class="field-row">
+        <label class="field-label" for="newBranchName">新分支名称</label>
+        <input class="input" id="newBranchName" placeholder="例如：feat/order-rule 或 fix/bug-123" autocomplete="off" />
+      </div>
+      <div class="field-row">
+        <label class="field-label" for="baseBranchSelect">基于分支（基线）</label>
+        <select class="select" id="baseBranchSelect"></select>
+      </div>
+      <div class="panel-actions">
+        <span class="field-label" id="createTargetHint"></span>
+        <div class="panel-actions-right">
+          <button class="btn btn-sm" id="btnCancelCreate">取消</button>
+          <button class="btn btn-primary btn-sm" id="btnDoCreate">创建并切换</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="mainrepo-body" id="mainRepoBody">
+      <!-- 顶部标签栏 -->
+      <div class="tabs-bar">
+        <button class="tab active" data-tab="local" id="tabLocal">本地</button>
+        <button class="tab" data-tab="remote" id="tabRemote">远程</button>
+        <button class="tab" data-tab="worktrees" id="tabWorktrees">工作树</button>
+        <button class="tab" data-tab="changes" id="tabChanges">提交</button>
+        <button class="tab" data-tab="stash" id="tabStash">暂存</button>
+        <button class="tab" data-tab="commits" id="tabCommits">日志</button>
+      </div>
+
+      <!-- 新建工作树面板（仅在「工作树」Tab 展开时显示） -->
+      <div class="panel-box hidden" id="worktreeBox">
+        <div class="wt-modes" id="wtModes">
+          <button class="wt-mode-btn active" data-wt-mode="new-branch">✨ 新建分支</button>
+          <button class="wt-mode-btn" data-wt-mode="existing">📂 已有分支</button>
+          <button class="wt-mode-btn" data-wt-mode="detach">🔍 临时游离</button>
+        </div>
+        <div class="field-row" id="wtNewBranchRow">
+          <label class="field-label" for="wtNewBranchInput">新分支名称</label>
+          <input class="input" id="wtNewBranchInput" placeholder="例如：feat/xxx 或 fix/bug-123" autocomplete="off" />
+        </div>
+        <div class="field-row">
+          <label class="field-label" id="wtBaseLabel" for="wtBaseSelect">基于分支（基线）</label>
+          <select class="select" id="wtBaseSelect"></select>
+          <div class="hidden" id="wtBaseWarn" style="font-size:11px;color:#fbbf24;margin-top:2px"></div>
+        </div>
+        <div class="field-row">
+          <label class="field-label" for="wtDirInput">目录名称（留空自动生成）</label>
+          <input class="input" id="wtDirInput" placeholder="留空自动按分支名生成" autocomplete="off" />
+          <div class="wt-path-preview" id="wtPathPreview">路径预览：-</div>
+        </div>
+        <div class="wt-opts">
+          <label class="checkbox-label" title="软链接主仓库 node_modules，免重装依赖">
+            <input type="checkbox" id="wtLinkDeps" checked />
+            共享主仓库 node_modules
+          </label>
+          <label class="checkbox-label" title="创建后自动为其建独立项目/会话并切换过去">
+            <input type="checkbox" id="wtOpenSession" checked />
+            创建后自动切入会话
+          </label>
+          <label class="checkbox-label hidden" id="wtCarryWrap" title="自动 stash 当前工作区未提交更改并恢复到新工作树，原工作区恢复干净">
+            <input type="checkbox" id="wtCarryChanges" />
+            <span id="wtCarryLabel">带走当前未提交改动</span>
+          </label>
+        </div>
+        <div class="panel-actions">
+          <span class="field-label" id="wtModeHint">适合并行开发新需求</span>
+          <div class="panel-actions-right">
+            <button class="btn btn-sm" id="btnCancelWt">取消</button>
+            <button class="btn btn-primary btn-sm" id="btnDoCreateWt">一键创建</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 一键 MR 解冲突工作树面板 -->
+      <div class="panel-box hidden" id="wtConflictBox">
+        <div class="field-row">
+          <label class="field-label" for="wtConflictEnvSelect">目标环境分支（将基于最新远端 --detach 隔离检出并自动合并）</label>
+          <select class="select" id="wtConflictEnvSelect">
+            <option value="uat">uat (origin/uat)</option>
+            <option value="test">test (origin/test)</option>
+            <option value="demo">demo (origin/demo)</option>
+            <option value="stage">stage (origin/stage)</option>
+            <option value="pre_prod">pre_prod (origin/pre_prod)</option>
+          </select>
+        </div>
+        <div class="panel-actions">
+          <span class="field-label" id="wtConflictHint">源分支：-</span>
+          <div class="panel-actions-right">
+            <button class="btn btn-sm" id="btnCancelWtConflict">取消</button>
+            <button class="btn btn-purple btn-sm" id="btnDoWtConflict">⚡ 拉起解冲突工作树</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 提交区（仅在「提交」Tab 显示） -->
+      <div class="panel-box hidden" id="commitBox">
+        <div class="commit-input-wrap">
+          <textarea class="textarea" id="commitMsg" placeholder="消息（⌘Enter 提交）"></textarea>
+          <button class="gen-btn" id="btnGenMsg" title="根据改动自动生成提交说明">✨ 生成</button>
+        </div>
+        <div class="panel-actions">
+          <label class="checkbox-label">
+            <input type="checkbox" id="chkStageAll" />
+            未暂存时自动暂存全部
+          </label>
+          <div class="panel-actions-right">
+            <button class="btn btn-sm" id="btnCommitOnly">✓ 提交</button>
+            <button class="btn btn-primary btn-sm" id="btnCommitPush">提交并 Push</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 搜索框 -->
+      <input class="search-input" id="searchInput" placeholder="搜索分支名或提交说明…" />
+
+      <!-- 主列表区 -->
+      <div class="list" id="listContainer">
+        <div class="empty">正在读取 Git 信息…</div>
+      </div>
+    </div>
+
+    <!-- 子仓库独立折叠面板区 -->
+    <div class="subrepos-dock hidden" id="subreposDock"></div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <div class="gb-tooltip" id="gbTooltip"></div>
+
+  <script>
+    const state = {
+      workspaces: [],
+      subRepos: [],
+      activeWorkspace: '',
+      repo: null,
+      etag: '',
+      tab: 'local',
+      query: '',
+      busy: false,
+      polling: false,
+      pendingAction: null, // { type: 'del' | 'merge' | 'discard', target: string }
+      expandedDiffKey: null, // `${ws}:${staged?1:0}:${file}`
+      diffCache: {},
+      expandedCommitHash: null,
+      commitDetailCache: {},
+      expandedCommitFileKey: null,
+      commitFileDiffCache: {},
+      collapsedGroups: { staged: false, unstaged: false },
+      subPanelOpen: {},
+      subTabs: {},
+      subQueries: {},
+      subCommitMsgs: {},
+      subStageAll: {},
+      mainCollapsed: false,
+      createTargetWorkspace: '',
+      wtMode: 'new-branch',
+      wtFormOpen: false,
+      wtConflictOpen: false,
+      mrConflictEnvs: [],
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function markPendingTab(tab) {
+      try {
+        localStorage.setItem('gb_pending_tab', JSON.stringify({ tab, ts: Date.now() }));
+      } catch {}
+    }
+
+    function consumePendingTab() {
+      try {
+        const raw = localStorage.getItem('gb_pending_tab');
+        if (!raw) return '';
+        localStorage.removeItem('gb_pending_tab');
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.tab && Date.now() - Number(parsed.ts || 0) < 15000) {
+          return String(parsed.tab);
+        }
+      } catch {}
+      return '';
+    }
+
+    let toastTimer;
+    function showToast(msg, type = 'ok') {
+      const el = $('toast');
+      el.textContent = msg;
+      el.className = `toast show ${type}`;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { el.className = 'toast'; }, 3800);
+    }
+
+    function setBusy(v, activeBtn = null) {
+      state.busy = v;
+      document.querySelectorAll('.is-loading').forEach((el) => el.classList.remove('is-loading'));
+      ['btnFetch', 'btnPull', 'btnPush', 'btnRefresh', 'btnDoCreate', 'btnQuickStash', 'btnCommitOnly', 'btnCommitPush', 'btnAbortMerge', 'btnViewConflicts', 'btnAiResolveConflicts', 'btnPanelAiResolve', 'btnRefreshConflicts', 'btnFinishMerge', 'btnFinishMergePush', 'btnGenMsg'].forEach((id) => {
+        const el = $(id);
+        if (el) el.disabled = v;
+      });
+      const listBtns = $('listContainer')?.querySelectorAll('.btn') || [];
+      listBtns.forEach((el) => {
+        el.disabled = v;
+      });
+      if (!v && state.repo) {
+        const totalChanges = state.repo.changes?.total || 0;
+        if ($('btnQuickStash')) $('btnQuickStash').disabled = totalChanges === 0;
+        const stashPushBtn = $('listContainer')?.querySelector('[data-act="stash-push"]');
+        if (stashPushBtn) stashPushBtn.disabled = totalChanges === 0;
+      }
+      if (v && activeBtn) {
+        const target = typeof activeBtn === 'string' ? $(activeBtn) : activeBtn;
+        if (target) target.classList.add('is-loading');
+      }
+    }
+
+    async function apiGet(path) {
+      const res = await window.sidecar.fetch(path, { method: 'GET' });
+      return res.json();
+    }
+
+    async function apiPost(path, payload) {
+      const res = await window.sidecar.fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      return res.json();
+    }
+
+    function escapeHtml(s) {
+      return String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function extBadge(name) {
+      const m = /\.([a-z0-9]+)$/i.exec(name || '');
+      const ext = (m ? m[1] : '').toLowerCase();
+      if (ext === 'vue') return '<span class="ext-pill ext-vue">V</span>';
+      if (ext === 'js' || ext === 'mjs' || ext === 'cjs') return '<span class="ext-pill ext-js">JS</span>';
+      if (ext === 'ts' || ext === 'tsx') return '<span class="ext-pill ext-ts">TS</span>';
+      if (ext === 'scss' || ext === 'css' || ext === 'less') return '<span class="ext-pill ext-css">CSS</span>';
+      if (ext === 'json') return '<span class="ext-pill ext-json">{}</span>';
+      return `<span class="ext-pill">${escapeHtml((ext || 'FILE').slice(0, 3).toUpperCase())}</span>`;
+    }
+
+    function renderDiffHtml(raw) {
+      return String(raw || '')
+        .split('\n')
+        .map((line) => {
+          let cls = '';
+          if (line.startsWith('@@')) cls = 'diff-hunk';
+          else if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff ') || line.startsWith('index ')) cls = 'diff-meta';
+          else if (line.startsWith('+')) cls = 'diff-add';
+          else if (line.startsWith('-')) cls = 'diff-del';
+          return `<div class="diff-line ${cls}">${escapeHtml(line || ' ')}</div>`;
+        })
+        .join('');
+    }
+
+    function isMacPlatform() {
+      if (state.repo?.platform) return state.repo.platform === 'darwin';
+      return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+    }
+
+    function isWinPlatform() {
+      if (state.repo?.platform) return state.repo.platform === 'win32';
+      return /Win/i.test(navigator.platform || navigator.userAgent || '');
+    }
+
+    function normalizeWsPath(u, forCompare = true) {
+      let p = decodeURIComponent(String(u || '').replace(/^file:\/\//i, ''));
+      if (/^\/[a-zA-Z]:/.test(p)) p = p.slice(1);
+      p = p.replace(/\\/g, '/').replace(/\/+$/, '');
+      if (forCompare && /^[a-zA-Z]:/.test(p)) {
+        p = p[0].toLowerCase() + p.slice(1);
+      }
+      return p;
+    }
+
+    async function openWorktreeSession(wtPath, branchHint = '', forceNew = false) {
+      if (!wtPath) return false;
+      try {
+        const res = await apiPost('/api/worktree/session', {
+          workspace: wtPath,
+          worktreePath: wtPath,
+          branch: branchHint,
+          forceNew,
+        });
+        if (!res.ok) {
+          showToast(res.error || '切换会话失败', 'err');
+          return false;
+        }
+        if (res.conversationId && window.sidecar?.ui?.toggleConversation) {
+          if (state.tab === 'worktrees') markPendingTab('worktrees');
+          if (res.conversationId !== window.sidecar.conversationId || forceNew) {
+            window.sidecar.ui.toggleConversation(res.conversationId);
+          }
+          showToast(res.message || '已切换会话窗口', 'ok');
+          return true;
+        }
+        return false;
+      } catch (err) {
+        showToast(err.message || '切换会话失败', 'err');
+        return false;
+      }
+    }
+
+    async function switchWorkspace(nextWs, syncSession = true) {
+      if (!nextWs || normalizeWsPath(nextWs) === normalizeWsPath(state.activeWorkspace)) return;
+      const matchedWt = (state.repo?.worktrees || []).find((w) => normalizeWsPath(w.path) === normalizeWsPath(nextWs));
+      if (syncSession && matchedWt && window.sidecar?.ui?.toggleConversation) {
+        const switched = await openWorktreeSession(matchedWt.path, matchedWt.branch || '', false);
+        if (switched) {
+          // 还原顶部下拉框为当前会话工作区，避免污染本会话面板；目标会话由宿主 workspace-change 自动同步
+          renderRepoHeader();
+          return;
+        }
+      }
+      state.activeWorkspace = nextWs;
+      state.etag = '';
+      state.expandedDiffKey = null;
+      state.expandedCommitHash = null;
+      state.expandedCommitFileKey = null;
+      loadState(false);
+    }
+
+    function renderRepoHeader() {
+      const wrap = $('repoHeader');
+      const items = [];
+      const seen = new Set();
+      for (const u of state.workspaces) {
+        const clean = decodeURIComponent(u.replace(/^file:\/\//, '')).replace(/\/+$/, '');
+        if (seen.has(clean)) continue;
+        seen.add(clean);
+        const label = clean.split('/').filter(Boolean).pop() || u;
+        items.push({ value: u, label });
+      }
+      for (const wt of (state.repo?.worktrees || [])) {
+        if (!wt.exists || !wt.path) continue;
+        const clean = String(wt.path).replace(/\/+$/, '');
+        if (!clean || seen.has(clean)) continue;
+        seen.add(clean);
+        const branchTag = wt.branch || (wt.detached ? 'detached' : 'HEAD');
+        const label = wt.isMain ? `${wt.name} (主工作区)` : `🌲 ${wt.name} [${branchTag}]`;
+        items.push({ value: wt.path, label });
+      }
+      for (const sub of state.subRepos) {
+        const clean = String(sub.path || '').replace(/\/+$/, '');
+        if (!clean || seen.has(clean)) continue;
+        seen.add(clean);
+        items.push({ value: sub.path, label: `${sub.name} (子仓库)` });
+      }
+      if (items.length > 1) {
+        const activeClean = decodeURIComponent(state.activeWorkspace.replace(/^file:\/\//, '')).replace(/\/+$/, '');
+        wrap.innerHTML = `<select class="repo-select" id="wsSelect">${items
+          .map((it) => {
+            const itClean = decodeURIComponent(it.value.replace(/^file:\/\//, '')).replace(/\/+$/, '');
+            const selected = it.value === state.activeWorkspace || itClean === activeClean;
+            return `<option value="${escapeHtml(it.value)}" ${selected ? 'selected' : ''}>${escapeHtml(it.label)}</option>`;
+          })
+          .join('')}</select>`;
+        $('wsSelect').addEventListener('change', (e) => switchWorkspace(e.target.value));
+      } else {
+        const name = state.repo?.repoName || (state.activeWorkspace ? decodeURIComponent(state.activeWorkspace).split('/').filter(Boolean).pop() : '未打开工作区');
+        wrap.innerHTML = `<span class="repo-name" title="${escapeHtml(state.repo?.repoRoot || '')}">${escapeHtml(name)}</span>`;
+      }
+    }
+
+    function getRepoByWorkspace(ws) {
+      if (!ws || ws === state.activeWorkspace) return state.repo;
+      return (state.repo?.submodules || []).find((s) => s.path === ws) || state.repo;
+    }
+
+    function populateBaseSelect(preselect, targetWs = '') {
+      const sel = $('baseBranchSelect');
+      const ws = targetWs || state.createTargetWorkspace || state.activeWorkspace;
+      const targetRepo = getRepoByWorkspace(ws);
+      if (!targetRepo) return;
+      const hint = $('createTargetHint');
+      if (hint) {
+        const repoLabel = targetRepo.name || targetRepo.repoName || '';
+        hint.textContent = repoLabel ? `目标仓库：${repoLabel}` : '';
+      }
+      const cur = targetRepo.currentBranch;
+      const prevVal = preselect || sel.value;
+      const opts = [];
+      if (!targetRepo.detached && cur) {
+        opts.push(`<option value="${escapeHtml(cur)}">当前分支 (${escapeHtml(cur)})</option>`);
+      }
+      const locals = (targetRepo.localBranches || []).filter((b) => b.name !== cur);
+      if (locals.length) {
+        opts.push(`<optgroup label="本地分支">${locals.map((b) => `<option value="${escapeHtml(b.name)}">${escapeHtml(b.name)}</option>`).join('')}</optgroup>`);
+      }
+      const remotes = (targetRepo.remoteBranches || []).slice(0, 60);
+      if (remotes.length) {
+        opts.push(`<optgroup label="最近更新的远程分支">${remotes.map((b) => `<option value="${escapeHtml(b.name)}">${escapeHtml(b.name)}</option>`).join('')}</optgroup>`);
+      }
+      sel.innerHTML = opts.join('');
+      if (prevVal && [...sel.options].some((o) => o.value === prevVal)) {
+        sel.value = prevVal;
+      } else if (preselect) {
+        const opt = document.createElement('option');
+        opt.value = preselect;
+        opt.textContent = preselect;
+        sel.prepend(opt);
+        sel.value = preselect;
+      }
+    }
+
+    function switchTab(tab) {
+      state.tab = tab;
+      state.pendingAction = null;
+      document.querySelectorAll('#mainRepoBody .tab').forEach((b) => {
+        b.classList.toggle('active', b.dataset.tab === tab);
+      });
+      $('commitBox').classList.toggle('hidden', tab !== 'changes');
+      $('worktreeBox').classList.toggle('hidden', !(tab === 'worktrees' && state.wtFormOpen));
+      $('wtConflictBox').classList.toggle('hidden', !(tab === 'worktrees' && state.wtConflictOpen));
+      $('searchInput').classList.toggle('hidden', tab === 'changes' || tab === 'stash');
+      if (tab === 'worktrees' && state.wtFormOpen) {
+        populateWtBaseSelect();
+        updateWtPreview();
+      }
+      if (tab === 'worktrees' && state.wtConflictOpen) {
+        updateWtConflictHint();
+      }
+      renderList();
+    }
+
+    function render() {
+      renderRepoHeader();
+      const repo = state.repo;
+      if (!repo) return;
+
+      const totalChanges = repo.changes?.total || 0;
+      const conflicts = repo.changes?.conflicts || 0;
+      const stashesLen = (repo.stashes || []).length;
+      const localsLen = (repo.localBranches || []).length;
+      const remotesLen = (repo.remoteBranches || []).length;
+
+      $('mergeBanner').classList.toggle('hidden', !repo.isMerging);
+      if (!repo.isMerging) {
+        $('conflictPanel').classList.add('hidden');
+      }
+      const cCount = repo.changes?.conflicts || 0;
+      const mergeReady = Boolean(repo.isMerging && cCount === 0);
+      $('mergeBanner').classList.toggle('ready', mergeReady);
+      $('btnViewConflicts').classList.toggle('hidden', mergeReady);
+      $('btnAiResolveConflicts').classList.toggle('hidden', mergeReady);
+      $('btnFinishMerge').classList.toggle('hidden', !mergeReady);
+      $('btnFinishMergePush').classList.toggle('hidden', !mergeReady);
+      $('mergeBannerText').textContent = mergeReady
+        ? '冲突已全部解决，可直接完成合并提交'
+        : (cCount > 0
+            ? `当前正在合并，存在 ${cCount} 个冲突文件`
+            : '当前正在合并（存在冲突），请先解决冲突或中止合并');
+      $('btnToggleMr').classList.toggle('hidden', !repo.hasMrScript);
+      $('mrPkgSelect').classList.toggle('hidden', !repo.hasMods);
+      const modsOpt = $('mrPkgSelect').querySelector('option[value="mods"]');
+      if (modsOpt) modsOpt.textContent = repo.modsName ? `子包 (${repo.modsName})` : '子包';
+      $('mrSourceHint').textContent = repo.currentBranch ? `源分支：${repo.currentBranch}` : '';
+      $('currentBranch').textContent = repo.currentBranch;
+      $('btnQuickStash').disabled = state.busy || totalChanges === 0;
+      const up = String(repo.upstream || '');
+      const upBranch = up.includes('/') ? up.split('/').slice(1).join('/') : up;
+      const isUnpublished = !repo.detached && (!up || upBranch !== repo.currentBranch);
+      const pushBtn = $('btnPush');
+      pushBtn.classList.remove('btn-primary');
+      pushBtn.classList.add('btn-green');
+      pushBtn.textContent = repo.ahead > 0 ? `Push ↑${repo.ahead}` : 'Push';
+      pushBtn.dataset.tip = isUnpublished
+        ? `推送并发布当前分支到远端 (origin/${repo.currentBranch})`
+        : '推送当前分支到远端';
+
+      const commitOnlyBtn = $('btnCommitOnly');
+      const commitPushBtn = $('btnCommitPush');
+      if (totalChanges === 0 && isUnpublished) {
+        commitOnlyBtn.classList.add('hidden');
+        commitPushBtn.dataset.mode = 'publish';
+        commitPushBtn.textContent = '发布 Branch';
+        commitPushBtn.title = `发布当前分支到远端并建立跟踪 (origin/${repo.currentBranch})`;
+      } else if (totalChanges === 0 && !isUnpublished && repo.ahead > 0) {
+        commitOnlyBtn.classList.add('hidden');
+        commitPushBtn.dataset.mode = 'push';
+        commitPushBtn.textContent = `Push ↑${repo.ahead}`;
+        commitPushBtn.title = '推送本地提交到远端';
+      } else {
+        commitOnlyBtn.classList.remove('hidden');
+        commitPushBtn.dataset.mode = 'commit-push';
+        commitPushBtn.textContent = isUnpublished ? '发布 Branch' : '提交并 Push';
+        commitPushBtn.title = isUnpublished
+          ? `提交当前更改并发布分支到远端 (origin/${repo.currentBranch})`
+          : '提交当前更改并推送到远端';
+      }
+
+      const isSubWorktree = Boolean(
+        repo.mainRepoRoot
+        && repo.repoRoot
+        && normalizeWsPath(repo.mainRepoRoot) !== normalizeWsPath(repo.repoRoot)
+      );
+      const activeWtObj = (repo.worktrees || []).find((w) => w.isActive);
+      $('currentCard').classList.toggle('is-worktree', isSubWorktree);
+      $('btnBackMainWt').classList.toggle('hidden', !isSubWorktree);
+
+      const badges = [];
+      if (isSubWorktree) {
+        badges.push(activeWtObj?.conflictTarget?.targetEnv
+          ? `<span class="badge badge-cyan" title="当前处于隔离解冲突工作树">⚡ 解冲突工作树</span>`
+          : `<span class="badge badge-cyan" title="当前处于独立工作树目录（非主工作区）">🌲 工作树</span>`);
+      }
+      if (repo.headHash) badges.push(`<span class="badge">${escapeHtml(repo.headHash)}</span>`);
+      if (repo.ahead > 0) badges.push(`<span class="badge badge-green">领先 ${repo.ahead}</span>`);
+      if (repo.behind > 0) badges.push(`<span class="badge badge-amber">落后 ${repo.behind}</span>`);
+      if (conflicts > 0) {
+        badges.push(`<span class="badge badge-red" id="jumpChangesBadge">冲突 ${conflicts}</span>`);
+      } else if (totalChanges > 0) {
+        badges.push(`<span class="badge badge-amber" id="jumpChangesBadge" title="点击查看更改">更改 ${totalChanges}</span>`);
+      } else {
+        badges.push(`<span class="badge badge-green">工作区干净</span>`);
+      }
+      if (stashesLen > 0) {
+        badges.push(`<span class="badge" id="jumpStashBadge" style="cursor:pointer">Stash ${stashesLen}</span>`);
+      }
+      const worktreesLen = (repo.worktrees || []).length;
+      if (worktreesLen > 1) {
+        badges.push(`<span class="badge badge-blue" id="jumpWorktreesBadge" style="cursor:pointer" title="点击管理全部工作树">🌲 工作树 ${worktreesLen}</span>`);
+      }
+      $('metaBadges').innerHTML = badges.join('');
+
+      const jc = $('jumpChangesBadge');
+      if (jc) jc.addEventListener('click', () => switchTab('changes'));
+      const js = $('jumpStashBadge');
+      if (js) js.addEventListener('click', () => switchTab('stash'));
+      const jw = $('jumpWorktreesBadge');
+      if (jw) jw.addEventListener('click', () => switchTab('worktrees'));
+
+      $('tabLocal').textContent = `本地 (${localsLen})`;
+      $('tabRemote').textContent = `远程 (${remotesLen})`;
+      $('tabWorktrees').textContent = worktreesLen > 1 ? `工作树 (${worktreesLen})` : '工作树';
+      if ($('commitMsg')) {
+        $('commitMsg').placeholder = isMacPlatform() ? '消息（⌘Enter 提交）' : '消息（Ctrl+Enter 提交）';
+      }
+      $('tabChanges').textContent = totalChanges > 0 ? `提交 (${totalChanges})` : '提交';
+      $('tabStash').textContent = stashesLen > 0 ? `暂存 (${stashesLen})` : '暂存';
+      $('tabCommits').textContent = '日志';
+
+      populateBaseSelect();
+      if (state.wtFormOpen) {
+        populateWtBaseSelect();
+        updateWtPreview();
+      }
+      if (state.wtConflictOpen) {
+        updateWtConflictHint();
+      }
+      $('commitBox').classList.toggle('hidden', state.tab !== 'changes');
+      $('worktreeBox').classList.toggle('hidden', !(state.tab === 'worktrees' && state.wtFormOpen));
+      $('wtConflictBox').classList.toggle('hidden', !(state.tab === 'worktrees' && state.wtConflictOpen));
+      if (state.tab === 'changes') autoResizeCommitMsg();
+      $('searchInput').classList.toggle('hidden', state.tab === 'changes' || state.tab === 'stash');
+      renderList();
+      renderSubreposDock();
+    }
+
+    function renderFileItem(f, isStagedGroup, targetWorkspace = state.activeWorkspace) {
+      const diffKey = `${targetWorkspace}:${isStagedGroup ? 1 : 0}:${f.file}`;
+      const isExpanded = state.expandedDiffKey === diffKey;
+      const code = isStagedGroup ? (f.stagedCode || 'M') : (f.unstagedCode || 'M');
+      const isConfirmDiscard = !isStagedGroup && state.pendingAction?.type === 'discard' && state.pendingAction?.target === `${targetWorkspace}:${f.file}`;
+      const wsAttr = `data-workspace="${escapeHtml(targetWorkspace)}"`;
+
+      let rightBtns = '';
+      if (isStagedGroup) {
+        rightBtns = `
+          <button class="btn btn-xs" data-act="open-file" ${wsAttr} data-file="${escapeHtml(f.file)}" data-tip="打开对应文件">↗</button>
+          <button class="btn btn-xs" data-act="unstage-file" ${wsAttr} data-file="${escapeHtml(f.file)}" data-tip="取消暂存">−</button>`;
+      } else if (code === 'C') {
+        rightBtns = `
+          <button class="btn btn-xs" data-act="open-file" ${wsAttr} data-file="${escapeHtml(f.file)}" data-tip="打开对应文件（右键可选我的/他们的版本）">↗</button>
+          <button class="btn btn-xs" data-act="stage-file" ${wsAttr} data-file="${escapeHtml(f.file)}" data-tip="标记为已解决并暂存">+</button>`;
+      } else if (isConfirmDiscard) {
+        rightBtns = `
+          <button class="btn btn-xs btn-danger" data-act="confirm-discard" ${wsAttr} data-file="${escapeHtml(f.file)}" data-untracked="${f.isUntracked ? '1' : '0'}">确认撤销</button>
+          <button class="btn btn-xs" data-act="cancel-pending">取消</button>`;
+      } else {
+        const discardTip = f.isUntracked ? '删除未跟踪新文件' : '撤销此文件更改';
+        rightBtns = `
+          <button class="btn btn-xs" data-act="open-file" ${wsAttr} data-file="${escapeHtml(f.file)}" data-tip="打开对应文件">↗</button>
+          <button class="btn btn-xs btn-danger" data-act="ask-discard" ${wsAttr} data-file="${escapeHtml(f.file)}" data-tip="${discardTip}">↺</button>
+          <button class="btn btn-xs" data-act="stage-file" ${wsAttr} data-file="${escapeHtml(f.file)}" data-tip="暂存更改">+</button>`;
+      }
+
+      const statusTipMap = {
+        M: '已修改 (Modified)',
+        U: '未跟踪新文件 (Untracked)',
+        A: '已新增 (Added)',
+        D: '已删除 (Deleted)',
+        R: '已重命名 (Renamed)',
+        C: '存在合并冲突 (Conflict)',
+      };
+      const statusTip = statusTipMap[code] || code;
+
+      const diffBlock = isExpanded
+        ? `<div class="diff-viewer">${state.diffCache[diffKey] ? renderDiffHtml(state.diffCache[diffKey]) : '<div class="diff-line diff-meta">正在加载 Diff…</div>'}</div>`
+        : '';
+
+      return `<div class="file-row-wrap">
+        <div class="file-row" data-act="toggle-diff" ${wsAttr} data-file="${escapeHtml(f.file)}" data-staged="${isStagedGroup ? '1' : '0'}" data-conflict="${code === 'C' ? '1' : '0'}" data-untracked="${f.isUntracked ? '1' : '0'}">
+          <div class="file-left" data-tip="${escapeHtml(f.file)}（点击查看 Diff）">
+            ${extBadge(f.name)}
+            <span class="file-fname">${escapeHtml(f.name)}</span>
+            ${f.dir ? `<span class="file-dir">${escapeHtml(f.dir)}</span>` : ''}
+          </div>
+          <div class="file-right">
+            ${rightBtns}
+            <span class="status-letter st-${escapeHtml(code)}" data-tip="${statusTip}">${escapeHtml(code)}</span>
+          </div>
+        </div>
+        ${diffBlock}
+      </div>`;
+    }
+
+    function renderRepoChangeGroups(changes, targetWorkspace, groupPrefix = '') {
+      const stagedFiles = changes?.stagedFiles || [];
+      const unstagedFiles = changes?.unstagedFiles || [];
+      const conflictFiles = changes?.conflictFiles || [];
+      const wsAttr = `data-workspace="${escapeHtml(targetWorkspace)}"`;
+      const stagedKey = groupPrefix ? `${groupPrefix}:staged` : 'staged';
+      const unstagedKey = groupPrefix ? `${groupPrefix}:unstaged` : 'unstaged';
+      let html = '';
+      if (conflictFiles.length) {
+        html += `<div class="change-group">
+          <div class="group-header">
+            <span class="group-title" style="color:#f87171">合并冲突 <span class="group-count">${conflictFiles.length}</span></span>
+          </div>
+          ${conflictFiles.map((f) => renderFileItem({ ...f, unstagedCode: 'C' }, false, targetWorkspace)).join('')}
+        </div>`;
+      }
+      if (stagedFiles.length) {
+        const collapsed = Boolean(state.collapsedGroups[stagedKey]);
+        html += `<div class="change-group">
+          <div class="group-header">
+            <span class="group-title" data-act="toggle-group" data-group="${escapeHtml(stagedKey)}">${collapsed ? '▸' : '▾'} 暂存的更改 <span class="group-count">${stagedFiles.length}</span></span>
+            <button class="btn btn-xs" data-act="unstage-all" ${wsAttr} title="取消暂存全部">− 全部取消</button>
+          </div>
+          ${collapsed ? '' : stagedFiles.map((f) => renderFileItem(f, true, targetWorkspace)).join('')}
+        </div>`;
+      }
+      if (unstagedFiles.length) {
+        const collapsed = Boolean(state.collapsedGroups[unstagedKey]);
+        html += `<div class="change-group">
+          <div class="group-header">
+            <span class="group-title" data-act="toggle-group" data-group="${escapeHtml(unstagedKey)}">${collapsed ? '▸' : '▾'} 更改 <span class="group-count">${unstagedFiles.length}</span></span>
+            <button class="btn btn-xs" data-act="stage-all" ${wsAttr} title="暂存全部更改">+ 全部暂存</button>
+          </div>
+          ${collapsed ? '' : unstagedFiles.map((f) => renderFileItem(f, false, targetWorkspace)).join('')}
+        </div>`;
+      }
+      return html;
+    }
+
+    function renderRepoTabBody(repo, { targetWorkspace, tab, query = '', groupPrefix = '' }) {
+      const q = query.trim().toLowerCase();
+      const pa = state.pendingAction;
+      const wsAttr = `data-workspace="${escapeHtml(targetWorkspace)}"`;
+      const matchPending = (type, name) => pa && pa.type === type && (pa.target === `${targetWorkspace}:${name}` || pa.target === name);
+
+      if (tab === 'local') {
+        const rows = (repo.localBranches || []).filter((b) => !q || b.name.toLowerCase().includes(q) || b.subject.toLowerCase().includes(q));
+        if (!rows.length) {
+          return `<div class="empty">没有匹配的本地分支</div>`;
+        }
+        return rows
+          .map((b) => {
+            const isDel = matchPending('del', b.name);
+            const isForceDel = matchPending('force-del', b.name);
+            const isForceDelRemote = matchPending('force-del-remote', b.name);
+            const isFetchMerge = matchPending('fetch-merge', b.name);
+            const isConfirmFetchMerge = matchPending('confirm-fetch-merge', b.name);
+            const hasRemoteTrack = Boolean(b.upstream && !b.gone);
+            let actionsHtml = '';
+            if (b.isCurrent) {
+              actionsHtml = '<span class="badge badge-green">当前</span>';
+            } else if (b.worktreePath) {
+              actionsHtml = `
+                <button class="btn btn-sm btn-primary" data-act="switch-workspace" data-workspace="${escapeHtml(b.worktreePath)}" data-tip="切入该分支所在的工作树及对应会话窗口">切入</button>
+                <button class="btn btn-sm" data-act="wt-new-session" data-wt-path="${escapeHtml(b.worktreePath)}" data-branch="${escapeHtml(b.name)}" data-tip="在该分支工作树下创建新会话窗口">+会话</button>`;
+            } else if (isForceDel || isForceDelRemote) {
+              actionsHtml = `<button class="btn btn-sm btn-danger" data-act="${isForceDelRemote ? 'confirm-force-del-remote' : 'confirm-force-del'}" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="使用 git branch -D 强制删除未完全合并的分支">强制删除</button>
+                 <button class="btn btn-sm" data-act="cancel-pending">取消</button>`;
+            } else if (isDel) {
+              const isProtected = ['master', 'main', 'uat', 'test', 'demo', 'stage', 'pre_prod'].includes(b.name);
+              actionsHtml = isProtected
+                ? `<button class="btn btn-sm btn-danger" data-act="confirm-del" ${wsAttr} data-branch="${escapeHtml(b.name)}">仅删本地</button>
+                   <button class="btn btn-sm" data-act="cancel-pending">取消</button>`
+                : `<button class="btn btn-sm" data-act="confirm-del" ${wsAttr} data-branch="${escapeHtml(b.name)}">仅删本地</button>
+                   <button class="btn btn-sm btn-danger" data-act="confirm-del-remote" ${wsAttr} data-branch="${escapeHtml(b.name)}">删本地+远程</button>
+                   <button class="btn btn-sm" data-act="cancel-pending">取消</button>`;
+            } else if (isConfirmFetchMerge && hasRemoteTrack) {
+              actionsHtml = `
+                <button class="btn btn-sm btn-primary" data-act="confirm-fetch-merge" ${wsAttr} data-branch="${escapeHtml(b.upstream)}" data-local-branch="${escapeHtml(b.name)}" data-tip="确认拉取 ${escapeHtml(b.upstream)} 并合并到当前分支，无冲突则自动推送">确认拉并合并</button>
+                <button class="btn btn-sm" data-act="cancel-pending">取消</button>`;
+            } else if (isFetchMerge && hasRemoteTrack) {
+              actionsHtml = `
+                <button class="btn btn-sm" data-act="fetch-remote" ${wsAttr} data-branch="${escapeHtml(b.upstream)}" data-local-branch="${escapeHtml(b.name)}" data-tip="拉取 ${escapeHtml(b.upstream)} 并更新本地 ${escapeHtml(b.name)}">仅拉取</button>
+                <button class="btn btn-sm btn-primary" data-act="ask-confirm-fetch-merge" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="先拉取 ${escapeHtml(b.upstream)} 最新代码并合并到当前分支，无冲突则自动推送">拉并合并</button>
+                <button class="btn btn-sm" data-act="cancel-pending">取消</button>`;
+            } else {
+              const isProtected = ['master', 'main', 'uat', 'test', 'demo', 'stage', 'pre_prod'].includes(b.name);
+              const needsPush = !isProtected && (b.ahead > 0 || !b.upstream || b.gone);
+              actionsHtml = `
+                <button class="btn btn-sm" data-act="checkout" ${wsAttr} data-branch="${escapeHtml(b.name)}">切换</button>
+                <button class="btn btn-sm" data-act="wt-from-local" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="用此分支新建独立工作树目录（不影响当前分支）">+树</button>
+                ${hasRemoteTrack ? `<button class="btn btn-sm btn-primary" data-act="ask-fetch-merge" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="选择仅拉取更新或拉取并合并到当前分支">拉取</button>` : ''}
+                ${needsPush ? `<button class="btn btn-sm btn-green" data-act="push-branch" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="${b.ahead > 0 ? `推送 ${b.ahead} 个提交到远端` : `发布并推送 ${escapeHtml(b.name)} 到远端`}">${b.ahead > 0 ? `推↑${b.ahead}` : '推送'}</button>` : ''}
+                <button class="btn btn-sm btn-danger" data-act="ask-del" ${wsAttr} data-branch="${escapeHtml(b.name)}" title="删除分支">删</button>`;
+            }
+            const trackParts = [];
+            if (b.behind > 0) {
+              trackParts.push(`<span class="badge" style="flex-shrink:0" title="落后远端 ${escapeHtml(b.upstream || 'origin')} ${b.behind} 个提交">${b.behind}↓</span>`);
+            }
+            if (b.ahead > 0) {
+              trackParts.push(`<span class="badge badge-blue" style="flex-shrink:0" title="领先远端 ${escapeHtml(b.upstream || 'origin')} ${b.ahead} 个提交">${b.ahead}↑</span>`);
+            }
+            if (b.worktreePath) {
+              trackParts.push(`<span class="badge badge-blue" style="flex-shrink:0" title="已在工作树 ${escapeHtml(b.worktreePath)} 中检出">🌲 工作树中</span>`);
+            }
+            if (b.gone) {
+              trackParts.push(`<span class="badge badge-red" style="flex-shrink:0;cursor:default" title="远端跟踪分支已删除">gone</span>`);
+            }
+            return `<div class="item ${b.isCurrent ? 'is-current' : ''}">
+              <div class="item-main">
+                <div class="item-name" title="${escapeHtml(b.name)}">
+                  ${b.isCurrent ? '<span class="branch-dot"></span>' : ''}
+                  <span style="overflow:hidden;text-overflow:ellipsis">${escapeHtml(b.name)}</span>
+                  ${trackParts.join('')}
+                </div>
+                <div class="item-sub" title="${escapeHtml(b.subject)}">${escapeHtml(b.hash)} · ${escapeHtml(b.relTime)} · ${escapeHtml(b.subject)}</div>
+              </div>
+              <div class="item-actions">${actionsHtml}</div>
+            </div>`;
+          })
+          .join('');
+      }
+
+      if (tab === 'remote') {
+        const allRows = (repo.remoteBranches || []).filter((b) => !q || b.name.toLowerCase().includes(q) || b.subject.toLowerCase().includes(q));
+        if (!allRows.length) {
+          return `<div class="empty">没有匹配的远程分支（可先点 Fetch）</div>`;
+        }
+        const limit = 100;
+        const rows = allRows.slice(0, limit);
+        const moreHint = allRows.length > limit
+          ? `<div class="empty" style="padding:10px 8px">显示最近更新的前 ${limit} 个（共 ${allRows.length} 个远程分支），输入关键词可搜全部</div>`
+          : '';
+        return rows
+          .map((b) => {
+            const isFetchMerge = matchPending('fetch-merge', b.name);
+            const isConfirmFetchMerge = matchPending('confirm-fetch-merge', b.name);
+            const actionsHtml = isConfirmFetchMerge
+              ? `<button class="btn btn-sm btn-primary" data-act="confirm-fetch-merge" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="确认拉取 ${escapeHtml(b.name)} 最新代码并合并到当前分支">确认拉并合并</button>
+                 <button class="btn btn-sm" data-act="cancel-pending">取消</button>`
+              : isFetchMerge
+              ? `<button class="btn btn-sm" data-act="fetch-remote" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="仅拉取 ${escapeHtml(b.name)} 的远程更新 (git fetch)">仅拉取</button>
+                 <button class="btn btn-sm btn-primary" data-act="ask-confirm-fetch-merge" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="先拉取 ${escapeHtml(b.name)} 最新代码并合并到当前分支，无冲突则自动推送">拉并合并</button>
+                 <button class="btn btn-sm" data-act="cancel-pending">取消</button>`
+              : `<button class="btn btn-sm btn-primary" data-act="ask-fetch-merge" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="选择仅拉取或拉取并合并到当前分支">拉取</button>
+                 <button class="btn btn-sm" data-act="checkout-remote" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="检出该远程分支到本地并跟踪">检出</button>
+                 <button class="btn btn-sm" data-act="branch-from" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="基于此远程分支新建分支">+分支</button>
+                 <button class="btn btn-sm" data-act="wt-from-remote" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="基于此远程分支一键新建独立工作树">+树</button>`;
+            return `<div class="item">
+              <div class="item-main">
+                <div class="item-name" title="${escapeHtml(b.name)}">${escapeHtml(b.name)}</div>
+                <div class="item-sub" title="${escapeHtml(b.subject)}">${escapeHtml(b.hash)} · ${escapeHtml(b.relTime)} · ${escapeHtml(b.subject)}</div>
+              </div>
+              <div class="item-actions">${actionsHtml}</div>
+            </div>`;
+          })
+          .join('') + moreHint;
+      }
+
+      if (tab === 'worktrees') {
+        const allWts = repo.worktrees || [];
+        const rows = allWts.filter((w) => !q || w.name.toLowerCase().includes(q) || (w.branch || '').toLowerCase().includes(q) || w.path.toLowerCase().includes(q));
+        const hasPrunable = allWts.some((w) => w.prunable || !w.exists);
+        const mergedCleanable = allWts.filter((w) => (
+          !w.isMain
+          && !w.detached
+          && !w.conflictTarget
+          && w.isMergedToMain
+          && w.changesCount === 0
+          && w.conflictsCount === 0
+          && !w.isMerging
+          && !(w.unpushedCount > 0)
+        ));
+        const isConfirmCleanMerged = state.pendingAction?.type === 'wt-clean-merged';
+        const hasConflictSignal = Boolean(
+          state.wtConflictOpen
+          || repo.isMerging
+          || (repo.changes?.conflicts || 0) > 0
+          || (state.mrConflictEnvs && state.mrConflictEnvs.length > 0)
+          || allWts.some((w) => w.isMerging || (w.conflictsCount || 0) > 0 || w.conflictTarget)
+        );
+        const cleanMergedBtns = mergedCleanable.length > 0
+          ? (isConfirmCleanMerged
+              ? `<button class="btn btn-green btn-sm" data-act="wt-confirm-clean-merged" ${wsAttr} title="确认移除 ${mergedCleanable.length} 个已合入主干且干净的工作树及会话">确认清理 (${mergedCleanable.length})</button>
+                 <button class="btn btn-sm" data-act="cancel-pending">取消</button>`
+              : `<button class="btn btn-green btn-sm" data-act="wt-ask-clean-merged" title="一键安全清理已合入主干且干净的工作树及会话">🧹 清理已合入 (${mergedCleanable.length})</button>`)
+          : '';
+        const topBar = `<div class="section-head">
+          <span>共 ${allWts.length} 个工作树（免 stash 并行开发）</span>
+          <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end">
+            ${cleanMergedBtns}
+            <button class="btn btn-sm" data-act="wt-prune" ${wsAttr} title="${hasPrunable ? '清理磁盘目录已失效的工作树记录及残留项目' : '扫描并清理已失效的工作树记录及左侧僵尸工作树项目'}">${hasPrunable ? '清理失效' : '清理残留'}</button>
+            ${hasConflictSignal ? `<button class="btn btn-purple btn-sm" data-act="wt-toggle-conflict" title="拉起隔离工作树解决 uat/test 等环境合并冲突">${state.wtConflictOpen ? '收起解冲突' : '⚡ 解冲突'}</button>` : ''}
+            <button class="btn btn-primary btn-sm" data-act="wt-toggle-create">${state.wtFormOpen ? '收起表单' : '+ 新建工作树'}</button>
+          </div>
+        </div>`;
+        if (!rows.length) {
+          return topBar + `<div class="empty">没有匹配的工作树</div>`;
+        }
+        return topBar + rows.map((wt) => {
+          const isRemoveAsk = matchPending('wt-remove', wt.path);
+          const isRemoveForce = matchPending('wt-force-remove', wt.path);
+          const isRemoveForceDelBranch = matchPending('wt-force-remove-del-branch', wt.path);
+          const isRemoveForceDelRemote = matchPending('wt-force-remove-del-remote', wt.path);
+          const badges = [];
+          if (wt.isMain) badges.push('<span class="badge">🏠 主工作区</span>');
+          if (wt.isActive) badges.push('<span class="badge badge-green">当前面板</span>');
+          if (wt.conflictTarget?.targetEnv) {
+            badges.push(`<span class="badge badge-blue" title="临时解冲突工作树：${escapeHtml(wt.conflictTarget.sourceBranch || '')} → origin/${escapeHtml(wt.conflictTarget.targetEnv)}">⚡ 解冲突 → origin/${escapeHtml(wt.conflictTarget.targetEnv)}</span>`);
+          } else if (wt.detached) {
+            badges.push('<span class="badge badge-amber">detached</span>');
+          }
+          if (wt.prunable || !wt.exists) badges.push('<span class="badge badge-red">目录失效</span>');
+          if (wt.isMerging || wt.conflictsCount > 0) badges.push(`<span class="badge badge-red">合并冲突 ${wt.conflictsCount || ''}</span>`);
+          else if (wt.changesCount > 0) badges.push(`<span class="badge badge-amber">改动 ${wt.changesCount}</span>`);
+          else if (wt.exists) badges.push('<span class="badge badge-green">干净</span>');
+          if (!wt.isMain && wt.unpushedCount > 0) {
+            badges.push(`<span class="badge badge-amber" title="该分支有 ${wt.unpushedCount} 个提交尚未推送到远端">↑${wt.unpushedCount} 未推</span>`);
+          }
+          if (!wt.isMain && wt.isMergedToMain && wt.changesCount === 0 && !wt.unpushedCount) {
+            badges.push('<span class="badge badge-green" title="该分支提交已合入主干，可安全清理">✅ 已合入主干</span>');
+          }
+          if (!wt.isMain && wt.exists) {
+            badges.push(wt.hasNodeModules
+              ? `<span class="badge" title="${wt.isNodeModulesSymlink ? '已软链共享主仓库 node_modules' : '独立 node_modules'}">${wt.isNodeModulesSymlink ? '🔗 依赖已共享' : '📦 独立依赖'}</span>`
+              : '<span class="badge badge-amber">未装依赖</span>');
+          }
+
+          const canFinishConflict = Boolean(wt.conflictTarget?.targetEnv && wt.exists && !wt.isMerging && wt.changesCount === 0);
+          let actionsHtml = '';
+          if (isRemoveForce || isRemoveForceDelBranch || isRemoveForceDelRemote) {
+            const forceLabel = isRemoveForceDelRemote
+              ? '强移+删本地与远程'
+              : (isRemoveForceDelBranch ? '强移+强删本地' : '强制移除');
+            actionsHtml = `
+              <button class="btn btn-sm btn-danger" data-act="wt-confirm-remove" data-wt-path="${escapeHtml(wt.path)}" data-force="1" ${(isRemoveForceDelBranch || isRemoveForceDelRemote) ? 'data-del-branch="1"' : ''} ${isRemoveForceDelRemote ? 'data-del-remote="1"' : ''} data-branch="${escapeHtml(wt.branch || '')}" data-tip="确认强制删除（可能丢失未提交或未推送代码）">${forceLabel}</button>
+              <button class="btn btn-sm" data-act="cancel-pending">取消</button>`;
+          } else if (isRemoveAsk) {
+            const canDelBranch = Boolean(wt.branch && !['master', 'main', 'uat', 'test', 'demo', 'stage', 'pre_prod'].includes(wt.branch));
+            const canDelRemote = Boolean(canDelBranch && wt.hasRemote);
+            const warnTip = wt.unpushedCount > 0 ? `⚠️ 含 ${wt.unpushedCount} 个未推送提交！` : '';
+            actionsHtml = `
+              <button class="btn btn-sm" data-act="wt-confirm-remove" data-wt-path="${escapeHtml(wt.path)}" data-branch="${escapeHtml(wt.branch || '')}" data-tip="仅移除工作树目录和会话，保留本地及远程分支">仅移目录</button>
+              ${canDelBranch ? `<button class="btn btn-sm btn-danger" data-act="wt-confirm-remove" data-wt-path="${escapeHtml(wt.path)}" data-del-branch="1" data-branch="${escapeHtml(wt.branch || '')}" data-tip="${warnTip}移除工作树并删除本地分支 ${escapeHtml(wt.branch)}">${wt.unpushedCount > 0 ? '⚠️移+删本地' : '移+删本地'}</button>` : ''}
+              ${canDelRemote ? `<button class="btn btn-sm btn-danger" data-act="wt-confirm-remove" data-wt-path="${escapeHtml(wt.path)}" data-del-branch="1" data-del-remote="1" data-branch="${escapeHtml(wt.branch || '')}" data-tip="${warnTip}移除工作树并删除本地及远端分支 origin/${escapeHtml(wt.branch)}">移+删本地与远程</button>` : ''}
+              <button class="btn btn-sm" data-act="cancel-pending">取消</button>`;
+          } else {
+            const folderBtnLabel = isMacPlatform() ? '访达' : '目录';
+            const folderBtnTip = isMacPlatform()
+              ? '在访达中显示目录'
+              : (isWinPlatform() ? '在文件资源管理器中打开目录' : '在文件管理器中打开目录');
+            actionsHtml = `
+              ${canFinishConflict ? `<button class="btn btn-sm btn-green" data-act="wt-conflict-finish" data-wt-path="${escapeHtml(wt.path)}" data-target-env="${escapeHtml(wt.conflictTarget.targetEnv)}" data-tip="推送合并结果到 origin/${escapeHtml(wt.conflictTarget.targetEnv)} 并自动销毁临时工作树">推送至 ${escapeHtml(wt.conflictTarget.targetEnv)} 并销毁</button>` : ''}
+              ${!wt.isActive && wt.exists ? `<button class="btn btn-sm btn-primary" data-act="switch-workspace" data-workspace="${escapeHtml(wt.path)}" data-tip="切入此工作树并自动切换/创建对应会话窗口">切入</button>` : ''}
+              ${wt.exists ? `<button class="btn btn-sm" data-act="wt-new-session" data-wt-path="${escapeHtml(wt.path)}" data-branch="${escapeHtml(wt.branch || '')}" data-tip="为该工作树新建一个 Antigravity 会话窗口">+会话</button>` : ''}
+              ${wt.exists ? `<button class="btn btn-sm" data-act="wt-open" data-wt-path="${escapeHtml(wt.path)}" data-target="terminal" data-tip="在终端中打开该目录">终端</button>` : ''}
+              ${wt.exists ? `<button class="btn btn-sm" data-act="wt-open" data-wt-path="${escapeHtml(wt.path)}" data-target="finder" data-tip="${folderBtnTip}">${folderBtnLabel}</button>` : ''}
+              ${!wt.isMain && wt.exists && !wt.hasNodeModules ? `<button class="btn btn-sm btn-green" data-act="wt-link-deps" data-wt-path="${escapeHtml(wt.path)}" data-tip="软链接主仓库的 node_modules（免 npm install）">链依赖</button>` : ''}
+              ${!wt.isMain ? `<button class="btn btn-sm btn-danger" data-act="wt-ask-remove" data-wt-path="${escapeHtml(wt.path)}" data-tip="移除工作树目录">移除</button>` : ''}`;
+          }
+
+          const titleBranch = wt.branch || (wt.detached ? `detached @ ${wt.shortHash}` : wt.name);
+          return `<div class="item ${wt.isActive ? 'is-current' : ''}" style="flex-direction:column;align-items:stretch;gap:6px">
+            <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px">
+              <div class="item-main">
+                <div class="item-name" title="${escapeHtml(titleBranch)}">
+                  ${wt.isActive ? '<span class="branch-dot"></span>' : ''}
+                  <span style="overflow:hidden;text-overflow:ellipsis">${escapeHtml(titleBranch)}</span>
+                  <span style="font-size:11px;color:var(--gb-subtle);font-weight:400">(${escapeHtml(wt.name)})</span>
+                </div>
+                <div class="wt-card-path" title="${escapeHtml(wt.path)}">${escapeHtml(wt.path)}</div>
+                <div class="item-sub" title="${escapeHtml(wt.subject)}">${escapeHtml(wt.shortHash || '-')} · ${escapeHtml(wt.relTime || '-')} · ${escapeHtml(wt.subject || '')}</div>
+              </div>
+              <div class="item-actions" style="flex-wrap:wrap;justify-content:flex-end">${actionsHtml}</div>
+            </div>
+            <div class="meta-badges">${badges.join('')}</div>
+          </div>`;
+        }).join('');
+      }
+
+      if (tab === 'changes') {
+        const html = renderRepoChangeGroups(repo.changes, targetWorkspace, groupPrefix);
+        return html || `<div class="empty">当前工作区干净，没有待提交的更改</div>`;
+      }
+
+      if (tab === 'stash') {
+        const list = repo.stashes || [];
+        const totalChanges = repo.changes?.total || 0;
+        const topBar = `<div class="section-head">
+          <span>Stash 暂存列表 (${list.length})</span>
+          <button class="btn btn-amber btn-sm" data-act="stash-push" ${wsAttr} ${totalChanges === 0 ? 'disabled' : ''}>+ 暂存当前改动</button>
+        </div>`;
+        if (!list.length) {
+          return topBar + `<div class="empty">暂无 Stash 暂存记录</div>`;
+        }
+        return topBar + list
+          .map((s) => `<div class="item">
+            <div class="item-main">
+              <div class="item-name" title="${escapeHtml(s.message)}">${escapeHtml(s.ref)} · ${escapeHtml(s.message)}</div>
+              <div class="item-sub">${escapeHtml(s.relTime)}</div>
+            </div>
+            <div class="item-actions">
+              <button class="btn btn-sm btn-primary" data-act="stash-pop" ${wsAttr} data-ref="${escapeHtml(s.ref)}" title="恢复并删除此记录">Pop</button>
+              <button class="btn btn-sm" data-act="stash-apply" ${wsAttr} data-ref="${escapeHtml(s.ref)}" title="恢复但保留记录">应用</button>
+              <button class="btn btn-sm btn-danger" data-act="stash-drop" ${wsAttr} data-ref="${escapeHtml(s.ref)}" title="丢弃此记录">删</button>
+            </div>
+          </div>`)
+          .join('');
+      }
+
+      const rows = (repo.commits || []).filter((c) => !q || c.subject.toLowerCase().includes(q) || c.hash.toLowerCase().includes(q) || c.author.toLowerCase().includes(q));
+      if (!rows.length) {
+        return `<div class="empty">暂无提交记录</div>`;
+      }
+      return rows
+        .map((c, idx) => {
+          const isHead = (repo.headHash && c.hash === repo.headHash) || (!q && idx === 0);
+          const commitKey = `${targetWorkspace}:${c.hash}`;
+          const isExpanded = state.expandedCommitHash === commitKey;
+          const isConfirmReset = isHead && matchPending('reset-last', 'HEAD');
+          let actionsHtml = '';
+          if (isHead) {
+            actionsHtml = isConfirmReset
+              ? `<button class="btn btn-sm btn-danger" data-act="confirm-reset-last" ${wsAttr}>确认撤回</button>
+                 <button class="btn btn-sm" data-act="cancel-pending">取消</button>`
+              : `<button class="btn btn-sm btn-amber" data-act="ask-reset-last" ${wsAttr} data-tip="撤回上次提交，保留所有改动到暂存区 (git reset --soft HEAD~1)">撤回</button>`;
+          }
+
+          let detailHtml = '';
+          if (isExpanded) {
+            const det = state.commitDetailCache[commitKey];
+            if (!det) {
+              detailHtml = `<div class="diff-viewer"><div class="diff-line diff-meta">正在加载提交详情…</div></div>`;
+            } else if (det.error) {
+              detailHtml = `<div class="diff-viewer"><div class="diff-line diff-del">${escapeHtml(det.error)}</div></div>`;
+            } else {
+              const filesHtml = (det.files || []).map((f) => {
+                const cfKey = `${targetWorkspace}:${c.hash}:${f.file}`;
+                const fOpen = state.expandedCommitFileKey === cfKey;
+                const fDiff = fOpen
+                  ? `<div class="diff-viewer">${state.commitFileDiffCache[cfKey] ? renderDiffHtml(state.commitFileDiffCache[cfKey]) : '<div class="diff-line diff-meta">正在加载 Diff…</div>'}</div>`
+                  : '';
+                return `<div class="file-row-wrap" style="margin-top:4px">
+                  <div class="file-row" data-act="toggle-commit-file" ${wsAttr} data-hash="${escapeHtml(c.hash)}" data-file="${escapeHtml(f.file)}">
+                    <div class="file-left" data-tip="${escapeHtml(f.file)}（点击查看本次提交 Diff）">
+                      ${extBadge(f.name)}
+                      <span class="file-fname">${escapeHtml(f.name)}</span>
+                      ${f.dir ? `<span class="file-dir">${escapeHtml(f.dir)}</span>` : ''}
+                    </div>
+                    <div class="file-right">
+                      <button class="btn btn-xs" data-act="open-file" ${wsAttr} data-file="${escapeHtml(f.file)}" data-tip="打开对应文件">↗</button>
+                      <span class="status-letter st-${escapeHtml(f.status)}">${escapeHtml(f.status)}</span>
+                    </div>
+                  </div>
+                  ${fDiff}
+                </div>`;
+              }).join('');
+              detailHtml = `<div style="border-top:1px solid var(--gb-border);padding:8px 10px;background:var(--gb-bg)">
+                <pre class="mr-log" style="max-height:120px;margin-bottom:6px;color:var(--gb-fg)">${escapeHtml(det.body)}</pre>
+                <div style="font-size:11px;color:var(--gb-subtle);margin-bottom:4px">${escapeHtml(det.author)} · ${escapeHtml(det.date)} · 改动 ${(det.files || []).length} 个文件</div>
+                ${filesHtml}
+              </div>`;
+            }
+          }
+
+          return `<div class="file-row-wrap">
+            <div class="item ${isHead ? 'is-current' : ''}" style="border:none;border-radius:0;cursor:pointer" data-act="toggle-commit" ${wsAttr} data-hash="${escapeHtml(c.hash)}">
+              <div class="item-main">
+                <div class="item-name" data-tip="点击展开查看提交详情与改动文件">
+                  <span>${isExpanded ? '▾' : '▸'}</span>
+                  <span>${escapeHtml(c.subject)}</span>
+                </div>
+                <div class="item-sub">${escapeHtml(c.hash)} · ${escapeHtml(c.author)} · ${escapeHtml(c.relTime)}</div>
+              </div>
+              <div class="item-actions">${actionsHtml}</div>
+            </div>
+            ${detailHtml}
+          </div>`;
+        })
+        .join('');
+    }
+
+    function renderList() {
+      const box = $('listContainer');
+      const repo = state.repo;
+      if (!repo) return;
+      box.innerHTML = renderRepoTabBody(repo, {
+        targetWorkspace: state.activeWorkspace,
+        tab: state.tab,
+        query: state.query,
+        groupPrefix: '',
+      });
+    }
+
+    function renderSubreposDock() {
+      const dock = $('subreposDock');
+      const subs = state.repo?.submodules || [];
+      if (!subs.length) {
+        dock.classList.add('hidden');
+        dock.innerHTML = '';
+        return;
+      }
+      dock.classList.remove('hidden');
+      const activeEl = document.activeElement;
+      if (activeEl && dock.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA')) {
+        return;
+      }
+
+      dock.innerHTML = subs.map((sub) => {
+        const ws = sub.path;
+        const wsAttr = `data-workspace="${escapeHtml(ws)}"`;
+        const isOpen = Boolean(state.subPanelOpen[ws]);
+        const tab = state.subTabs[ws] || ((sub.changes?.total || 0) > 0 ? 'changes' : 'local');
+        const query = state.subQueries[ws] || '';
+        const commitMsg = state.subCommitMsgs[ws] || '';
+        const stageAllChk = Boolean(state.subStageAll[ws]);
+        const changesTotal = sub.changes?.total || 0;
+        const localsLen = (sub.localBranches || []).length;
+        const remotesLen = (sub.remoteBranches || []).length;
+        const stashesLen = (sub.stashes || []).length;
+        const up = String(sub.upstream || '');
+        const upBranch = up.includes('/') ? up.split('/').slice(1).join('/') : up;
+        const isUnpublished = !sub.detached && (!up || upBranch !== sub.currentBranch);
+        const pushText = sub.ahead > 0 ? `Push ↑${sub.ahead}` : 'Push';
+        const commitPushText = (changesTotal === 0 && isUnpublished) ? '发布分支' : '提交并 Push';
+
+        const commitSection = tab === 'changes'
+          ? `<div class="panel-box" style="padding:7px 9px">
+              <div class="commit-input-wrap">
+                <textarea class="textarea" data-sub-commit-msg ${wsAttr} placeholder="子仓库提交说明…">${escapeHtml(commitMsg)}</textarea>
+                <button class="gen-btn" data-act="sub-gen-msg" ${wsAttr} title="根据子仓库改动自动生成提交说明">✨ 生成</button>
+              </div>
+              <div class="panel-actions">
+                <label class="checkbox-label">
+                  <input type="checkbox" data-sub-stage-all ${wsAttr} ${stageAllChk ? 'checked' : ''} />
+                  未暂存时自动暂存全部
+                </label>
+                <div class="panel-actions-right">
+                  ${(changesTotal === 0 && isUnpublished) ? '' : `<button class="btn btn-sm" data-act="sub-commit-only" ${wsAttr}>✓ 提交</button>`}
+                  <button class="btn btn-primary btn-sm" data-act="sub-commit-push" ${wsAttr}>${commitPushText}</button>
+                </div>
+              </div>
+            </div>`
+          : '';
+
+        const searchSection = (tab !== 'changes' && tab !== 'stash')
+          ? `<input class="search-input" data-sub-search ${wsAttr} value="${escapeHtml(query)}" placeholder="搜索子仓库分支或提交说明…" />`
+          : '';
+
+        const listHtml = renderRepoTabBody(sub, {
+          targetWorkspace: ws,
+          tab,
+          query,
+          groupPrefix: ws,
+        });
+
+        const subBadges = [];
+        if (sub.headHash) subBadges.push(`<span class="badge">${escapeHtml(sub.headHash)}</span>`);
+        if (changesTotal > 0) subBadges.push(`<span class="badge badge-amber">更改 ${changesTotal}</span>`);
+        else subBadges.push('<span class="badge badge-green">工作区干净</span>');
+        if (sub.ahead > 0) subBadges.push(`<span class="badge badge-blue">↑${sub.ahead}</span>`);
+        if (sub.behind > 0) subBadges.push(`<span class="badge badge-amber">↓${sub.behind}</span>`);
+
+        return `<div class="subdock-card">
+          <div class="subdock-head" data-act="toggle-sub-panel" ${wsAttr}>
+            <div class="subdock-row1">
+              <div class="subrepo-title">
+                <span style="flex-shrink:0">${isOpen ? '▾' : '▸'}</span>
+                <span class="subrepo-name" title="${escapeHtml(sub.name)}">📦 ${escapeHtml(sub.name)}</span>
+                <span class="subrepo-branch" title="${escapeHtml(sub.currentBranch)}">${escapeHtml(sub.currentBranch)}</span>
+              </div>
+              <div class="item-actions">
+                <button class="btn btn-xs" data-act="sub-fetch" ${wsAttr} data-tip="拉取子仓库远程更新">Fetch</button>
+                <button class="btn btn-xs" data-act="sub-pull" ${wsAttr} data-tip="Pull 子仓库">Pull</button>
+                <button class="btn btn-xs btn-green" data-act="sub-push" ${wsAttr} data-tip="Push 子仓库">${pushText}</button>
+                <button class="btn btn-xs btn-amber" data-act="stash-push" ${wsAttr} ${changesTotal === 0 ? 'disabled' : ''} data-tip="一键 Stash 子仓库改动">Stash</button>
+                <button class="btn btn-xs btn-primary" data-act="sub-create" ${wsAttr} data-tip="为子仓库新建分支">+ 新建</button>
+                <button class="btn btn-xs" data-act="switch-workspace" ${wsAttr} data-tip="切为主视图管理">切入</button>
+              </div>
+            </div>
+            <div class="meta-badges">${subBadges.join('')}</div>
+          </div>
+          <div class="subdock-body ${isOpen ? '' : 'hidden'}">
+            <div class="tabs-bar">
+              <button class="tab ${tab === 'local' ? 'active' : ''}" data-act="sub-tab" data-tab="local" ${wsAttr}>本地 (${localsLen})</button>
+              <button class="tab ${tab === 'remote' ? 'active' : ''}" data-act="sub-tab" data-tab="remote" ${wsAttr}>远程 (${remotesLen})</button>
+              <button class="tab ${tab === 'changes' ? 'active' : ''}" data-act="sub-tab" data-tab="changes" ${wsAttr}>${changesTotal > 0 ? `提交 (${changesTotal})` : '提交'}</button>
+              <button class="tab ${tab === 'stash' ? 'active' : ''}" data-act="sub-tab" data-tab="stash" ${wsAttr}>${stashesLen > 0 ? `暂存 (${stashesLen})` : '暂存'}</button>
+              <button class="tab ${tab === 'commits' ? 'active' : ''}" data-act="sub-tab" data-tab="commits" ${wsAttr}>日志</button>
+            </div>
+            ${commitSection}
+            ${searchSection}
+            <div class="subdock-list">${listHtml}</div>
+          </div>
+        </div>`;
+      }).join('');
+    }
+
+    async function loadState(silent = false, triggerBtn = null) {
+      if (!state.activeWorkspace) {
+        if (!silent) $('listContainer').innerHTML = `<div class="empty">当前会话未打开 Git 仓库</div>`;
+        return;
+      }
+      if (silent && (state.busy || state.polling || state.pendingAction || document.visibilityState !== 'visible')) return;
+      if (silent) state.polling = true;
+      else setBusy(true, triggerBtn);
+
+      try {
+        const etagParam = silent && state.etag ? `&etag=${encodeURIComponent(state.etag)}` : '';
+        const res = await apiGet(`/api/state?workspace=${encodeURIComponent(state.activeWorkspace)}${etagParam}`);
+        if (res.unchanged) return;
+        if (!res.ok) {
+          if (!silent) {
+            $('currentBranch').textContent = '非 Git 仓库';
+            $('metaBadges').innerHTML = '';
+            $('listContainer').innerHTML = `<div class="empty">${escapeHtml(res.error || '无法读取 Git 状态')}</div>`;
+          }
+          return;
+        }
+        state.repo = res;
+        if (Array.isArray(res.submodules) && res.submodules.length) {
+          state.subRepos = res.submodules.map((s) => ({ name: s.name, path: s.path, relPath: s.relPath }));
+        }
+        state.etag = res.etag || '';
+        state.diffCache = {};
+        if (!silent) state.pendingAction = null;
+        render();
+      } catch (err) {
+        if (!silent) showToast(err.message || '加载失败', 'err');
+      } finally {
+        if (silent) state.polling = false;
+        else setBusy(false);
+      }
+    }
+
+    async function doQuickStash(triggerBtn = $('btnQuickStash')) {
+      if (state.busy) return;
+      setBusy(true, triggerBtn);
+      try {
+        const res = await apiPost('/api/stash', { workspace: state.activeWorkspace, action: 'push' });
+        if (!res.ok) return showToast(res.error || 'Stash 失败', 'err');
+        state.repo = res.state;
+        state.etag = res.state?.etag || '';
+        render();
+        showToast(res.message, 'ok');
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function doCommit(andPush, triggerBtn = null) {
+      const isMerging = Boolean(state.repo?.isMerging);
+      const message = $('commitMsg').value.trim();
+      const hasStaged = (state.repo?.changes?.staged || 0) > 0;
+      const stageAll = !hasStaged && $('chkStageAll').checked;
+      if (!message && !isMerging) {
+        showToast('请输入提交说明（Commit Message）', 'err');
+        $('commitMsg').focus();
+        return;
+      }
+      setBusy(true, triggerBtn || (andPush ? $('btnCommitPush') : $('btnCommitOnly')));
+      try {
+        const res = await apiPost('/api/commit', {
+          workspace: state.activeWorkspace,
+          message,
+          stageAll,
+          push: andPush,
+        });
+        if (res.state) {
+          state.repo = res.state;
+          state.etag = res.state.etag || '';
+          state.expandedDiffKey = null;
+          render();
+        }
+        if (!res.ok) return showToast(res.error || '提交失败', 'err');
+        $('commitMsg').value = '';
+        autoResizeCommitMsg();
+        showToast(res.message, 'ok');
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    // Event bindings
+    $('btnToggleCreate').addEventListener('click', () => {
+      const box = $('createBox');
+      state.createTargetWorkspace = state.activeWorkspace;
+      populateBaseSelect('', state.activeWorkspace);
+      box.classList.toggle('hidden');
+      if (!box.classList.contains('hidden')) $('newBranchName').focus();
+    });
+
+    $('btnCancelCreate').addEventListener('click', () => {
+      $('createBox').classList.add('hidden');
+      $('newBranchName').value = '';
+    });
+
+    async function handleCreate() {
+      const name = $('newBranchName').value.trim();
+      const base = $('baseBranchSelect').value;
+      const targetWs = state.createTargetWorkspace || state.activeWorkspace;
+      if (!name) {
+        showToast('请输入新分支名称', 'err');
+        $('newBranchName').focus();
+        return;
+      }
+      setBusy(true, $('btnDoCreate'));
+      try {
+        const res = await apiPost('/api/create', { workspace: targetWs, name, base, checkout: true });
+        if (!res.ok) return showToast(res.error || '创建分支失败', 'err');
+        $('newBranchName').value = '';
+        $('createBox').classList.add('hidden');
+        if (targetWs === state.activeWorkspace) {
+          state.repo = res.state;
+          state.etag = res.state?.etag || '';
+          render();
+        } else {
+          await loadState(false);
+        }
+        showToast(res.message, 'ok');
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    $('btnDoCreate').addEventListener('click', handleCreate);
+    $('newBranchName').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') handleCreate();
+      if (e.key === 'Escape') $('btnCancelCreate').click();
+    });
+
+    function autoResizeCommitMsg() {
+      const el = $('commitMsg');
+      if (!el || el.offsetParent === null) return;
+      el.style.height = 'auto';
+      const next = Math.min(Math.max(el.scrollHeight + 2, 54), 220);
+      el.style.height = `${next}px`;
+    }
+
+    $('commitMsg').addEventListener('input', autoResizeCommitMsg);
+    $('commitMsg').addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault();
+        doCommit(false);
+      }
+    });
+
+    $('btnGenMsg').addEventListener('click', async () => {
+      const btn = $('btnGenMsg');
+      const prevText = btn.textContent;
+      btn.textContent = '生成中…';
+      setBusy(true, btn);
+      try {
+        const res = await apiPost('/api/gen-msg', { workspace: state.activeWorkspace });
+        if (!res.ok) return showToast(res.error || '生成失败', 'err');
+        $('commitMsg').value = res.message || '';
+        autoResizeCommitMsg();
+        $('commitMsg').focus();
+        const srcLabel = res.source === 'staged' ? '暂存区' : '工作区';
+        const engLabel = res.engine === 'ai' ? `AI 语义${res.model ? `（${res.model}）` : ''}` : '规则兜底';
+        const errHint = res.engine === 'rule' && res.aiError ? `（AI 不可用：${res.aiError}）` : '';
+        showToast(`已通过${engLabel}基于${srcLabel}生成规范提交信息${errHint}`, 'ok');
+      } finally {
+        btn.textContent = prevText;
+        setBusy(false);
+      }
+    });
+
+    async function doPush(triggerBtn) {
+      setBusy(true, triggerBtn);
+      try {
+        const res = await apiPost('/api/push', { workspace: state.activeWorkspace });
+        if (!res.ok) return showToast(res.error || 'Push 失败', 'err');
+        state.repo = res.state;
+        state.etag = res.state?.etag || '';
+        render();
+        showToast(res.message, 'ok');
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    $('btnBackMainWt').addEventListener('click', () => {
+      if (state.repo?.mainRepoRoot) {
+        switchWorkspace(state.repo.mainRepoRoot, true);
+      }
+    });
+    $('btnQuickStash').addEventListener('click', doQuickStash);
+    $('btnCommitOnly').addEventListener('click', () => doCommit(false));
+    $('btnCommitPush').addEventListener('click', () => {
+      const mode = $('btnCommitPush').dataset.mode;
+      if (mode === 'publish' || mode === 'push') {
+        return doPush($('btnCommitPush'));
+      }
+      return doCommit(true, $('btnCommitPush'));
+    });
+    $('btnRefresh').addEventListener('click', () => loadState(false, $('btnRefresh')));
+
+    $('btnFetch').addEventListener('click', async () => {
+      setBusy(true, $('btnFetch'));
+      try {
+        const res = await apiPost('/api/fetch', { workspace: state.activeWorkspace });
+        if (!res.ok) return showToast(res.error || 'Fetch 失败', 'err');
+        state.repo = res.state;
+        state.etag = res.state?.etag || '';
+        render();
+        showToast(res.message, 'ok');
+      } finally {
+        setBusy(false);
+      }
+    });
+
+    $('btnPull').addEventListener('click', async () => {
+      setBusy(true, $('btnPull'));
+      try {
+        const res = await apiPost('/api/pull', { workspace: state.activeWorkspace });
+        if (!res.ok) return showToast(res.error || 'Pull 失败', 'err');
+        state.repo = res.state;
+        state.etag = res.state?.etag || '';
+        render();
+        showToast(res.message, 'ok');
+      } finally {
+        setBusy(false);
+      }
+    });
+
+    $('btnPush').addEventListener('click', () => doPush($('btnPush')));
+
+    $('btnToggleMr').addEventListener('click', () => {
+      const box = $('mrBox');
+      const willOpen = box.classList.contains('hidden');
+      box.classList.toggle('hidden');
+      if (willOpen) {
+        $('createBox').classList.add('hidden');
+        if (!activeMrJobId && !$('mrResult').classList.contains('hidden')) {
+          resetMrResultPanel();
+        }
+      } else if (!activeMrJobId) {
+        resetMrResultPanel();
+      }
+    });
+
+    function resetMrResultPanel() {
+      $('mrResult').classList.add('hidden');
+      $('mrResolveBar').classList.add('hidden');
+      $('mrResolveBtns').innerHTML = '';
+      state.mrConflictEnvs = [];
+      $('mrPromptBar').classList.add('hidden');
+      $('mrJenkinsChoices').classList.add('hidden');
+      $('mrJenkinsChoices').innerHTML = '';
+      $('mrLinks').innerHTML = '';
+      $('mrLog').innerHTML = '';
+      $('mrTitleInput').value = '';
+      document.querySelectorAll('#mrTargets input[type="checkbox"]').forEach((el) => {
+        el.checked = el.value === 'uat';
+      });
+      $('mrAutoMerge').checked = true;
+      $('mrToMaster').checked = false;
+      $('mrJenkins').checked = false;
+      $('mrPkgSelect').value = 'root';
+    }
+
+    $('btnCancelMr').addEventListener('click', () => {
+      $('mrBox').classList.add('hidden');
+      if (!activeMrJobId) {
+        resetMrResultPanel();
+      }
+    });
+
+    let activeMrJobId = null;
+    let mrPollTimer = null;
+
+    function formatMrLogHtml(raw) {
+      const lines = String(raw || '').split('\n');
+      return lines.map((line) => {
+        const esc = escapeHtml(line).replace(
+          /(https?:\/\/[^\s&lt;&gt;"'）)]+)/g,
+          '<a class="mr-link" style="padding:0 4px;font-size:10.5px" href="$1" target="_blank" rel="noopener">$1</a>',
+        );
+        let cls = '';
+        if (/✅|成功创建|已成功关闭/.test(line)) cls = 'mr-line-ok';
+        else if (/❌|存在合并冲突|存在代码冲突|失败/.test(line)) cls = 'mr-line-err';
+        else if (/⚠️|⏳|重试/.test(line)) cls = 'mr-line-warn';
+        else if (/====|开始处理仓库|全仓库执行结果汇总/.test(line)) cls = 'mr-line-head';
+        else if (/📌|🔗|📝|🚀|👉/.test(line)) cls = 'mr-line-info';
+        return `<div class="${cls}">${esc || '&nbsp;'}</div>`;
+      }).join('');
+    }
+
+    async function sendMrInput(val) {
+      if (!activeMrJobId) return;
+      $('mrPromptBar').classList.add('hidden');
+      await apiPost('/api/create-mr/input', { jobId: activeMrJobId, input: val }).catch(() => {});
+    }
+
+    $('btnMrPromptSend').addEventListener('click', () => {
+      const val = $('mrPromptInput').value.trim();
+      $('mrPromptInput').value = '';
+      sendMrInput(val);
+    });
+    $('mrPromptInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        $('btnMrPromptSend').click();
+      }
+    });
+    $('btnMrJenkinsConfirm').addEventListener('click', () => {
+      const checked = [...document.querySelectorAll('#mrJenkinsChoices input[type="checkbox"]:checked')].map((el) => el.value);
+      if (!checked.length) {
+        showToast('请至少选择一个需要构建的分支，或点击跳过构建', 'err');
+        return;
+      }
+      sendMrInput(checked.join(','));
+    });
+    $('btnMrCloseAllConflicts').addEventListener('click', () => {
+      $('mrPromptInput').value = '';
+      sendMrInput('a');
+    });
+    $('btnMrSkipClose').addEventListener('click', () => {
+      $('mrPromptInput').value = '';
+      sendMrInput('');
+    });
+
+    $('btnStopMr').addEventListener('click', async () => {
+      if (!activeMrJobId) return;
+      await apiPost('/api/create-mr/cancel', { jobId: activeMrJobId }).catch(() => {});
+    });
+
+    $('btnRunMr').addEventListener('click', async () => {
+      const targets = [...document.querySelectorAll('#mrTargets input[type="checkbox"]:checked')].map((el) => el.value);
+      if (!targets.length) {
+        showToast('请至少选择一个目标分支', 'err');
+        return;
+      }
+      if (mrPollTimer) {
+        clearInterval(mrPollTimer);
+        mrPollTimer = null;
+      }
+      const btn = $('btnRunMr');
+      const prevText = btn.textContent;
+      btn.textContent = '执行中…';
+      btn.disabled = true;
+      btn.classList.add('is-loading');
+      $('btnStopMr').classList.remove('hidden');
+      $('mrResolveBar').classList.add('hidden');
+      $('mrResolveBtns').innerHTML = '';
+      state.mrConflictEnvs = [];
+      $('mrPromptBar').classList.add('hidden');
+      $('mrResult').classList.remove('hidden');
+      $('mrLinks').innerHTML = '';
+      $('mrLog').innerHTML = formatMrLogHtml(`🚀 正在启动 MR 流程（目标：${targets.join(', ')}）…`);
+
+      try {
+        const startRes = await apiPost('/api/create-mr/start', {
+          workspace: state.activeWorkspace,
+          targets,
+          autoMerge: $('mrAutoMerge').checked,
+          toMaster: $('mrToMaster').checked,
+          jenkins: $('mrJenkins').checked,
+          pkg: $('mrPkgSelect').value || 'root',
+          title: $('mrTitleInput').value.trim(),
+        });
+        if (!startRes.ok || !startRes.jobId) {
+          throw new Error(startRes.error || '启动 MR 脚本失败');
+        }
+        activeMrJobId = startRes.jobId;
+        let lastLen = -1;
+
+        const pollOnce = async () => {
+          if (!activeMrJobId) return;
+          const st = await apiGet(`/api/create-mr/status?jobId=${encodeURIComponent(activeMrJobId)}`);
+          if (!st.ok) return;
+          if (typeof st.output === 'string' && st.output.length !== lastLen) {
+            lastLen = st.output.length;
+            const logEl = $('mrLog');
+            logEl.innerHTML = formatMrLogHtml(st.output);
+            logEl.scrollTop = logEl.scrollHeight;
+            if (/存在合并冲突|存在代码冲突|合并冲突|conflict/i.test(st.output) || st.waitingConflictChoice) {
+              const found = [];
+              for (const env of targets) {
+                const re = new RegExp(`(${env}[^\\n]*(冲突|conflict)|(冲突|conflict)[^\\n]*${env})`, 'i');
+                if (re.test(st.output)) found.push(env);
+              }
+              const envs = found.length ? found : targets;
+              state.mrConflictEnvs = envs;
+              $('mrResolveBtns').innerHTML = envs
+                .map((env) => `<button class="btn btn-sm btn-purple" data-mr-resolve-env="${escapeHtml(env)}">⚡ 工作树解冲突 (${escapeHtml(env)})</button>`)
+                .join('');
+              $('mrResolveBar').classList.remove('hidden');
+            }
+          }
+          const urls = Array.isArray(st.urls) ? st.urls : [];
+          $('mrLinks').innerHTML = urls.length
+            ? urls.map((u, idx) => `<a class="mr-link" href="${escapeHtml(u)}" target="_blank" rel="noopener">MR ${idx + 1} ↗</a>`).join('')
+            : '';
+          const promptText = st.pendingPrompt || (st.waitingConflictChoice ? '⚠️ 检测到存在代码冲突的 MR，是否需要关闭这些冲突 MR？' : '');
+          const showPrompt = Boolean(st.running && (promptText || st.waitingConflictChoice || st.waitingJenkinsChoice));
+          const promptBar = $('mrPromptBar');
+          const wasHidden = promptBar.classList.contains('hidden');
+          promptBar.classList.toggle('hidden', !showPrompt);
+          if (showPrompt) {
+            const isJenkins = Boolean(st.waitingJenkinsChoice && Array.isArray(st.jenkinsChoices) && st.jenkinsChoices.length);
+            const isConflict = Boolean(!isJenkins && (st.waitingConflictChoice || /是否需要关闭冲突 MR/.test(promptText)));
+            $('mrPromptText').textContent = isJenkins ? '🚀 请选择需要触发 Jenkins 构建的分支：' : promptText;
+            const jenkinsBox = $('mrJenkinsChoices');
+            if (isJenkins) {
+              if (wasHidden || !jenkinsBox.children.length) {
+                jenkinsBox.innerHTML = st.jenkinsChoices.map((c) => (
+                  `<label class="mr-chip"><input type="checkbox" value="${escapeHtml(c.index)}" /> ${escapeHtml(c.env)}</label>`
+                )).join('');
+              }
+              jenkinsBox.classList.remove('hidden');
+            } else {
+              jenkinsBox.classList.add('hidden');
+              jenkinsBox.innerHTML = '';
+            }
+            $('mrPromptInput').classList.toggle('hidden', isJenkins);
+            $('btnMrPromptSend').classList.toggle('hidden', isJenkins);
+            $('btnMrJenkinsConfirm').classList.toggle('hidden', !isJenkins);
+            $('btnMrCloseAllConflicts').classList.toggle('hidden', !isConflict);
+            $('btnMrSkipClose').textContent = isJenkins ? '跳过构建' : (isConflict ? '跳过关闭' : '直接回车');
+            const inputEl = $('mrPromptInput');
+            inputEl.type = /Token|密码/i.test(promptText) ? 'password' : 'text';
+            if (wasHidden && !isJenkins) setTimeout(() => inputEl.focus(), 30);
+          }
+
+          if (!st.running) {
+            clearInterval(mrPollTimer);
+            mrPollTimer = null;
+            activeMrJobId = null;
+            btn.textContent = prevText;
+            btn.disabled = false;
+            btn.classList.remove('is-loading');
+            $('btnStopMr').classList.add('hidden');
+            $('mrPromptBar').classList.add('hidden');
+            if (st.state) {
+              state.repo = st.state;
+              state.etag = st.state.etag || '';
+              render();
+            }
+            if (st.code !== 0) {
+              showToast('MR 流程执行结束（存在未合并项，请查看上方流程日志）', 'err');
+            } else {
+              showToast('MR 流程执行完成', 'ok');
+            }
+          }
+        };
+
+        await pollOnce();
+        if (activeMrJobId) {
+          mrPollTimer = setInterval(() => { pollOnce().catch(() => {}); }, 450);
+        }
+      } catch (err) {
+        $('mrLog').innerHTML = formatMrLogHtml(`❌ ${err.message || '请求失败'}`);
+        showToast(err.message || '建 MR 失败', 'err');
+        btn.textContent = prevText;
+        btn.disabled = false;
+        btn.classList.remove('is-loading');
+        $('btnStopMr').classList.add('hidden');
+      }
+    });
+
+    async function loadConflicts(showPanel = true, triggerBtn = null) {
+      if (!state.activeWorkspace) return;
+      setBusy(true, triggerBtn);
+      try {
+        const res = await apiGet(`/api/conflicts?workspace=${encodeURIComponent(state.activeWorkspace)}`);
+        if (!res.ok) return showToast(res.error || '读取冲突详情失败', 'err');
+        const files = res.files || [];
+        $('conflictPanelTitle').textContent = `冲突文件 (${files.length})${res.mergeSummary ? ' · ' + res.mergeSummary : ''}`;
+        if (!files.length) {
+          $('conflictList').innerHTML = `<div class="empty">当前没有未解决的冲突标记，可前往「提交」Tab 完成提交</div>`;
+        } else {
+          $('conflictList').innerHTML = files.map((f) => {
+            const hunksHtml = (f.hunks || []).length
+              ? f.hunks.map((h, idx) => `
+                  <div class="conflict-hunk">
+                    <div class="conflict-hunk-meta">冲突 #${idx + 1} · 第 ${h.startLine}-${h.endLine} 行</div>
+                    <pre class="conflict-side conflict-ours">&lt;&lt;&lt;&lt;&lt;&lt;&lt; ${escapeHtml(h.oursLabel)}\n${escapeHtml(h.ours)}${h.oursMore ? `\n…(+${h.oursMore} 行)` : ''}</pre>
+                    <pre class="conflict-side conflict-theirs">&gt;&gt;&gt;&gt;&gt;&gt;&gt; ${escapeHtml(h.theirsLabel)}\n${escapeHtml(h.theirs)}${h.theirsMore ? `\n…(+${h.theirsMore} 行)` : ''}</pre>
+                  </div>`).join('')
+              : `<div class="conflict-hunk"><div class="conflict-hunk-meta">未检测到文本冲突标记（可能是删除/新增树冲突），请点击文件名查看</div></div>`;
+            return `
+              <div class="conflict-file-card">
+                <div class="conflict-file-head">
+                  <span class="conflict-file-name" data-open-conflict="${escapeHtml(f.file)}" title="点击在编辑器中打开 ${escapeHtml(f.file)}">${escapeHtml(f.file)}</span>
+                  <div style="display:flex;align-items:center;gap:6px">
+                    <button class="btn btn-xs btn-primary" data-resolve-file="${escapeHtml(f.file)}" data-resolve-side="ours" title="使用“我的”版本解决（保留当前分支的更改）">用我的</button>
+                    <button class="btn btn-xs" data-resolve-file="${escapeHtml(f.file)}" data-resolve-side="theirs" title="使用“他们的”版本解决（接受来自当前传入的更改）">用他们的</button>
+                    <span class="badge badge-red">${f.hunkCount || 0} 处冲突</span>
+                  </div>
+                </div>
+                ${hunksHtml}
+              </div>`;
+          }).join('');
+        }
+        if (showPanel) $('conflictPanel').classList.remove('hidden');
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function askAiResolveConflicts(e) {
+      if (!window.sidecar?.agent?.sendMessage) {
+        return showToast('当前环境不支持直接向 AI 发送消息', 'err');
+      }
+      setBusy(true, e?.currentTarget || $('btnAiResolveConflicts'));
+      try {
+        const res = await apiGet(`/api/conflicts?workspace=${encodeURIComponent(state.activeWorkspace)}`);
+        const files = (res?.ok && Array.isArray(res.files) && res.files.length)
+          ? res.files.map((f) => f.file)
+          : (state.repo?.changes?.conflictFiles || []);
+        if (!files.length) {
+          return showToast('当前未检测到冲突文件', 'err');
+        }
+        const hasMemoryConflict = files.some((f) => f.startsWith('ai/memory/') && f.endsWith('.md'));
+        const promptLines = [
+          `请帮我解决当前仓库的 Git 合并冲突：`,
+          `- 仓库目录：\`${state.repo?.repoRoot || ''}\``,
+          `- 当前分支：\`${state.repo?.currentBranch || ''}\``,
+          res?.mergeSummary ? `- 合并信息：${res.mergeSummary}` : '',
+          `- 冲突文件（${files.length} 个）：`,
+          ...files.map((f) => `  - \`${f}\``),
+          hasMemoryConflict ? `- 注意：包含 \`ai/memory/*.md\` 记忆文档，请按内容级并集方式保留双方新增条目，避免丢失另一侧记录。` : '',
+          `请检查上述冲突文件的 \`<<<<<<< / ======= / >>>>>>>\` 标记，结合两边语义正确解决冲突并执行 \`git add\` 暂存解决后的文件（暂不要自动 commit，除非需要我确认）。`,
+        ].filter(Boolean);
+        await window.sidecar.agent.sendMessage(promptLines.join('\n'));
+        showToast('已发送给 AI 解决冲突，完成后点右上角「刷新」确认状态', 'ok');
+      } catch (err) {
+        showToast(err.message || '发送 AI 请求失败', 'err');
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    $('btnViewConflicts').addEventListener('click', () => {
+      const panel = $('conflictPanel');
+      if (panel.classList.contains('hidden')) {
+        loadConflicts(true, $('btnViewConflicts'));
+      } else {
+        panel.classList.add('hidden');
+      }
+    });
+    $('btnRefreshConflicts').addEventListener('click', () => loadConflicts(true, $('btnRefreshConflicts')));
+    $('btnCloseConflicts').addEventListener('click', () => $('conflictPanel').classList.add('hidden'));
+    $('btnAiResolveConflicts').addEventListener('click', askAiResolveConflicts);
+    $('btnPanelAiResolve').addEventListener('click', askAiResolveConflicts);
+    async function resolveConflictSide(file, side, triggerBtn = null) {
+      if (!file || !side) return;
+      setBusy(true, triggerBtn);
+      try {
+        const res = await apiPost('/api/resolve-conflict', {
+          workspace: state.activeWorkspace,
+          file,
+          side,
+        });
+        if (!res.ok) return showToast(res.error || '解决冲突失败', 'err');
+        if (res.state) {
+          state.repo = res.state;
+          state.etag = res.state.etag || '';
+          state.diffCache = {};
+          render();
+        }
+        showToast(res.message || '已解决冲突', 'ok');
+        if (!$('conflictPanel').classList.contains('hidden')) {
+          if ((res.state?.changes?.conflicts || 0) === 0) {
+            $('conflictPanel').classList.add('hidden');
+          } else {
+            await loadConflicts(true);
+          }
+        }
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    $('conflictList').addEventListener('click', (e) => {
+      const resolveBtn = e.target.closest('[data-resolve-file]');
+      if (resolveBtn) {
+        return resolveConflictSide(
+          resolveBtn.dataset.resolveFile,
+          resolveBtn.dataset.resolveSide,
+          resolveBtn
+        );
+      }
+      const target = e.target.closest('[data-open-conflict]');
+      if (target) openFileInApp(target.dataset.openConflict);
+    });
+
+    $('btnFinishMerge').addEventListener('click', () => doCommit(false, $('btnFinishMerge')));
+    $('btnFinishMergePush').addEventListener('click', () => doCommit(true, $('btnFinishMergePush')));
+
+    $('btnAbortMerge').addEventListener('click', async () => {
+      setBusy(true, $('btnAbortMerge'));
+      try {
+        const res = await apiPost('/api/merge', { workspace: state.activeWorkspace, action: 'abort' });
+        if (!res.ok) return showToast(res.error || '中止合并失败', 'err');
+        state.repo = res.state;
+        state.etag = res.state?.etag || '';
+        render();
+        showToast(res.message, 'ok');
+      } finally {
+        setBusy(false);
+      }
+    });
+
+    document.querySelectorAll('.tab:not([data-act])').forEach((btn) => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+
+    $('btnToggleMainRepo').addEventListener('click', () => {
+      state.mainCollapsed = !state.mainCollapsed;
+      $('mainRepoBody').classList.toggle('hidden', state.mainCollapsed);
+      $('mainRepoArrow').textContent = state.mainCollapsed ? '▸' : '▾';
+      $('subreposDock').classList.toggle('expanded-full', state.mainCollapsed);
+    });
+
+    $('searchInput').addEventListener('input', (e) => {
+      state.query = e.target.value;
+      renderList();
+    });
+
+    function openFileInApp(relPath, baseRoot = '') {
+      const root = baseRoot || state.repo?.repoRoot || '';
+      if (!root || !relPath) return showToast('无法定位文件路径', 'err');
+      const cleanRoot = normalizeWsPath(root, false);
+      const cleanRel = String(relPath).replace(/\\/g, '/').replace(/^\/+/, '');
+      const absPath = `${cleanRoot}/${cleanRel}`;
+      const isWinAbs = /^[a-zA-Z]:\//.test(absPath);
+      const encoded = absPath
+        .split('/')
+        .map((seg, i) => (i === 0 && isWinAbs ? seg : encodeURIComponent(seg)))
+        .join('/');
+      const uri = isWinAbs ? `file:///${encoded}` : `file://${encoded}`;
+      if (window.sidecar?.ui?.toggleAuxPane) {
+        window.sidecar.ui.toggleAuxPane({ tabType: 'fileView', uri });
+      } else {
+        showToast('请在 Antigravity 客户端中打开文件', 'err');
+      }
+    }
+
+    function refreshListsUI() {
+      renderList();
+      renderSubreposDock();
+    }
+
+    async function handleRepoDblClick(e) {
+      if (e.target.closest('button[data-act]')) return;
+      const row = e.target.closest('.file-row[data-file]');
+      if (row?.dataset?.file) {
+        openFileInApp(row.dataset.file, row.dataset.workspace || state.activeWorkspace);
+      }
+    }
+
+    async function handleRepoContainerClick(e) {
+      const subHead = e.target.closest('.subdock-head[data-act="toggle-sub-panel"]');
+      if (subHead && !e.target.closest('button[data-act]')) {
+        const ws = subHead.dataset.workspace;
+        if (ws) {
+          state.subPanelOpen[ws] = !state.subPanelOpen[ws];
+          renderSubreposDock();
+        }
+        return;
+      }
+
+      const btn = e.target.closest('button[data-act], .group-title[data-act]');
+      if (btn) {
+        e.stopPropagation();
+        if (state.busy) return;
+        const act = btn.dataset.act;
+        const branch = btn.dataset.branch || '';
+        const file = btn.dataset.file || '';
+        const ref = btn.dataset.ref || '';
+        const targetWs = btn.dataset.workspace || state.activeWorkspace;
+        const isMain = targetWs === state.activeWorkspace;
+
+        if (act === 'wt-toggle-create') {
+          toggleWtForm(!state.wtFormOpen);
+          return;
+        }
+        if (act === 'wt-toggle-conflict') {
+          toggleWtConflictForm(!state.wtConflictOpen);
+          return;
+        }
+        if (act === 'wt-ask-clean-merged') {
+          state.pendingAction = { type: 'wt-clean-merged', target: targetWs };
+          refreshListsUI();
+          return;
+        }
+        if (act === 'wt-from-local' || act === 'wt-from-remote') {
+          const isRemote = act === 'wt-from-remote';
+          openWtFormPreset({
+            mode: isRemote ? 'new-branch' : 'existing',
+            base: branch,
+          });
+          return;
+        }
+        if (act === 'wt-ask-remove') {
+          const wtPath = btn.dataset.wtPath || '';
+          state.pendingAction = { type: 'wt-remove', target: `${targetWs}:${wtPath}`, wtPath };
+          refreshListsUI();
+          return;
+        }
+        if (act === 'switch-workspace') {
+          switchWorkspace(targetWs);
+          return;
+        }
+        if (act === 'wt-new-session') {
+          const wtPath = btn.dataset.wtPath || '';
+          const wtBranch = btn.dataset.branch || '';
+          openWorktreeSession(wtPath, wtBranch, true);
+          return;
+        }
+        if (act === 'sub-tab') {
+          state.subTabs[targetWs] = btn.dataset.tab || 'local';
+          renderSubreposDock();
+          return;
+        }
+        if (act === 'toggle-group') {
+          const g = btn.dataset.group;
+          state.collapsedGroups[g] = !state.collapsedGroups[g];
+          refreshListsUI();
+          return;
+        }
+        if (act === 'ask-del') {
+          state.pendingAction = { type: 'del', target: `${targetWs}:${branch}` };
+          refreshListsUI();
+          return;
+        }
+        if (act === 'ask-merge') {
+          state.pendingAction = { type: 'merge', target: `${targetWs}:${branch}` };
+          refreshListsUI();
+          return;
+        }
+        if (act === 'ask-discard') {
+          state.pendingAction = { type: 'discard', target: `${targetWs}:${file}` };
+          refreshListsUI();
+          return;
+        }
+        if (act === 'ask-fetch-merge') {
+          state.pendingAction = { type: 'fetch-merge', target: `${targetWs}:${branch}` };
+          refreshListsUI();
+          return;
+        }
+        if (act === 'ask-confirm-fetch-merge') {
+          state.pendingAction = { type: 'confirm-fetch-merge', target: `${targetWs}:${branch}` };
+          refreshListsUI();
+          return;
+        }
+        if (act === 'ask-reset-last') {
+          state.pendingAction = { type: 'reset-last', target: `${targetWs}:HEAD` };
+          refreshListsUI();
+          return;
+        }
+        if (act === 'cancel-pending') {
+          state.pendingAction = null;
+          refreshListsUI();
+          return;
+        }
+        if (act === 'sub-create') {
+          state.createTargetWorkspace = targetWs;
+          $('createBox').classList.remove('hidden');
+          $('mrBox').classList.add('hidden');
+          populateBaseSelect('', targetWs);
+          $('newBranchName').focus();
+          return;
+        }
+        if (act === 'branch-from') {
+          state.createTargetWorkspace = targetWs;
+          $('createBox').classList.remove('hidden');
+          $('mrBox').classList.add('hidden');
+          populateBaseSelect(branch, targetWs);
+          $('newBranchName').focus();
+          return;
+        }
+        if (act === 'open-file') {
+          openFileInApp(file, targetWs);
+          return;
+        }
+        if (act === 'stash-push' && isMain) {
+          await doQuickStash(btn);
+          return;
+        }
+
+        setBusy(true, btn);
+        try {
+          let res;
+          if (act === 'sub-fetch') {
+            res = await apiPost('/api/fetch', { workspace: targetWs });
+          } else if (act === 'sub-pull') {
+            res = await apiPost('/api/pull', { workspace: targetWs });
+          } else if (act === 'sub-push') {
+            res = await apiPost('/api/push', { workspace: targetWs });
+          } else if (act === 'sub-gen-msg') {
+            res = await apiPost('/api/gen-msg', { workspace: targetWs });
+            if (res?.ok && res.message) {
+              state.subCommitMsgs[targetWs] = res.message;
+              renderSubreposDock();
+              const engLabel = res.engine === 'ai' ? `AI 语义${res.model ? `（${res.model}）` : ''}` : '规则兜底';
+              const errHint = res.engine === 'rule' && res.aiError ? `（AI 不可用：${res.aiError}）` : '';
+              showToast(`已通过${engLabel}生成子仓库提交说明${errHint}`, 'ok');
+              return;
+            }
+          } else if (act === 'sub-commit-only' || act === 'sub-commit-push') {
+            const msg = String(state.subCommitMsgs[targetWs] || '').trim();
+            const subObj = (state.repo?.submodules || []).find((s) => s.path === targetWs);
+            const subHasStaged = (subObj?.changes?.staged || 0) > 0;
+            const stageAll = !subHasStaged && Boolean(state.subStageAll[targetWs]);
+            const push = act === 'sub-commit-push';
+            res = await apiPost('/api/commit', { workspace: targetWs, message: msg, stageAll, push });
+            if (res?.ok) {
+              state.subCommitMsgs[targetWs] = '';
+            }
+          } else if (act === 'stash-push') {
+            res = await apiPost('/api/stash', { workspace: targetWs, action: 'push' });
+          } else if (act === 'confirm-del' || act === 'confirm-del-remote' || act === 'confirm-force-del' || act === 'confirm-force-del-remote') {
+            const isForce = act === 'confirm-force-del' || act === 'confirm-force-del-remote';
+            const delRemote = act === 'confirm-del-remote' || act === 'confirm-force-del-remote';
+            res = await apiPost('/api/delete', {
+              workspace: targetWs,
+              branch,
+              force: isForce,
+              deleteRemote: delRemote,
+            });
+            if (res && !res.ok && !isForce && /not fully merged/i.test(res.error || '')) {
+              state.pendingAction = { type: delRemote ? 'force-del-remote' : 'force-del', target: `${targetWs}:${branch}` };
+              refreshListsUI();
+              showToast(`分支 ${branch} 未完全合并，可点击「强制删除」继续`, 'err');
+              return;
+            }
+          } else if (act === 'confirm-merge') {
+            res = await apiPost('/api/merge', { workspace: targetWs, action: 'merge', branch });
+          } else if (act === 'confirm-fetch-merge') {
+            res = await apiPost('/api/merge', {
+              workspace: targetWs,
+              action: 'merge',
+              branch,
+              localBranch: btn.dataset.localBranch || '',
+              fetchFirst: true,
+            });
+          } else if (act === 'confirm-reset-last') {
+            res = await apiPost('/api/reset-last', { workspace: targetWs });
+            if (res?.ok) {
+              state.expandedCommitHash = null;
+              state.expandedCommitFileKey = null;
+              if (res.lastMessage) {
+                if (isMain) {
+                  $('commitMsg').value = res.lastMessage;
+                  autoResizeCommitMsg();
+                  switchTab('changes');
+                } else {
+                  state.subCommitMsgs[targetWs] = res.lastMessage;
+                  state.subTabs[targetWs] = 'changes';
+                }
+              }
+            }
+          } else if (act === 'confirm-discard') {
+            res = await apiPost('/api/discard', { workspace: targetWs, file, untracked: btn.dataset.untracked === '1' });
+            state.expandedDiffKey = null;
+          } else if (act === 'push-branch') {
+            res = await apiPost('/api/push', { workspace: targetWs, branch });
+          } else if (act === 'fetch-remote') {
+            res = await apiPost('/api/fetch', {
+              workspace: targetWs,
+              branch,
+              localBranch: btn.dataset.localBranch || '',
+            });
+          } else if (act === 'checkout' || act === 'checkout-remote') {
+            res = await apiPost('/api/checkout', { workspace: targetWs, branch, isRemote: act === 'checkout-remote' });
+          } else if (act === 'resolve-ours' || act === 'resolve-theirs') {
+            return resolveConflictSide(file, act === 'resolve-ours' ? 'ours' : 'theirs', btn);
+          } else if (act === 'stage-all' || act === 'unstage-all' || act === 'stage-file' || act === 'unstage-file') {
+            const map = { 'stage-all': 'stage-all', 'unstage-all': 'unstage-all', 'stage-file': 'stage', 'unstage-file': 'unstage' };
+            res = await apiPost('/api/stage', { workspace: targetWs, action: map[act], file });
+          } else if (act === 'stash-pop' || act === 'stash-apply' || act === 'stash-drop') {
+            res = await apiPost('/api/stash', { workspace: targetWs, action: act.replace('stash-', ''), ref });
+          } else if (act === 'wt-open') {
+            res = await apiPost('/api/worktree/open', {
+              worktreePath: btn.dataset.wtPath || '',
+              target: btn.dataset.target || 'editor',
+            });
+          } else if (act === 'wt-prune') {
+            res = await apiPost('/api/worktree/prune', { workspace: targetWs });
+          } else if (act === 'wt-confirm-clean-merged') {
+            res = await apiPost('/api/worktree/clean-merged', { workspace: targetWs });
+            if (res?.ok) {
+              const fallbackRoot = res.mainRepoRoot || res.switchedTo || state.activeWorkspace;
+              const curConvId = window.sidecar?.conversationId || '';
+              const isDeletedConv = Boolean(curConvId && Array.isArray(res.deletedConversationIds) && res.deletedConversationIds.includes(curConvId));
+              if (fallbackRoot && normalizeWsPath(fallbackRoot) !== normalizeWsPath(state.activeWorkspace)) {
+                state.activeWorkspace = fallbackRoot;
+              }
+              if (fallbackRoot && isDeletedConv) {
+                openWorktreeSession(fallbackRoot, '', false);
+              }
+            }
+          } else if (act === 'wt-link-deps') {
+            res = await apiPost('/api/worktree/link-deps', {
+              workspace: targetWs,
+              worktreePath: btn.dataset.wtPath || '',
+            });
+          } else if (act === 'wt-confirm-remove') {
+            const wtPath = btn.dataset.wtPath || '';
+            const isForce = btn.dataset.force === '1';
+            const delBranch = btn.dataset.delBranch === '1';
+            const delRemote = btn.dataset.delRemote === '1';
+            const wtBranch = btn.dataset.branch || '';
+            res = await apiPost('/api/worktree/remove', {
+              workspace: targetWs,
+              worktreePath: wtPath,
+              force: isForce,
+              deleteBranch: delBranch,
+              deleteRemote: delRemote,
+              branch: wtBranch,
+            });
+            if (res && !res.ok && !isForce && (res.needForce || /modified or untracked files|use --force/i.test(res.error || ''))) {
+              state.pendingAction = {
+                type: delRemote ? 'wt-force-remove-del-remote' : (delBranch ? 'wt-force-remove-del-branch' : 'wt-force-remove'),
+                target: `${targetWs}:${wtPath}`,
+                wtPath,
+              };
+              refreshListsUI();
+              showToast(res.reason === 'unpushed' ? res.error : '该工作树有未提交更改，可点击「强制移除」确认删除', 'err');
+              return;
+            }
+            if (res?.ok) {
+              const fallbackRoot = res.mainRepoRoot || res.switchedTo || state.activeWorkspace;
+              const wasViewingRemoved = targetWs === wtPath || state.activeWorkspace === wtPath;
+              const curConvId = window.sidecar?.conversationId || '';
+              const isDeletedConv = Boolean(curConvId && Array.isArray(res.deletedConversationIds) && res.deletedConversationIds.includes(curConvId));
+              state.workspaces = state.workspaces.filter((u) => {
+                const clean = decodeURIComponent(String(u).replace(/^file:\/\//, '')).replace(/\/+$/, '');
+                return clean !== wtPath;
+              });
+              if (fallbackRoot && fallbackRoot !== state.activeWorkspace) {
+                state.activeWorkspace = fallbackRoot;
+              }
+              if (fallbackRoot && (wasViewingRemoved || isDeletedConv)) {
+                openWorktreeSession(fallbackRoot, '', false);
+              }
+            }
+          } else if (act === 'wt-conflict-finish') {
+            const wtPath = btn.dataset.wtPath || '';
+            const targetEnv = btn.dataset.targetEnv || '';
+            res = await apiPost('/api/worktree/conflict-finish', {
+              workspace: targetWs,
+              worktreePath: wtPath,
+              targetEnv,
+            });
+            if (res?.ok) {
+              const fallbackRoot = res.mainRepoRoot || res.switchedTo || state.activeWorkspace;
+              if (fallbackRoot && fallbackRoot !== state.activeWorkspace) {
+                state.activeWorkspace = fallbackRoot;
+              }
+              if (fallbackRoot) {
+                openWorktreeSession(fallbackRoot, '', false);
+              }
+            }
+          }
+          if (res?.state) {
+            state.pendingAction = null;
+            state.diffCache = {};
+            if (isMain) {
+              state.repo = res.state;
+              state.etag = res.state.etag || '';
+              render();
+            } else {
+              await loadState(false);
+            }
+          }
+          if (res && !res.ok) showToast(res.error || '操作失败', 'err');
+          else if (res?.message) showToast(res.message, 'ok');
+        } finally {
+          setBusy(false);
+        }
+        return;
+      }
+
+      // Click on commit file row -> toggle file diff inside commit
+      const cfRow = e.target.closest('.file-row[data-act="toggle-commit-file"]');
+      if (cfRow) {
+        const hash = cfRow.dataset.hash;
+        const file = cfRow.dataset.file;
+        const targetWs = cfRow.dataset.workspace || state.activeWorkspace;
+        const cfKey = `${targetWs}:${hash}:${file}`;
+        if (state.expandedCommitFileKey === cfKey) {
+          state.expandedCommitFileKey = null;
+          refreshListsUI();
+          return;
+        }
+        state.expandedCommitFileKey = cfKey;
+        refreshListsUI();
+        if (!state.commitFileDiffCache[cfKey]) {
+          try {
+            const res = await apiGet(`/api/commit-detail?workspace=${encodeURIComponent(targetWs)}&hash=${encodeURIComponent(hash)}&file=${encodeURIComponent(file)}`);
+            state.commitFileDiffCache[cfKey] = res.ok ? res.diff : (res.error || '加载 Diff 失败');
+          } catch (err) {
+            state.commitFileDiffCache[cfKey] = err.message || '加载 Diff 失败';
+          }
+          refreshListsUI();
+        }
+        return;
+      }
+
+      // Click on commit row -> toggle commit detail
+      const commitRow = e.target.closest('.item[data-act="toggle-commit"]');
+      if (commitRow) {
+        const hash = commitRow.dataset.hash;
+        const targetWs = commitRow.dataset.workspace || state.activeWorkspace;
+        const commitKey = `${targetWs}:${hash}`;
+        if (state.expandedCommitHash === commitKey) {
+          state.expandedCommitHash = null;
+          state.expandedCommitFileKey = null;
+          refreshListsUI();
+          return;
+        }
+        state.expandedCommitHash = commitKey;
+        state.expandedCommitFileKey = null;
+        refreshListsUI();
+        if (!state.commitDetailCache[commitKey]) {
+          try {
+            const res = await apiGet(`/api/commit-detail?workspace=${encodeURIComponent(targetWs)}&hash=${encodeURIComponent(hash)}`);
+            state.commitDetailCache[commitKey] = res.ok ? res : { error: res.error || '加载提交详情失败' };
+          } catch (err) {
+            state.commitDetailCache[commitKey] = { error: err.message || '加载提交详情失败' };
+          }
+          refreshListsUI();
+        }
+        return;
+      }
+
+      // Click on file row -> toggle inline diff preview
+      const row = e.target.closest('.file-row[data-act="toggle-diff"]');
+      if (row) {
+        const file = row.dataset.file;
+        const targetWs = row.dataset.workspace || state.activeWorkspace;
+        const staged = row.dataset.staged === '1';
+        const untracked = row.dataset.untracked === '1';
+        const key = `${targetWs}:${staged ? 1 : 0}:${file}`;
+        if (state.expandedDiffKey === key) {
+          state.expandedDiffKey = null;
+          refreshListsUI();
+          return;
+        }
+        state.expandedDiffKey = key;
+        refreshListsUI();
+        try {
+          const res = await apiGet(`/api/diff?workspace=${encodeURIComponent(targetWs)}&file=${encodeURIComponent(file)}&staged=${staged ? '1' : '0'}&untracked=${untracked ? '1' : '0'}`);
+          state.diffCache[key] = res.ok ? res.diff : (res.error || '加载 Diff 失败');
+        } catch (err) {
+          state.diffCache[key] = err.message || '加载 Diff 失败';
+        }
+        if (state.expandedDiffKey === key) refreshListsUI();
+      }
+    }
+
+    $('listContainer').addEventListener('dblclick', handleRepoDblClick);
+    $('listContainer').addEventListener('click', handleRepoContainerClick);
+    $('subreposDock').addEventListener('dblclick', handleRepoDblClick);
+    $('subreposDock').addEventListener('click', handleRepoContainerClick);
+    $('subreposDock').addEventListener('input', (e) => {
+      const ws = e.target.dataset?.workspace;
+      if (!ws) return;
+      if (e.target.hasAttribute('data-sub-commit-msg')) {
+        state.subCommitMsgs[ws] = e.target.value;
+      } else if (e.target.hasAttribute('data-sub-search')) {
+        state.subQueries[ws] = e.target.value;
+        const card = e.target.closest('.subdock-card');
+        const listEl = card?.querySelector('.subdock-list');
+        const sub = (state.repo?.submodules || []).find((s) => s.path === ws);
+        if (listEl && sub) {
+          const tab = state.subTabs[ws] || ((sub.changes?.total || 0) > 0 ? 'changes' : 'local');
+          listEl.innerHTML = renderRepoTabBody(sub, { targetWorkspace: ws, tab, query: state.subQueries[ws], groupPrefix: ws });
+        }
+      }
+    });
+    $('subreposDock').addEventListener('change', (e) => {
+      const ws = e.target.dataset?.workspace;
+      if (ws && e.target.hasAttribute('data-sub-stage-all')) {
+        state.subStageAll[ws] = e.target.checked;
+      }
+    });
+
+    // Worktree form controls & helpers
+    function sanitizeClientSlug(input) {
+      const clean = String(input || '')
+        .trim()
+        .replace(/^origin\//, '')
+        .replace(/[\\/:*?"<>|\s\x00-\x1f]+/g, '-')
+        .replace(/-+/g, '-')
+        .replace(/^[.-]+|[.-]+$/g, '');
+      return (clean || 'wt').slice(0, 48);
+    }
+
+    function populateWtBaseSelect(preselect = '') {
+      const sel = $('wtBaseSelect');
+      const repo = state.repo;
+      if (!sel || !repo) return;
+      const prevVal = preselect || sel.value;
+      const opts = [];
+      const locals = repo.localBranches || [];
+      const remotes = (repo.remoteBranches || []).slice(0, 80);
+      if (state.wtMode === 'existing') {
+        const availableLocals = locals.filter((b) => !b.worktreePath && !b.isCurrent);
+        if (availableLocals.length) {
+          opts.push(`<optgroup label="可用本地分支">${availableLocals.map((b) => `<option value="${escapeHtml(b.name)}">${escapeHtml(b.name)}</option>`).join('')}</optgroup>`);
+        }
+        if (remotes.length) {
+          opts.push(`<optgroup label="远程分支（自动跟踪/快进）">${remotes.map((b) => `<option value="${escapeHtml(b.name)}">${escapeHtml(b.name)}</option>`).join('')}</optgroup>`);
+        }
+      } else {
+        // 新建分支模式优先把主干远端 origin/master / origin/main 放在最前，防误基于开发分支切出串代码
+        const preferredRemotes = remotes.filter((b) => b.name === 'origin/master' || b.name === 'origin/main');
+        const restRemotes = remotes.filter((b) => b.name !== 'origin/master' && b.name !== 'origin/main');
+        if (preferredRemotes.length) {
+          opts.push(`<optgroup label="推荐主干基线（自动拉最新）">${preferredRemotes.map((b) => `<option value="${escapeHtml(b.name)}">${escapeHtml(b.name)}（推荐）</option>`).join('')}</optgroup>`);
+        }
+        if (!repo.detached && repo.currentBranch) {
+          opts.push(`<optgroup label="当前工作区"><option value="${escapeHtml(repo.currentBranch)}">当前分支 (${escapeHtml(repo.currentBranch)})</option></optgroup>`);
+        }
+        const otherLocals = locals.filter((b) => b.name !== repo.currentBranch);
+        if (otherLocals.length) {
+          opts.push(`<optgroup label="本地分支">${otherLocals.map((b) => `<option value="${escapeHtml(b.name)}">${escapeHtml(b.name)}</option>`).join('')}</optgroup>`);
+        }
+        if (restRemotes.length) {
+          opts.push(`<optgroup label="远程分支">${restRemotes.map((b) => `<option value="${escapeHtml(b.name)}">${escapeHtml(b.name)}</option>`).join('')}</optgroup>`);
+        }
+      }
+      sel.innerHTML = opts.join('');
+      const hasPrev = prevVal && [...sel.options].some((o) => o.value === prevVal);
+      if (preselect && hasPrev) {
+        sel.value = preselect;
+      } else if (preselect) {
+        const opt = document.createElement('option');
+        opt.value = preselect;
+        opt.textContent = preselect;
+        sel.prepend(opt);
+        sel.value = preselect;
+      } else if (hasPrev) {
+        sel.value = prevVal;
+      }
+      updateWtBaseWarn();
+    }
+
+    function updateWtBaseWarn() {
+      const warnEl = $('wtBaseWarn');
+      if (!warnEl) return;
+      const base = $('wtBaseSelect')?.value || '';
+      const protectedSet = new Set(['master', 'main', 'uat', 'test', 'demo', 'stage', 'pre_prod']);
+      const baseShort = base.replace(/^origin\//, '');
+      if (state.wtMode === 'new-branch' && base && !['origin/master', 'origin/main', 'master', 'main'].includes(base)) {
+        warnEl.textContent = `⚠️ 当前基于非主干分支「${base}」切出，新分支将包含该分支的现有提交`;
+        warnEl.classList.remove('hidden');
+      } else if (state.wtMode === 'existing' && base.startsWith('origin/') && protectedSet.has(baseShort)) {
+        warnEl.textContent = `ℹ️ 环境分支「${base}」将自动以 --detach 游离检出最新远端，避免污染本地分支`;
+        warnEl.classList.remove('hidden');
+      } else {
+        warnEl.textContent = '';
+        warnEl.classList.add('hidden');
+      }
+      const totalChanges = state.repo?.changes?.total || 0;
+      const carryWrap = $('wtCarryWrap');
+      if (carryWrap) {
+        carryWrap.classList.toggle('hidden', totalChanges === 0);
+        if (totalChanges === 0 && $('wtCarryChanges')) $('wtCarryChanges').checked = false;
+        const lbl = $('wtCarryLabel');
+        if (lbl) lbl.textContent = `带走当前未提交改动 (${totalChanges} 个文件)`;
+      }
+    }
+
+    function updateWtPreview() {
+      const mainRoot = state.repo?.mainRepoRoot || state.repo?.repoRoot || '';
+      const mainName = state.repo?.mainRepoName || state.repo?.repoName || 'repo';
+      const sep = mainRoot.includes('\\') && !mainRoot.includes('/') ? '\\' : '/';
+      const parentDir = mainRoot ? mainRoot.replace(/[/\\][^/\\]+$/, '') : '..';
+      const customDir = $('wtDirInput').value.trim();
+      const rawSlug = customDir || (state.wtMode === 'new-branch'
+        ? ($('wtNewBranchInput').value.trim() || 'new-branch')
+        : ($('wtBaseSelect').value || 'wt'));
+      const slug = sanitizeClientSlug(rawSlug);
+      $('wtPathPreview').textContent = `路径预览：${parentDir}${sep}${mainName}-worktrees${sep}${slug}`;
+      updateWtBaseWarn();
+    }
+
+    function setWtMode(mode) {
+      state.wtMode = mode;
+      document.querySelectorAll('#wtModes .wt-mode-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.wtMode === mode);
+      });
+      $('wtNewBranchRow').classList.toggle('hidden', mode !== 'new-branch');
+      const labelMap = {
+        'new-branch': '基于分支（基线）',
+        existing: '选择要检出的分支',
+        detach: '游离目标分支 / 提交',
+      };
+      const hintMap = {
+        'new-branch': '适合并行开发新需求（默认从最新主干切出）',
+        existing: '直接把已有分支放到独立目录',
+        detach: '不新建分支，适合临时查代码/解冲突',
+      };
+      $('wtBaseLabel').textContent = labelMap[mode] || '基于分支';
+      $('wtModeHint').textContent = hintMap[mode] || '';
+      $('wtBaseSelect').value = '';
+      populateWtBaseSelect();
+      updateWtPreview();
+    }
+
+    function updateWtConflictHint() {
+      const cur = state.repo?.currentBranch || '-';
+      const env = $('wtConflictEnvSelect')?.value || 'uat';
+      const el = $('wtConflictHint');
+      if (el) el.textContent = `合并 ${cur} → origin/${env}`;
+    }
+
+    function toggleWtForm(open) {
+      state.wtFormOpen = open;
+      if (open) state.wtConflictOpen = false;
+      $('worktreeBox').classList.toggle('hidden', !(state.tab === 'worktrees' && open));
+      $('wtConflictBox').classList.add('hidden');
+      if (open) {
+        setWtMode(state.wtMode);
+        if (state.wtMode === 'new-branch') $('wtNewBranchInput').focus();
+      }
+      if (state.tab === 'worktrees') renderList();
+    }
+
+    function toggleWtConflictForm(open) {
+      state.wtConflictOpen = open;
+      if (open) state.wtFormOpen = false;
+      $('wtConflictBox').classList.toggle('hidden', !(state.tab === 'worktrees' && open));
+      $('worktreeBox').classList.add('hidden');
+      if (open) updateWtConflictHint();
+      if (state.tab === 'worktrees') renderList();
+    }
+
+    function openWtFormPreset({ mode = 'new-branch', base = '' } = {}) {
+      state.wtFormOpen = true;
+      state.wtConflictOpen = false;
+      state.wtMode = mode;
+      switchTab('worktrees');
+      setWtMode(mode);
+      if (base) populateWtBaseSelect(base);
+      updateWtPreview();
+      if (mode === 'new-branch') $('wtNewBranchInput').focus();
+    }
+
+    $('wtModes').addEventListener('click', (e) => {
+      const btn = e.target.closest('.wt-mode-btn');
+      if (btn?.dataset?.wtMode) setWtMode(btn.dataset.wtMode);
+    });
+    $('wtNewBranchInput').addEventListener('input', updateWtPreview);
+    $('wtDirInput').addEventListener('input', updateWtPreview);
+    $('wtBaseSelect').addEventListener('change', updateWtPreview);
+    $('btnCancelWt').addEventListener('click', () => toggleWtForm(false));
+    $('wtConflictEnvSelect').addEventListener('change', updateWtConflictHint);
+    $('btnCancelWtConflict').addEventListener('click', () => toggleWtConflictForm(false));
+
+    async function triggerConflictWorktree(targetEnv, triggerBtn = null) {
+      setBusy(true, triggerBtn || $('btnDoWtConflict'));
+      try {
+        const res = await apiPost('/api/worktree/conflict-resolve', {
+          workspace: state.activeWorkspace,
+          targetEnv: targetEnv || 'uat',
+          openSession: true,
+        });
+        if (!res.ok) return showToast(res.error || '拉起解冲突工作树失败', 'err');
+        state.wtConflictOpen = false;
+        if (res.state) {
+          state.repo = res.state;
+          state.etag = res.state.etag || '';
+        }
+        render();
+        if (res.conversationId && window.sidecar?.ui?.toggleConversation) {
+          markPendingTab('worktrees');
+          window.sidecar.ui.toggleConversation(res.conversationId);
+        }
+        showToast(res.message || '已拉起解冲突工作树', 'ok');
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    $('btnDoWtConflict').addEventListener('click', () => {
+      triggerConflictWorktree($('wtConflictEnvSelect').value || 'uat', $('btnDoWtConflict'));
+    });
+
+    $('mrResolveBtns').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-mr-resolve-env]');
+      if (!btn || state.busy) return;
+      triggerConflictWorktree(btn.dataset.mrResolveEnv || 'uat', btn);
+    });
+
+    async function handleCreateWorktree() {
+      const mode = state.wtMode;
+      const newBranch = $('wtNewBranchInput').value.trim();
+      const base = $('wtBaseSelect').value;
+      const dirName = $('wtDirInput').value.trim();
+      const linkDeps = $('wtLinkDeps').checked;
+      const openSession = $('wtOpenSession').checked;
+      const carryChanges = Boolean($('wtCarryChanges')?.checked && !$('wtCarryWrap')?.classList.contains('hidden'));
+
+      if (mode === 'new-branch' && !newBranch) {
+        showToast('请输入新分支名称', 'err');
+        $('wtNewBranchInput').focus();
+        return;
+      }
+      if (mode === 'existing' && !base) {
+        showToast('请选择要检出的分支', 'err');
+        return;
+      }
+      setBusy(true, $('btnDoCreateWt'));
+      try {
+        const res = await apiPost('/api/worktree/create', {
+          workspace: state.activeWorkspace,
+          mode,
+          base,
+          newBranch,
+          dirName,
+          fetchFirst: true,
+          linkDeps,
+          openSession,
+          carryChanges,
+        });
+        if (!res.ok) return showToast(res.error || '创建工作树失败', 'err');
+        $('wtNewBranchInput').value = '';
+        $('wtDirInput').value = '';
+        if ($('wtCarryChanges')) $('wtCarryChanges').checked = false;
+        state.wtFormOpen = false;
+        if (res.state) {
+          state.repo = res.state;
+          state.etag = res.state.etag || '';
+        }
+        render();
+        if (openSession && res.conversationId && window.sidecar?.ui?.toggleConversation) {
+          markPendingTab('worktrees');
+          window.sidecar.ui.toggleConversation(res.conversationId);
+        } else if (openSession && res.worktreePath) {
+          state.activeWorkspace = res.worktreePath;
+          state.etag = '';
+          await loadState(false);
+        }
+        showToast(res.message || '工作树创建成功', 'ok');
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    $('btnDoCreateWt').addEventListener('click', handleCreateWorktree);
+    $('wtNewBranchInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') handleCreateWorktree();
+      if (e.key === 'Escape') toggleWtForm(false);
+    });
+
+    // Auto silent polling every 2.5s when visible + instant refresh on focus
+    setInterval(() => loadState(true), 2500);
+    window.addEventListener('focus', () => loadState(true));
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') loadState(true);
+    });
+
+    // Instant floating tooltip for all [data-tip] and button[title]
+    (function initTooltips() {
+      const tipEl = $('gbTooltip');
+      let activeEl = null;
+      let hideTimer = null;
+
+      function getTipText(el) {
+        if (!el) return '';
+        const dt = el.getAttribute('data-tip');
+        if (dt) return dt;
+        const t = el.getAttribute('title');
+        if (t) {
+          el.setAttribute('data-tip', t);
+          el.removeAttribute('title');
+          return t;
+        }
+        return '';
+      }
+
+      function showTip(el) {
+        const text = getTipText(el);
+        if (!text) return hideTip();
+        clearTimeout(hideTimer);
+        activeEl = el;
+        tipEl.textContent = text;
+        tipEl.classList.add('show');
+
+        const rect = el.getBoundingClientRect();
+        const tw = tipEl.offsetWidth;
+        const th = tipEl.offsetHeight;
+        let left = rect.left + (rect.width - tw) / 2;
+        left = Math.max(8, Math.min(window.innerWidth - tw - 8, left));
+        let top = rect.top - th - 6;
+        if (top < 6) top = rect.bottom + 6;
+        tipEl.style.left = `${Math.round(left)}px`;
+        tipEl.style.top = `${Math.round(top)}px`;
+      }
+
+      function hideTip() {
+        activeEl = null;
+        tipEl.classList.remove('show');
+      }
+
+      document.addEventListener('mouseover', (e) => {
+        const target = e.target.closest('[data-tip], button[title]');
+        if (target && target !== activeEl) {
+          showTip(target);
+        } else if (!target && activeEl) {
+          hideTip();
+        }
+      });
+
+      document.addEventListener('mouseout', (e) => {
+        if (!activeEl) return;
+        const next = e.relatedTarget?.closest?.('[data-tip], button[title]');
+        if (!next) {
+          clearTimeout(hideTimer);
+          hideTimer = setTimeout(hideTip, 60);
+        }
+      });
+
+      document.addEventListener('mousedown', hideTip, true);
+      document.addEventListener('scroll', hideTip, true);
+    })();
+
+    function syncFromHostWorkspaces(uris) {
+      const list = Array.isArray(uris) ? uris : [];
+      state.workspaces = list;
+      const primary = list[0] || '';
+      if (primary && normalizeWsPath(primary) !== normalizeWsPath(state.activeWorkspace)) {
+        state.activeWorkspace = primary;
+        state.etag = '';
+        state.expandedDiffKey = null;
+        state.expandedCommitHash = null;
+        state.expandedCommitFileKey = null;
+        state.commitDetailCache = {};
+        state.commitFileDiffCache = {};
+        loadState(false);
+      } else if (!state.repo && primary) {
+        state.activeWorkspace = primary;
+        loadState(false);
+      }
+    }
+
+    // 直接监听原生 workspace-change（绕过 preload 去重过滤），确保切回主分支会话时面板立即同步
+    window.addEventListener('message', (event) => {
+      if (event.data?.type === 'workspace-change') {
+        const nextUris = event.data?.payload?.workspaceUris;
+        if (Array.isArray(nextUris)) {
+          syncFromHostWorkspaces(nextUris);
+        }
+      }
+    });
+
+    // 如果刚从工作树新建/切入会话跳转过来，保持停留在「工作树」标签
+    const initPendingTab = consumePendingTab();
+    if (initPendingTab && ['local', 'remote', 'worktrees', 'changes', 'stash', 'commits'].includes(initPendingTab)) {
+      switchTab(initPendingTab);
+    }
+
+    // Subscribe to Antigravity workspace changes
+    window.sidecar.onWorkspaceChange((uris) => {
+      syncFromHostWorkspaces(uris);
+    });
+
+    // Auto-refresh: silent ETag polling (3s) + instant refresh on window focus / tab visible
+    setInterval(() => loadState(true), 3000);
+    window.addEventListener('focus', () => loadState(true));
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        const primary = state.workspaces[0] || '';
+        const isViewingSub = state.subRepos.some((s) => normalizeWsPath(s.path) === normalizeWsPath(state.activeWorkspace));
+        if (primary && !isViewingSub && normalizeWsPath(primary) !== normalizeWsPath(state.activeWorkspace)) {
+          syncFromHostWorkspaces(state.workspaces);
+        } else {
+          loadState(true);
+        }
+      }
+    });
+
+    // File context menu (right-click on conflict / changed files)
+    (() => {
+      const menu = document.createElement('div');
+      menu.id = 'fileContextMenu';
+      menu.className = 'ctx-menu hidden';
+      document.body.appendChild(menu);
+
+      let ctxTarget = null;
+
+      function hideMenu() {
+        menu.classList.add('hidden');
+        ctxTarget = null;
+      }
+
+      $('listContainer').addEventListener('contextmenu', (e) => {
+        const row = e.target.closest('.file-row');
+        if (!row || state.tab !== 'changes') return;
+        e.preventDefault();
+        const file = row.dataset.file;
+        const isConflict = row.dataset.conflict === '1';
+        const isStaged = row.dataset.staged === '1';
+        const isUntracked = row.dataset.untracked === '1';
+        if (!file) return;
+
+        ctxTarget = { file, isConflict, isStaged, isUntracked };
+
+        const items = [];
+        if (isConflict) {
+          items.push(`<button class="ctx-item primary" data-ctx="resolve-ours"><span>使用“我的”版本解决</span><span class="ctx-sub">保留当前分支</span></button>`);
+          items.push(`<button class="ctx-item" data-ctx="resolve-theirs"><span>使用“他们的”版本解决</span><span class="ctx-sub">接受传入更改</span></button>`);
+          items.push('<div class="ctx-sep"></div>');
+          items.push(`<button class="ctx-item" data-ctx="stage"><span>标记为已解决并暂存</span></button>`);
+          items.push(`<button class="ctx-item" data-ctx="open"><span>在编辑器中打开</span></button>`);
+        } else if (isStaged) {
+          items.push(`<button class="ctx-item" data-ctx="unstage"><span>取消暂存</span></button>`);
+          items.push(`<button class="ctx-item" data-ctx="open"><span>在编辑器中打开</span></button>`);
+        } else {
+          items.push(`<button class="ctx-item" data-ctx="stage"><span>暂存更改</span></button>`);
+          items.push(`<button class="ctx-item" data-ctx="open"><span>在编辑器中打开</span></button>`);
+          items.push('<div class="ctx-sep"></div>');
+          items.push(`<button class="ctx-item danger" data-ctx="discard"><span>${isUntracked ? '删除未跟踪文件' : '撤销此文件更改'}</span></button>`);
+        }
+
+        menu.innerHTML = items.join('');
+        menu.classList.remove('hidden');
+
+        const rect = menu.getBoundingClientRect();
+        const pad = 8;
+        const left = Math.min(e.clientX, window.innerWidth - rect.width - pad);
+        const top = Math.min(e.clientY, window.innerHeight - rect.height - pad);
+        menu.style.left = `${Math.max(pad, left)}px`;
+        menu.style.top = `${Math.max(pad, top)}px`;
+      });
+
+      menu.addEventListener('click', async (e) => {
+        const btn = e.target.closest('.ctx-item');
+        if (!btn || !ctxTarget) return;
+        const act = btn.dataset.ctx;
+        const { file, isUntracked } = ctxTarget;
+        hideMenu();
+
+        if (act === 'resolve-ours') {
+          await resolveConflictSide(file, 'ours');
+        } else if (act === 'resolve-theirs') {
+          await resolveConflictSide(file, 'theirs');
+        } else if (act === 'open') {
+          openFileInApp(file);
+        } else if (act === 'stage' || act === 'unstage') {
+          const res = await apiPost('/api/stage', { workspace: state.activeWorkspace, action: act, file });
+          if (res?.state) {
+            state.repo = res.state;
+            state.etag = res.state.etag || '';
+            state.diffCache = {};
+            render();
+          }
+          if (res && !res.ok) showToast(res.error || '操作失败', 'err');
+        } else if (act === 'discard') {
+          const res = await apiPost('/api/discard', { workspace: state.activeWorkspace, file, untracked: isUntracked });
+          if (res?.state) {
+            state.repo = res.state;
+            state.etag = res.state.etag || '';
+            state.diffCache = {};
+            render();
+          }
+          if (res && !res.ok) showToast(res.error || '撤销失败', 'err');
+          else showToast(res?.message || '已撤销更改', 'ok');
+        }
+      });
+
+      document.addEventListener('mousedown', (e) => {
+        if (!menu.classList.contains('hidden') && !menu.contains(e.target)) hideMenu();
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') hideMenu();
+      });
+      $('listContainer').addEventListener('scroll', hideMenu);
+    })();
+  </script>
+</body>
+</html>

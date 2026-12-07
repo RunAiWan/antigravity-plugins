@@ -1,0 +1,3011 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { execFile, spawn } from 'node:child_process';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { SidecarApp, Response } from 'sidecar_sdk';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+
+function uriToPath(input) {
+  if (!input || typeof input !== 'string') return '';
+  let p = input.trim();
+  if (p.startsWith('file://')) {
+    try {
+      p = fileURLToPath(p);
+    } catch {
+      p = decodeURIComponent(p.replace(/^file:\/\//, ''));
+      if (process.platform === 'win32' && /^\/[a-zA-Z]:/.test(p)) {
+        p = p.slice(1);
+      }
+    }
+  }
+  return p;
+}
+
+function samePath(a, b) {
+  if (!a || !b) return false;
+  const na = resolve(a);
+  const nb = resolve(b);
+  return process.platform === 'win32' ? na.toLowerCase() === nb.toLowerCase() : na === nb;
+}
+
+function runGitOnce(cwd, args, timeoutMs = 30000) {
+  return new Promise((resolve, reject) => {
+    const gitEnv = {
+      ...process.env,
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_OPTIONAL_LOCKS: '0',
+      LANG: 'C.UTF-8',
+    };
+    if (process.platform !== 'win32') {
+      gitEnv.LC_ALL = 'C.UTF-8';
+    }
+    execFile(
+      'git',
+      ['-c', 'core.quotepath=false', ...args],
+      {
+        cwd,
+        timeout: timeoutMs,
+        maxBuffer: 8 * 1024 * 1024,
+        env: gitEnv,
+      },
+      (err, stdout, stderr) => {
+        if (err) {
+          const msg = (stderr || stdout || err.message || 'git command failed').trim();
+          reject(new Error(msg));
+        } else {
+          resolve({ stdout: stdout || '', stderr: stderr || '' });
+        }
+      }
+    );
+  });
+}
+
+async function runGit(cwd, args, timeoutMs = 30000) {
+  const delays = [300, 600];
+  for (let attempt = 0; attempt <= delays.length; attempt++) {
+    try {
+      return await runGitOnce(cwd, args, timeoutMs);
+    } catch (err) {
+      if (attempt < delays.length && /index\.lock['"]?:\s*File exists/i.test(err?.message || '')) {
+        await new Promise((r) => setTimeout(r, delays[attempt]));
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+function inferMainRepoFromWorktreePath(p) {
+  const m = String(p || '').replace(/[/\\]+$/, '').match(/^(.*)[/\\]([^/\\]+)-worktrees[/\\][^/\\]+$/);
+  if (m && m[1] && m[2]) {
+    const candidate = join(m[1], m[2]);
+    if (existsSync(candidate)) return candidate;
+  }
+  return '';
+}
+
+async function resolveRepoRoot(workspaceInput) {
+  let dir = uriToPath(workspaceInput);
+  if (!dir || !existsSync(dir)) {
+    const fallback = inferMainRepoFromWorktreePath(dir);
+    if (fallback) {
+      dir = fallback;
+    } else {
+      throw new Error('未检测到有效的工作区目录');
+    }
+  }
+  const target = statSync(dir).isDirectory() ? dir : dirname(dir);
+  const { stdout } = await runGit(target, ['rev-parse', '--show-toplevel']);
+  return stdout.trim();
+}
+
+function unquoteGitPath(raw) {
+  const bytes = [];
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === '\\' && i + 1 < raw.length) {
+      const oct = raw.slice(i + 1, i + 4);
+      if (/^[0-7]{3}$/.test(oct)) {
+        bytes.push(parseInt(oct, 8));
+        i += 3;
+        continue;
+      }
+      const esc = { n: 10, t: 9, r: 13, b: 8, f: 12, '\\': 92, '"': 34 }[raw[i + 1]];
+      if (esc !== undefined) {
+        bytes.push(esc);
+        i += 1;
+        continue;
+      }
+    }
+    bytes.push(...Buffer.from(raw[i], 'utf8'));
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+function parsePorcelainLine(line) {
+  const xy = line.slice(0, 2);
+  let file = line.slice(3).trim();
+  // Handle quoted paths or rename "old -> new"
+  if (file.includes(' -> ')) {
+    file = file.split(' -> ').pop().trim();
+  }
+  if (file.startsWith('"') && file.endsWith('"')) {
+    file = unquoteGitPath(file.slice(1, -1));
+  }
+  const x = xy[0];
+  const y = xy[1];
+  const isConflict = xy === 'UU' || xy === 'AA' || xy === 'DD' || xy === 'AU' || xy === 'UA' || xy === 'DU' || xy === 'UD';
+  const isUntracked = xy === '??';
+  const isStaged = !isConflict && !isUntracked && x !== ' ';
+  const isUnstaged = !isConflict && (isUntracked || y !== ' ');
+  return {
+    xy,
+    x,
+    y,
+    file,
+    name: basename(file),
+    dir: dirname(file) === '.' ? '' : dirname(file),
+    isConflict,
+    isUntracked,
+    isStaged,
+    isUnstaged,
+    stagedCode: isStaged ? x : '',
+    unstagedCode: isUntracked ? 'U' : (y !== ' ' ? y : ''),
+  };
+}
+
+function parseGitStatusOutput(stdout) {
+  const statusLines = String(stdout || '').split('\n').filter(Boolean);
+  let ahead = 0;
+  let behind = 0;
+  let upstream = '';
+  const files = [];
+  for (const line of statusLines) {
+    if (line.startsWith('## ')) {
+      const mUp = line.match(/\.\.\.([^\s\[]+)/);
+      if (mUp) upstream = mUp[1];
+      const mAhead = line.match(/ahead (\d+)/);
+      const mBehind = line.match(/behind (\d+)/);
+      if (mAhead) ahead = Number(mAhead[1]);
+      if (mBehind) behind = Number(mBehind[1]);
+      continue;
+    }
+    files.push(parsePorcelainLine(line));
+  }
+  const stagedFiles = files.filter((f) => f.isStaged);
+  const unstagedFiles = files.filter((f) => f.isUnstaged);
+  const conflictFiles = files.filter((f) => f.isConflict);
+  return {
+    ahead,
+    behind,
+    upstream,
+    files,
+    stagedFiles,
+    unstagedFiles,
+    conflictFiles,
+  };
+}
+
+function parseRepoSnapshotParts({ currentBranch, headHash, statusStdout, localStdout, remoteStdout, stashStdout, logStdout }) {
+  const {
+    ahead,
+    behind,
+    upstream,
+    files,
+    stagedFiles,
+    unstagedFiles,
+    conflictFiles,
+  } = parseGitStatusOutput(statusStdout);
+
+  const localBranches = String(localStdout || '')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      const [name, hash, relTime, up, track, head, ...subj] = line.split('\t');
+      const trackStr = String(track || '');
+      const aheadMatch = trackStr.match(/ahead\s+(\d+)/i);
+      const behindMatch = trackStr.match(/behind\s+(\d+)/i);
+      return {
+        name,
+        hash,
+        relTime,
+        upstream: up || '',
+        ahead: aheadMatch ? Number(aheadMatch[1]) : 0,
+        behind: behindMatch ? Number(behindMatch[1]) : 0,
+        gone: /\[gone\]/i.test(trackStr),
+        isCurrent: head === '*' || name === currentBranch,
+        subject: subj.join('\t'),
+      };
+    })
+    .sort((a, b) => {
+      const rank = (x) => (x.isCurrent ? 0 : x.name === 'master' ? 1 : x.name === 'main' ? 2 : 3);
+      return rank(a) - rank(b);
+    });
+
+  const remoteBranches = String(remoteStdout || '')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      const [name, hash, relTime, ...subj] = line.split('\t');
+      return { name, hash, relTime, subject: subj.join('\t') };
+    })
+    .filter((b) => !b.name.endsWith('/HEAD') && b.name.includes('/'))
+    .sort((a, b) => {
+      const rank = (x) => {
+        if (x.name === 'origin/master') return 0;
+        if (x.name.endsWith('/master')) return 1;
+        if (x.name === 'origin/main') return 2;
+        if (x.name.endsWith('/main')) return 3;
+        return 4;
+      };
+      return rank(a) - rank(b);
+    });
+
+  const stashes = String(stashStdout || '')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      const [ref, relTime, ...msg] = line.split('\t');
+      return { ref, relTime, message: msg.join('\t') };
+    });
+
+  const commits = String(logStdout || '')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      const [hash, relTime, author, ...subj] = line.split('\t');
+      return { hash, relTime, author, subject: subj.join('\t') };
+    });
+
+  return {
+    currentBranch: currentBranch || (headHash ? `(detached @ ${headHash})` : 'HEAD'),
+    detached: !currentBranch,
+    headHash,
+    upstream,
+    ahead,
+    behind,
+    changes: {
+      total: files.length,
+      staged: stagedFiles.length,
+      unstaged: unstagedFiles.length,
+      conflicts: conflictFiles.length,
+      stagedFiles: stagedFiles.slice(0, 100),
+      unstagedFiles: unstagedFiles.slice(0, 100),
+      conflictFiles: conflictFiles.slice(0, 50),
+      files: files.slice(0, 100),
+    },
+    localBranches,
+    remoteBranches,
+    stashes,
+    commits,
+  };
+}
+
+async function getSubmodulesState(repoRoot) {
+  const subPaths = await getSubmodulePaths(repoRoot);
+  if (!subPaths.length) return [];
+  const results = await Promise.all(
+    subPaths.map(async (relPath) => {
+      const subAbs = join(repoRoot, relPath);
+      if (!existsSync(join(subAbs, '.git'))) return null;
+      const [headBranchRes, headHashRes, statusRes, localRes, remoteRes, stashRes, logRes] = await Promise.all([
+        runGit(subAbs, ['branch', '--show-current']).catch(() => ({ stdout: '' })),
+        runGit(subAbs, ['rev-parse', '--short', 'HEAD']).catch(() => ({ stdout: '' })),
+        runGit(subAbs, ['status', '--porcelain=v1', '-b', '-uall']).catch(() => ({ stdout: '' })),
+        runGit(subAbs, [
+          'for-each-ref',
+          '--sort=-committerdate',
+          '--format=%(refname:short)\t%(objectname:short)\t%(committerdate:relative)\t%(upstream:short)\t%(upstream:track)\t%(HEAD)\t%(subject)',
+          'refs/heads',
+        ]).catch(() => ({ stdout: '' })),
+        runGit(subAbs, [
+          'for-each-ref',
+          '--sort=-committerdate',
+          '--format=%(refname:short)\t%(objectname:short)\t%(committerdate:relative)\t%(subject)',
+          'refs/remotes',
+        ]).catch(() => ({ stdout: '' })),
+        runGit(subAbs, ['stash', 'list', '--format=%gd\t%cr\t%gs']).catch(() => ({ stdout: '' })),
+        runGit(subAbs, ['log', '-n', '12', '--format=%h\t%cr\t%an\t%s']).catch(() => ({ stdout: '' })),
+      ]);
+      const currentBranch = headBranchRes.stdout.trim();
+      const headHash = headHashRes.stdout.trim();
+      const parts = parseRepoSnapshotParts({
+        currentBranch,
+        headHash,
+        statusStdout: statusRes.stdout,
+        localStdout: localRes.stdout,
+        remoteStdout: remoteRes.stdout,
+        stashStdout: stashRes.stdout,
+        logStdout: logRes.stdout,
+      });
+      return {
+        name: basename(relPath),
+        relPath,
+        path: subAbs,
+        rawStatus: `${currentBranch}\0${headHash}\0${statusRes.stdout}\0${localRes.stdout}\0${stashRes.stdout}\0${logRes.stdout}`,
+        ...parts,
+      };
+    }),
+  );
+  return results.filter(Boolean);
+}
+
+function pathEntryExists(targetPath) {
+  try {
+    lstatSync(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeSlug(input) {
+  const clean = String(input || '')
+    .trim()
+    .replace(/^origin\//, '')
+    .replace(/[\\/:*?"<>|\s\x00-\x1f]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[.-]+|[.-]+$/g, '');
+  return (clean || 'wt').slice(0, 48);
+}
+
+function resolveAutoWorktreePath(mainRepoRoot, rawSlug) {
+  const baseDir = join(dirname(mainRepoRoot), `${basename(mainRepoRoot)}-worktrees`);
+  const slug = sanitizeSlug(rawSlug);
+  let candidate = join(baseDir, slug);
+  let idx = 2;
+  while (pathEntryExists(candidate)) {
+    candidate = join(baseDir, `${slug}-${idx}`);
+    idx += 1;
+  }
+  return candidate;
+}
+
+// 将 node_modules 及本地同步项（无尾部斜杠）写入主仓库 .git/info/exclude，避免 symlink/本地文件被 Git 识别为未跟踪文件
+function ensureExcludeNodeModules(mainRepoRoot, modsName = '', extraEntries = []) {
+  try {
+    const excludeFile = join(mainRepoRoot, '.git', 'info', 'exclude');
+    mkdirSync(dirname(excludeFile), { recursive: true });
+    const existing = existsSync(excludeFile) ? readFileSync(excludeFile, 'utf-8') : '';
+    const lines = existing.split(/\r?\n/).map((l) => l.trim());
+    const entries = ['node_modules', ...extraEntries];
+    if (modsName) entries.push(`${modsName}/node_modules`);
+    const missing = [...new Set(entries)].filter((e) => e && !lines.includes(e));
+    if (!missing.length) return;
+    const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
+    writeFileSync(excludeFile, `${existing}${prefix}${missing.join('\n')}\n`, 'utf-8');
+  } catch {}
+}
+
+const LOCAL_SYMLINK_DIRS = ['.agents', '.claude', '.gemini'];
+const LOCAL_COPY_FILES = ['.env.local', '.env.development.local', '.mcp.json'];
+
+function syncLocalEnvAndAiConfigs(mainRepoRoot, wtPath) {
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  const synced = [];
+  for (const dirName of LOCAL_SYMLINK_DIRS) {
+    const src = join(mainRepoRoot, dirName);
+    const dst = join(wtPath, dirName);
+    if (existsSync(src) && !pathEntryExists(dst)) {
+      try {
+        symlinkSync(src, dst, linkType);
+        synced.push(dirName);
+      } catch {}
+    }
+  }
+  for (const fileName of LOCAL_COPY_FILES) {
+    const src = join(mainRepoRoot, fileName);
+    const dst = join(wtPath, fileName);
+    if (existsSync(src) && !pathEntryExists(dst)) {
+      try {
+        copyFileSync(src, dst);
+        synced.push(fileName);
+      } catch {}
+    }
+  }
+  if (synced.length) {
+    ensureExcludeNodeModules(mainRepoRoot, '', synced);
+  }
+  return synced;
+}
+
+function linkSharedNodeModules(mainRepoRoot, wtPath, modsName = '') {
+  let linked = 0;
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  const mainModules = join(mainRepoRoot, 'node_modules');
+  const wtModules = join(wtPath, 'node_modules');
+  if (existsSync(mainModules) && !pathEntryExists(wtModules)) {
+    try {
+      symlinkSync(mainModules, wtModules, linkType);
+      linked += 1;
+    } catch {}
+  }
+  if (modsName) {
+    const mainSubModules = join(mainRepoRoot, modsName, 'node_modules');
+    const wtSubDir = join(wtPath, modsName);
+    const wtSubModules = join(wtSubDir, 'node_modules');
+    if (existsSync(mainSubModules) && existsSync(wtSubDir) && !pathEntryExists(wtSubModules)) {
+      try {
+        symlinkSync(mainSubModules, wtSubModules, linkType);
+        linked += 1;
+      } catch {}
+    }
+  }
+  if (linked > 0 || pathEntryExists(wtModules)) {
+    ensureExcludeNodeModules(mainRepoRoot, modsName);
+  }
+  return linked;
+}
+
+function unlinkWorktreeNodeModulesSymlinks(wtPath, modsName = '') {
+  const candidates = [
+    join(wtPath, 'node_modules'),
+    ...LOCAL_SYMLINK_DIRS.map((d) => join(wtPath, d)),
+  ];
+  if (modsName) candidates.push(join(wtPath, modsName, 'node_modules'));
+  for (const target of candidates) {
+    try {
+      const st = lstatSync(target);
+      if (st.isSymbolicLink()) {
+        unlinkSync(target);
+      }
+    } catch {}
+  }
+  // 清理自动复制的本地配置文件（仅在移除工作树时）
+  for (const f of LOCAL_COPY_FILES) {
+    const p = join(wtPath, f);
+    try {
+      if (existsSync(p) && statSync(p).isFile()) {
+        unlinkSync(p);
+      }
+    } catch {}
+  }
+}
+
+async function resolveWorktreeGitDir(wtPath) {
+  const { stdout } = await runGit(wtPath, ['rev-parse', '--git-dir']).catch(() => ({ stdout: '' }));
+  const raw = stdout.trim();
+  if (!raw) return '';
+  return isAbsolute(raw) ? raw : join(wtPath, raw);
+}
+
+async function readWorktreeConflictMeta(wtPath) {
+  try {
+    const gd = await resolveWorktreeGitDir(wtPath);
+    if (!gd) return null;
+    const f = join(gd, 'gb-conflict-target.json');
+    if (!existsSync(f)) return null;
+    return JSON.parse(readFileSync(f, 'utf-8'));
+  } catch {
+    return null;
+  }
+}
+
+async function writeWorktreeConflictMeta(wtPath, meta) {
+  try {
+    const gd = await resolveWorktreeGitDir(wtPath);
+    if (!gd) return;
+    writeFileSync(join(gd, 'gb-conflict-target.json'), JSON.stringify(meta), 'utf-8');
+  } catch {}
+}
+
+async function detectMainBaseRef(mainRoot) {
+  for (const ref of ['refs/remotes/origin/master', 'refs/remotes/origin/main', 'refs/heads/master', 'refs/heads/main']) {
+    const ok = await runGit(mainRoot, ['show-ref', '--verify', '--quiet', ref]).then(() => true).catch(() => false);
+    if (ok) {
+      const shortName = ref.replace(/^refs\/(remotes|heads)\//, '');
+      const { stdout } = await runGit(mainRoot, ['rev-parse', ref]).catch(() => ({ stdout: '' }));
+      return { ref: shortName, hash: stdout.trim() };
+    }
+  }
+  return { ref: '', hash: '' };
+}
+
+async function callAntigravityLs(methodPath, payload = {}) {
+  const lsAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
+  const csrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
+  if (!lsAddr || !csrf) {
+    throw new Error('未检测到 Antigravity 服务环境');
+  }
+  const url = `http://${lsAddr}/${methodPath.replace(/^\/+/, '')}`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Connect-Protocol-Version': '1',
+      'x-antigravity-csrf-token': csrf,
+    },
+    body: JSON.stringify(payload),
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new Error(`Antigravity 接口返回异常 (${res.status})`);
+  }
+  if (!res.ok) {
+    throw new Error(json?.message || `Antigravity 接口报错 (${res.status})`);
+  }
+  return json;
+}
+
+function isWorktreePathPattern(p) {
+  return /[/\\][^/\\]+-worktrees[/\\][^/\\]+[/\\]?$/.test(String(p || ''));
+}
+
+async function ensureConversationForWorkspace(wtPath, titleHint = '', forceNew = false, options = {}) {
+  const targetAbs = resolve(wtPath);
+  const { projectIds = [] } = await callAntigravityLs('exa.language_server_pb.LanguageServerService/ListProjects', {});
+  const validIds = projectIds.filter((id) => id && id !== 'default-cli-project' && id !== 'outside-of-project');
+  let projectId = '';
+
+  if (validIds.length) {
+    const { projects = [] } = await callAntigravityLs('exa.language_server_pb.LanguageServerService/ReadProjects', { ids: validIds });
+    for (const proj of projects) {
+      const resources = proj?.projectResources?.resources || [];
+      for (const r of resources) {
+        const uri = r?.gitFolder?.folderUri || r?.folder?.folderUri || '';
+        if (!uri) continue;
+        try {
+          if (samePath(uriToPath(uri), targetAbs)) {
+            projectId = proj.id;
+            const dupMatch = String(proj.name || '').match(/^(.+?)\s*\(\1\)$/);
+            if (dupMatch) {
+              await callAntigravityLs('exa.language_server_pb.LanguageServerService/UpdateProject', {
+                project: {
+                  id: proj.id,
+                  name: dupMatch[1].trim(),
+                  projectResources: proj.projectResources,
+                },
+              }).catch(() => {});
+            }
+            break;
+          }
+        } catch {}
+      }
+      if (projectId) break;
+    }
+  }
+
+  if (!projectId) {
+    projectId = randomUUID();
+    const folderName = basename(targetAbs);
+    const parentName = basename(dirname(targetAbs));
+    const cleanHint = String(titleHint || '').trim();
+    const inferredMain = inferMainRepoFromWorktreePath(targetAbs);
+    const isSubWt = options.isMain === false || Boolean(inferredMain) || isWorktreePathPattern(targetAbs);
+    const repoTag = String(options.mainRepoName || (inferredMain ? basename(inferredMain) : '')).trim();
+
+    let projName = '';
+    if (isSubWt) {
+      const prefix = options.isConflict ? '⚡' : '🌿';
+      const coreName = (cleanHint && cleanHint !== folderName)
+        ? `${folderName} (${cleanHint})`
+        : (cleanHint || folderName);
+      projName = (repoTag && !coreName.includes(repoTag))
+        ? `${prefix} ${coreName} · ${repoTag}`
+        : `${prefix} ${coreName}`;
+    } else {
+      projName = `${parentName}/${folderName}`;
+    }
+
+    await callAntigravityLs('exa.language_server_pb.LanguageServerService/CreateProject', {
+      project: {
+        id: projectId,
+        name: projName,
+        projectResources: {
+          resources: [
+            {
+              gitFolder: {
+                folderUri: pathToFileURL(targetAbs).href,
+              },
+            },
+          ],
+        },
+      },
+    });
+  }
+
+  const listRes = await callAntigravityLs('product.v1.ConversationService/ListConversations', {
+    projectId,
+    pageSize: 50,
+    includeArchived: false,
+  }).catch(() => ({ conversations: [] }));
+  const existing = Array.isArray(listRes?.conversations) ? listRes.conversations : [];
+
+  if (!forceNew && existing.length > 0 && existing[0]?.id) {
+    return { projectId, conversationId: existing[0].id, created: false };
+  }
+
+  const baseTitle = String(titleHint || '').trim() || basename(targetAbs);
+  const existingTitles = new Set(existing.map((c) => String(c?.annotations?.title || '').trim()).filter(Boolean));
+  let finalTitle = baseTitle;
+  if (existingTitles.has(finalTitle)) {
+    let seq = 2;
+    while (existingTitles.has(`${baseTitle} #${seq}`)) seq += 1;
+    finalTitle = `${baseTitle} #${seq}`;
+  }
+
+  const createRes = await callAntigravityLs('product.v1.ConversationService/CreateConversation', {
+    projectId,
+    title: finalTitle,
+  });
+  const conversationId = createRes?.conversation?.id;
+  if (!conversationId) {
+    throw new Error('创建 Antigravity 会话失败');
+  }
+  return { projectId, conversationId, created: true };
+}
+
+async function pruneOrphanWorktreeProjects() {
+  const { projectIds = [] } = await callAntigravityLs('exa.language_server_pb.LanguageServerService/ListProjects', {});
+  const validIds = projectIds.filter((id) => id && id !== 'default-cli-project' && id !== 'outside-of-project');
+  if (!validIds.length) return { removedProjects: 0, removedConversations: 0 };
+
+  const { projects = [] } = await callAntigravityLs('exa.language_server_pb.LanguageServerService/ReadProjects', { ids: validIds });
+  let removedProjects = 0;
+  let removedConversations = 0;
+
+  for (const proj of projects) {
+    const resources = proj?.projectResources?.resources || [];
+    if (!resources.length) continue;
+    const paths = resources
+      .map((r) => r?.gitFolder?.folderUri || r?.folder?.folderUri || '')
+      .filter(Boolean)
+      .map((u) => {
+        try { return resolve(uriToPath(u)); } catch { return ''; }
+      })
+      .filter(Boolean);
+    if (!paths.length) continue;
+    // 严格只清理：所有资源路径均属于 *-worktrees/* 且磁盘目录已全部不存在的残留项目
+    const allOrphanWorktrees = paths.every((p) => isWorktreePathPattern(p) && !existsSync(p));
+    if (!allOrphanWorktrees || !proj?.id) continue;
+
+    try {
+      const listRes = await callAntigravityLs('product.v1.ConversationService/ListConversations', {
+        projectId: proj.id,
+        pageSize: 100,
+        includeArchived: true,
+      });
+      const convs = Array.isArray(listRes?.conversations) ? listRes.conversations : [];
+      for (const c of convs) {
+        if (!c?.id) continue;
+        await callAntigravityLs('product.v1.ConversationService/DeleteConversation', { conversationId: c.id }).catch(() => {});
+        removedConversations += 1;
+      }
+    } catch {}
+    try {
+      await callAntigravityLs('exa.language_server_pb.LanguageServerService/DeleteProject', { id: proj.id });
+      removedProjects += 1;
+    } catch {
+      try {
+        await callAntigravityLs('exa.language_server_pb.LanguageServerService/DeleteProject', { projectId: proj.id });
+        removedProjects += 1;
+      } catch {}
+    }
+  }
+  return { removedProjects, removedConversations };
+}
+
+async function deleteWorkspaceProjectAndConversations(wtPath, mainRepoRoot) {
+  const targetAbs = resolve(wtPath);
+  const mainAbs = resolve(mainRepoRoot || '');
+  if (!targetAbs || samePath(targetAbs, mainAbs)) return { deletedProjectIds: [], deletedConversationIds: [] };
+
+  const { projectIds = [] } = await callAntigravityLs('exa.language_server_pb.LanguageServerService/ListProjects', {});
+  const validIds = projectIds.filter((id) => id && id !== 'default-cli-project' && id !== 'outside-of-project');
+  if (!validIds.length) return { deletedProjectIds: [], deletedConversationIds: [] };
+
+  const { projects = [] } = await callAntigravityLs('exa.language_server_pb.LanguageServerService/ReadProjects', { ids: validIds });
+  const matchedIds = [];
+  for (const proj of projects) {
+    const resources = proj?.projectResources?.resources || [];
+    const hit = resources.some((r) => {
+      const uri = r?.gitFolder?.folderUri || r?.folder?.folderUri || '';
+      if (!uri) return false;
+      try {
+        return samePath(uriToPath(uri), targetAbs);
+      } catch {
+        return false;
+      }
+    });
+    if (hit && proj?.id) matchedIds.push(proj.id);
+  }
+
+  const deletedConversationIds = [];
+  const deletedProjectIds = [];
+  for (const projectId of matchedIds) {
+    try {
+      const listRes = await callAntigravityLs('product.v1.ConversationService/ListConversations', {
+        projectId,
+        pageSize: 100,
+        includeArchived: true,
+      });
+      const convs = Array.isArray(listRes?.conversations) ? listRes.conversations : [];
+      for (const c of convs) {
+        if (!c?.id) continue;
+        await callAntigravityLs('product.v1.ConversationService/DeleteConversation', { conversationId: c.id }).catch(() => {});
+        deletedConversationIds.push(c.id);
+      }
+    } catch {}
+    try {
+      await callAntigravityLs('exa.language_server_pb.LanguageServerService/DeleteProject', { id: projectId });
+      deletedProjectIds.push(projectId);
+    } catch {
+      try {
+        await callAntigravityLs('exa.language_server_pb.LanguageServerService/DeleteProject', { projectId });
+        deletedProjectIds.push(projectId);
+      } catch {}
+    }
+  }
+  return { deletedProjectIds, deletedConversationIds };
+}
+
+async function initWorktreeSubmodules(mainRepoRoot, wtPath) {
+  const subPaths = await getSubmodulePaths(mainRepoRoot);
+  if (!subPaths.length) return;
+  await runGit(wtPath, ['submodule', 'init'], 30000).catch(() => {});
+  for (const subPath of subPaths) {
+    const mainSub = join(mainRepoRoot, subPath);
+    if (existsSync(join(mainSub, '.git'))) {
+      try {
+        await runGit(wtPath, ['submodule', 'update', '--reference', mainSub, '--', subPath], 60000);
+        continue;
+      } catch {}
+      try {
+        await runGit(wtPath, ['-c', `submodule.${subPath}.url=${mainSub}`, 'submodule', 'update', '--', subPath], 60000);
+        continue;
+      } catch {}
+    }
+    await runGit(wtPath, ['submodule', 'update', '--', subPath], 60000).catch(() => {});
+  }
+}
+
+function openWorktreeTarget(worktreePath, target = 'finder') {
+  return new Promise((resolveOpen, rejectOpen) => {
+    if (!worktreePath || !existsSync(worktreePath)) {
+      return rejectOpen(new Error('工作树目录不存在'));
+    }
+    const absPath = resolve(worktreePath);
+    if (target === 'terminal') {
+      if (process.platform === 'darwin') {
+        const app = existsSync('/Applications/Ghostty.app') ? 'Ghostty' : 'Terminal';
+        execFile('open', ['-a', app, absPath], (err) => (err ? rejectOpen(err) : resolveOpen(`已在 ${app} 中打开`)));
+      } else if (process.platform === 'win32') {
+        // 优先使用 Windows Terminal (wt.exe)，未安装时自动回退到 PowerShell / CMD
+        let settled = false;
+        const done = (msg) => {
+          if (!settled) {
+            settled = true;
+            resolveOpen(msg);
+          }
+        };
+        const wtChild = spawn('wt.exe', ['-d', absPath], { detached: true, stdio: 'ignore', windowsHide: true });
+        wtChild.on('error', () => {
+          try {
+            const ps = spawn('cmd.exe', ['/c', 'start', '""', '/D', absPath, 'powershell.exe'], {
+              detached: true,
+              stdio: 'ignore',
+              windowsHide: true,
+            });
+            ps.on('error', (err) => {
+              if (!settled) {
+                settled = true;
+                rejectOpen(err);
+              }
+            });
+            ps.unref();
+            done('已在 PowerShell 中打开');
+          } catch (err) {
+            if (!settled) {
+              settled = true;
+              rejectOpen(err);
+            }
+          }
+        });
+        wtChild.unref();
+        setTimeout(() => done('已在终端中打开'), 180);
+      } else {
+        const term = spawn('x-terminal-emulator', ['--working-directory', absPath], { detached: true, stdio: 'ignore' });
+        term.on('error', () => rejectOpen(new Error('未找到可用的系统终端')));
+        term.unref();
+        setTimeout(() => resolveOpen('已在终端中打开'), 180);
+      }
+      return;
+    }
+    if (process.platform === 'darwin') {
+      execFile('open', [absPath], (err) => (err ? rejectOpen(err) : resolveOpen('已在访达中打开')));
+    } else if (process.platform === 'win32') {
+      spawn('explorer.exe', [absPath], { detached: true, stdio: 'ignore' }).unref();
+      resolveOpen('已在资源管理器中打开');
+    } else {
+      spawn('xdg-open', [absPath], { detached: true, stdio: 'ignore' }).unref();
+      resolveOpen('已在文件管理器中打开');
+    }
+  });
+}
+
+function detectMrModsName(repoRoot, submodules = []) {
+  // 1. 优先从传入的 Git 子模块列表中动态识别已存在的子包目录
+  const fromSubmodule = submodules.find((s) => s?.path && existsSync(join(repoRoot, s.path)));
+  if (fromSubmodule) return fromSubmodule.path;
+  // 2. 从 .gitmodules 中动态识别第一个已存在的子模块目录
+  const gitmodulesPath = join(repoRoot, '.gitmodules');
+  if (existsSync(gitmodulesPath)) {
+    try {
+      const gm = readFileSync(gitmodulesPath, 'utf-8');
+      for (const m of gm.matchAll(/^\s*path\s*=\s*(.+)$/gm)) {
+        const subRel = m[1].trim();
+        if (subRel && existsSync(join(repoRoot, subRel))) return subRel;
+      }
+    } catch {}
+  }
+  // 3. 兜底从项目 scripts/create-mr-batch.js 中解析子包目录名
+  const scriptPath = join(repoRoot, 'scripts', 'create-mr-batch.js');
+  if (existsSync(scriptPath)) {
+    try {
+      const text = readFileSync(scriptPath, 'utf-8');
+      const m = text.match(/path\.join\(\s*ROOT_DIR\s*,\s*['"]([^'"]+)['"]\s*\)/);
+      if (m && m[1] && existsSync(join(repoRoot, m[1]))) return m[1];
+    } catch {}
+  }
+  return '';
+}
+
+function parseWorktreePorcelain(stdout) {
+  const blocks = String(stdout || '').trim().split(/\n\n+/).filter(Boolean);
+  const items = [];
+  for (let i = 0; i < blocks.length; i += 1) {
+    const lines = blocks[i].split('\n');
+    const item = {
+      path: '',
+      head: '',
+      branch: '',
+      detached: false,
+      bare: false,
+      locked: false,
+      lockReason: '',
+      prunable: false,
+      isMain: i === 0,
+    };
+    for (const line of lines) {
+      if (line.startsWith('worktree ')) item.path = line.slice(9).trim();
+      else if (line.startsWith('HEAD ')) item.head = line.slice(5).trim();
+      else if (line.startsWith('branch ')) item.branch = line.slice(7).trim().replace(/^refs\/heads\//, '');
+      else if (line === 'detached') item.detached = true;
+      else if (line === 'bare') item.bare = true;
+      else if (line === 'locked') item.locked = true;
+      else if (line.startsWith('locked ')) {
+        item.locked = true;
+        item.lockReason = line.slice(7).trim();
+      } else if (line.startsWith('prunable')) item.prunable = true;
+    }
+    if (item.path && !item.bare) items.push(item);
+  }
+  return items;
+}
+
+async function getWorktreesState(repoRoot) {
+  const { stdout } = await runGit(repoRoot, ['worktree', 'list', '--porcelain']).catch(() => ({ stdout: '' }));
+  const rawList = parseWorktreePorcelain(stdout);
+  if (!rawList.length) return [];
+
+  const mainRoot = rawList[0].path;
+  const hasSymlinkWt = rawList.some((wt, idx) => {
+    if (idx === 0 || !existsSync(wt.path)) return false;
+    try {
+      return lstatSync(join(wt.path, 'node_modules')).isSymbolicLink();
+    } catch {
+      return false;
+    }
+  });
+  if (hasSymlinkWt) {
+    ensureExcludeNodeModules(mainRoot);
+  }
+
+  const mainBase = await detectMainBaseRef(mainRoot);
+  const activeNorm = resolve(repoRoot);
+  const results = await Promise.all(
+    rawList.map(async (wt) => {
+      const exists = existsSync(wt.path);
+      let statusInfo = { ahead: 0, behind: 0, upstream: '', changesCount: 0, conflictsCount: 0 };
+      let shortHash = wt.head ? wt.head.slice(0, 7) : '';
+      let relTime = '';
+      let subject = '';
+      let unpushedCount = 0;
+      let isMergedToMain = false;
+      let isMerging = false;
+      let hasRemote = false;
+      let conflictTarget = null;
+      if (exists) {
+        const [stRes, logRes, gitDirAbs, cMeta] = await Promise.all([
+          runGit(wt.path, ['status', '--porcelain=v1', '-b', '-uall']).catch(() => ({ stdout: '' })),
+          runGit(wt.path, ['log', '-1', '--format=%h\t%cr\t%s']).catch(() => ({ stdout: '' })),
+          resolveWorktreeGitDir(wt.path),
+          wt.isMain ? Promise.resolve(null) : readWorktreeConflictMeta(wt.path),
+        ]);
+        const st = parseGitStatusOutput(stRes.stdout);
+        statusInfo = {
+          ahead: st.ahead,
+          behind: st.behind,
+          upstream: st.upstream,
+          changesCount: st.files.length,
+          conflictsCount: st.conflictFiles.length,
+        };
+        const [h, rt, ...subj] = (logRes.stdout || '').trim().split('\t');
+        if (h) shortHash = h;
+        relTime = rt || '';
+        subject = subj.join('\t') || '';
+        isMerging = Boolean(gitDirAbs && existsSync(join(gitDirAbs, 'MERGE_HEAD')));
+        conflictTarget = cMeta;
+
+        if (!wt.isMain && !wt.detached && wt.branch) {
+          hasRemote = Boolean(st.upstream) || await runGit(mainRoot, ['show-ref', '--verify', '--quiet', `refs/remotes/origin/${wt.branch}`])
+            .then(() => true)
+            .catch(() => false);
+          if (st.upstream) {
+            unpushedCount = st.ahead;
+          } else if (mainBase.ref) {
+            const cntRes = await runGit(wt.path, ['rev-list', '--count', `${mainBase.ref}..HEAD`]).catch(() => ({ stdout: '0' }));
+            unpushedCount = Number(cntRes.stdout.trim()) || 0;
+          }
+          if (mainBase.ref && mainBase.hash && wt.head && wt.head !== mainBase.hash && !PROTECTED_REMOTE_BRANCHES.has(wt.branch)) {
+            isMergedToMain = await runGit(wt.path, ['merge-base', '--is-ancestor', 'HEAD', mainBase.ref])
+              .then(() => true)
+              .catch(() => false);
+          }
+        }
+      }
+      const nmPath = join(wt.path, 'node_modules');
+      let hasNodeModules = false;
+      let isNodeModulesSymlink = false;
+      try {
+        const st = lstatSync(nmPath);
+        isNodeModulesSymlink = st.isSymbolicLink();
+        hasNodeModules = existsSync(nmPath);
+      } catch {}
+      return {
+        ...wt,
+        name: basename(wt.path),
+        exists,
+        isActive: samePath(wt.path, activeNorm),
+        shortHash,
+        relTime,
+        subject,
+        hasNodeModules,
+        isNodeModulesSymlink,
+        unpushedCount,
+        isMergedToMain,
+        isMerging,
+        hasRemote,
+        conflictTarget,
+        ...statusInfo,
+      };
+    })
+  );
+  return results;
+}
+
+async function getRepoState(workspaceInput, prevEtag = '') {
+  const repoRoot = await resolveRepoRoot(workspaceInput);
+  const repoName = basename(repoRoot);
+
+  const [
+    gitDirRes,
+    headBranchRes,
+    headHashRes,
+    statusRes,
+    localRes,
+    remoteRes,
+    stashRes,
+    logRes,
+    submodulesRaw,
+    worktrees,
+  ] = await Promise.all([
+    runGit(repoRoot, ['rev-parse', '--git-dir']).catch(() => ({ stdout: '.git' })),
+    runGit(repoRoot, ['branch', '--show-current']).catch(() => ({ stdout: '' })),
+    runGit(repoRoot, ['rev-parse', '--short', 'HEAD']).catch(() => ({ stdout: '' })),
+    runGit(repoRoot, ['status', '--porcelain=v1', '-b', '-uall']).catch(() => ({ stdout: '' })),
+    runGit(repoRoot, [
+      'for-each-ref',
+      '--sort=-committerdate',
+      '--format=%(refname:short)\t%(objectname:short)\t%(committerdate:relative)\t%(upstream:short)\t%(upstream:track)\t%(HEAD)\t%(subject)',
+      'refs/heads',
+    ]).catch(() => ({ stdout: '' })),
+    runGit(repoRoot, [
+      'for-each-ref',
+      '--sort=-committerdate',
+      '--format=%(refname:short)\t%(objectname:short)\t%(committerdate:relative)\t%(subject)',
+      'refs/remotes',
+    ]).catch(() => ({ stdout: '' })),
+    runGit(repoRoot, [
+      'stash',
+      'list',
+      '--format=%gd\t%cr\t%gs',
+    ]).catch(() => ({ stdout: '' })),
+    runGit(repoRoot, [
+      'log',
+      '-n',
+      '12',
+      '--format=%h\t%cr\t%an\t%s',
+    ]).catch(() => ({ stdout: '' })),
+    getSubmodulesState(repoRoot),
+    getWorktreesState(repoRoot),
+  ]);
+
+  const gitDirRaw = gitDirRes.stdout.trim() || '.git';
+  const gitDirAbs = isAbsolute(gitDirRaw) ? gitDirRaw : join(repoRoot, gitDirRaw);
+  const isMerging = existsSync(join(gitDirAbs, 'MERGE_HEAD'));
+  let mergeMessage = '';
+  if (isMerging && existsSync(join(gitDirAbs, 'MERGE_MSG'))) {
+    try {
+      mergeMessage = readFileSync(join(gitDirAbs, 'MERGE_MSG'), 'utf-8').trim();
+    } catch {}
+  }
+
+  const hash = createHash('sha1')
+    .update(repoRoot)
+    .update('\0')
+    .update(headBranchRes.stdout)
+    .update('\0')
+    .update(headHashRes.stdout)
+    .update('\0')
+    .update(statusRes.stdout)
+    .update('\0')
+    .update(localRes.stdout)
+    .update('\0')
+    .update(String(remoteRes.stdout.length))
+    .update('\0')
+    .update(stashRes.stdout)
+    .update('\0')
+    .update(isMerging ? '1' : '0');
+  for (const sub of submodulesRaw) {
+    hash.update('\0').update(sub.rawStatus);
+  }
+  for (const wt of worktrees) {
+    hash.update('\0').update(`${wt.path}|${wt.branch}|${wt.shortHash}|${wt.changesCount}|${wt.unpushedCount}|${wt.isMergedToMain ? 1 : 0}|${wt.isMerging ? 1 : 0}|${wt.hasNodeModules ? 1 : 0}|${wt.prunable ? 1 : 0}|${wt.conflictTarget?.targetEnv || ''}`);
+  }
+  const etag = hash.digest('hex').slice(0, 16);
+
+  if (prevEtag && prevEtag === etag) {
+    return { ok: true, unchanged: true, etag };
+  }
+
+  const currentBranch = headBranchRes.stdout.trim();
+  const headHash = headHashRes.stdout.trim();
+  const parts = parseRepoSnapshotParts({
+    currentBranch,
+    headHash,
+    statusStdout: statusRes.stdout,
+    localStdout: localRes.stdout,
+    remoteStdout: remoteRes.stdout,
+    stashStdout: stashRes.stdout,
+    logStdout: logRes.stdout,
+  });
+
+  const mrScriptPath = join(repoRoot, 'scripts', 'create-mr-batch.js');
+  const modsName = detectMrModsName(repoRoot, submodulesRaw);
+  const mainRepoRoot = worktrees[0]?.path || repoRoot;
+  const mainRepoName = basename(mainRepoRoot);
+  const repoNorm = resolve(repoRoot);
+  const branchWtMap = new Map();
+  for (const wt of worktrees) {
+    if (wt.branch && !samePath(wt.path, repoNorm)) {
+      branchWtMap.set(wt.branch, wt.path);
+    }
+  }
+  parts.localBranches = parts.localBranches.map((b) => ({
+    ...b,
+    worktreePath: branchWtMap.get(b.name) || '',
+  }));
+
+  return {
+    ok: true,
+    platform: process.platform,
+    etag,
+    repoRoot,
+    repoName,
+    mainRepoRoot,
+    mainRepoName,
+    worktrees,
+    isMerging,
+    mergeMessage,
+    hasMrScript: existsSync(mrScriptPath),
+    hasMods: Boolean(modsName),
+    modsName,
+    submodules: submodulesRaw.map(({ rawStatus, ...rest }) => rest),
+    ...parts,
+  };
+}
+
+function collectRouterTitles(repoRoot, filePaths) {
+  const routerDir = join(repoRoot, 'src', 'router');
+  if (!existsSync(routerDir)) return [];
+
+  // Extract candidate module/page tokens from changed src/views/... paths
+  const tokens = new Set();
+  for (const fp of filePaths) {
+    const m = fp.match(/^src\/views\/(.+)$/);
+    if (!m) continue;
+    const parts = m[1].split('/').filter(Boolean);
+    for (const seg of parts) {
+      const clean = seg.replace(/\.(vue|js|ts|jsx|tsx)$/i, '');
+      if (clean && !['index', 'components', 'hooks', 'utils', 'config', 'detail', 'orderDetail', 'enclosure'].includes(clean)) {
+        tokens.add(clean);
+      }
+    }
+  }
+  if (!tokens.size) return [];
+
+  const results = [];
+  const seen = new Set();
+  const walk = (dir) => {
+    let entries = [];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      const full = join(dir, ent.name);
+      if (ent.isDirectory()) {
+        walk(full);
+      } else if (ent.isFile() && /\.(js|ts)$/.test(ent.name)) {
+        let content = '';
+        try {
+          content = readFileSync(full, 'utf-8');
+        } catch {
+          continue;
+        }
+        for (const tok of tokens) {
+          if (!content.includes(tok)) continue;
+          const idx = content.indexOf(tok);
+          const snippet = content.slice(Math.max(0, idx - 240), Math.min(content.length, idx + 420));
+          const titleMatch = snippet.match(/title\s*:\s*['"`]([^'"`]+)['"`]/);
+          if (titleMatch) {
+            const key = `${tok}=>${titleMatch[1]}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              results.push(`${tok}: ${titleMatch[1]}`);
+            }
+          }
+        }
+      }
+    }
+  };
+  walk(routerDir);
+  return results.slice(0, 12);
+}
+
+function buildExtraPath() {
+  const home = homedir();
+  const entries = process.platform === 'win32'
+    ? [
+        join(home, '.local', 'bin'),
+        process.env.APPDATA ? join(process.env.APPDATA, 'npm') : '',
+        process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Programs', 'claude') : '',
+      ]
+    : ['/opt/homebrew/bin', '/usr/local/bin', join(home, '.local', 'bin')];
+  return [...entries, process.env.PATH || ''].filter(Boolean).join(delimiter);
+}
+
+function findClaudeBin() {
+  const home = homedir();
+  const candidates = process.platform === 'win32'
+    ? [
+        process.env.APPDATA ? join(process.env.APPDATA, 'npm', 'claude.cmd') : '',
+        process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Programs', 'claude', 'claude.exe') : '',
+        join(home, '.local', 'bin', 'claude.exe'),
+      ]
+    : [
+        '/opt/homebrew/bin/claude',
+        '/usr/local/bin/claude',
+        join(home, '.local', 'bin', 'claude'),
+      ];
+  for (const c of candidates) {
+    if (c && existsSync(c)) return c;
+  }
+  return 'claude';
+}
+
+let lastWorkingModel = '';
+
+function loadCandidateModels() {
+  const list = [];
+  const push = (m) => {
+    const v = String(m || '').trim();
+    if (v && !list.includes(v)) list.push(v);
+  };
+  if (lastWorkingModel) push(lastWorkingModel);
+  try {
+    const settingsPath = join(homedir(), '.claude', 'settings.json');
+    if (existsSync(settingsPath)) {
+      const cfg = JSON.parse(readFileSync(settingsPath, 'utf-8'));
+      push(cfg?.env?.ANTHROPIC_DEFAULT_HAIKU_MODEL);
+      push(cfg?.env?.ANTHROPIC_DEFAULT_SONNET_MODEL);
+      const opts = Array.isArray(cfg?.modelPicker?.options) ? cfg.modelPicker.options : [];
+      // Prefer lighter/faster models first when switching
+      const sorted = [...opts].sort((a, b) => {
+        const score = (s) => (/flash|mini|plus/i.test(s) ? 0 : (/pro|5\.3|k2/i.test(s) ? 1 : 2));
+        return score(a?.model || '') - score(b?.model || '');
+      });
+      for (const o of sorted) push(o?.model);
+    }
+  } catch {}
+  return list.slice(0, 6);
+}
+
+function runClaudePrompt(prompt, cwd, timeoutMs = 20000, model = '') {
+  return new Promise((resolve, reject) => {
+    const bin = findClaudeBin();
+    const args = ['-p', '--no-session-persistence', '--tools', '', '--effort', 'low'];
+    if (model) args.push('--model', model);
+    const child = spawn(bin, args, {
+      cwd,
+      shell: process.platform === 'win32',
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        PATH: buildExtraPath(),
+      },
+    });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const failFast = (msg) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { child.kill('SIGKILL'); } catch {}
+      reject(new Error(msg));
+    };
+    const timer = setTimeout(() => failFast('AI 生成超时'), timeoutMs);
+
+    const checkChannelErr = (chunkText) => {
+      const m = chunkText.match(/API Error:\s*\d+[^\n]*/i);
+      if (m && !/<commit>/i.test(stdout)) {
+        failFast(m[0].slice(0, 120));
+      }
+    };
+
+    child.stdout.on('data', (d) => {
+      const s = d.toString('utf-8');
+      stdout += s;
+      checkChannelErr(s);
+    });
+    child.stderr.on('data', (d) => {
+      const s = d.toString('utf-8');
+      stderr += s;
+      checkChannelErr(s);
+    });
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (code !== 0 && !stdout.trim()) {
+        reject(new Error(stderr.trim() || `claude exited with code ${code}`));
+      } else {
+        resolve(stdout);
+      }
+    });
+
+    child.stdin.write(prompt);
+    child.stdin.end();
+  });
+}
+
+function sanitizeCommitMessage(raw) {
+  let text = String(raw || '').trim();
+  // Strip leaked <tool_call>...</tool_call> blocks if any
+  text = text.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, '').trim();
+
+  // 1. Prefer explicit <commit>...</commit> wrapper
+  const tagMatch = text.match(/<commit>\s*([\s\S]*?)\s*<\/commit>/i);
+  if (tagMatch) {
+    text = tagMatch[1].trim();
+  }
+
+  // 2. If wrapped in markdown code fence(s), extract the first fence containing a valid commit header
+  const headerRe = /^(feat|fix|refactor|perf|style|docs|chore)(\([^)]+\))?:\s+\S+/;
+  const fences = [...text.matchAll(/```(?:[a-zA-Z0-9_-]*)\s*\n([\s\S]*?)\n```/g)];
+  for (const m of fences) {
+    const inner = m[1].trim();
+    if (inner.split('\n').some((l) => headerRe.test(l.trim()))) {
+      text = inner;
+      break;
+    }
+  }
+
+  // 3. Slice from first valid header and drop trailing prose/explanations
+  const lines = text.split('\n');
+  const firstIdx = lines.findIndex((l) => headerRe.test(l.trim()));
+  if (firstIdx === -1) return '';
+  const kept = [];
+  for (let i = firstIdx; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (i > firstIdx && (/^(>|---|###|说明[:：]|注[:：]|注意[:：]|如需|以上)/.test(t) || t.startsWith('```'))) {
+      break;
+    }
+    kept.push(lines[i]);
+  }
+  return kept.join('\n').trim();
+}
+
+function inferLeafScope(files) {
+  const viewScopes = [];
+  const otherScopes = [];
+  for (const f of files) {
+    const parts = f.file.split('/').filter(Boolean);
+    if (parts[0] === 'src' && parts[1] === 'views' && parts.length >= 4) {
+      // Drill down to business page dir (skip generic 'components'/'hooks'/'utils')
+      const idx = parts.findIndex((p, i) => i >= 2 && ['components', 'hooks', 'utils'].includes(p));
+      const scopeIdx = idx > 2 ? idx - 1 : Math.min(parts.length - 2, 3);
+      viewScopes.push(parts[scopeIdx]);
+    } else if (parts[0] === 'src' && parts[1] === 'hooks' && parts[2]) {
+      otherScopes.push(parts[2].replace(/\.(js|ts)$/, ''));
+    } else if (parts[0] === 'src' && parts[1] === 'components' && parts[2]) {
+      otherScopes.push(parts[2] === 'hj' && parts[3] ? `hj-${parts[3]}` : parts[2]);
+    } else if (parts[0] === 'src' && parts[1]) {
+      otherScopes.push(parts[1]);
+    } else if (parts[0]) {
+      otherScopes.push(parts[0]);
+    }
+  }
+  const primary = viewScopes.length ? viewScopes : otherScopes;
+  const unique = [...new Set(primary)];
+  return unique.length === 1 ? unique[0] : (unique[0] || '');
+}
+
+function parseDiffSummaries(diffText) {
+  const byFile = new Map();
+  if (!diffText) return byFile;
+
+  const analyzeBlock = (filePath, blockText, isNewFile = false) => {
+    const lines = blockText.split('\n');
+    const added = [];
+    const removed = [];
+    const hunkContexts = [];
+    for (const line of lines) {
+      if (line.startsWith('@@')) {
+        const m = line.match(/^@@[^@]*@@\s*(.+)$/);
+        if (m && m[1].trim()) hunkContexts.push(m[1].trim());
+      } else if (line.startsWith('+') && !line.startsWith('+++')) {
+        added.push(line.slice(1));
+      } else if (line.startsWith('-') && !line.startsWith('---')) {
+        removed.push(line.slice(1));
+      } else if (isNewFile && line.trim()) {
+        added.push(line);
+      }
+    }
+
+    const joinedAdded = added.join('\n');
+    const joinedAll = [...added, ...removed].join('\n');
+    const highlights = [];
+    const pushUnique = (val) => {
+      const clean = String(val || '').trim();
+      if (clean && !highlights.includes(clean)) highlights.push(clean);
+    };
+
+    // 1. Hooks & Services (e.g. useTableMaxHeight, HttpInboundBill)
+    for (const m of joinedAdded.matchAll(/\b(use[A-Z][A-Za-z0-9_]*|Http[A-Z][A-Za-z0-9_]*)\b/g)) {
+      pushUnique(m[1]);
+    }
+    // 2. New functions / variables
+    for (const m of joinedAdded.matchAll(/\b(?:const|let|function)\s+([a-zA-Z_$][A-Za-z0-9_$]{2,})\s*=/g)) {
+      if (!['res', 'err', 'val', 'item', 'data', 'list', 'flag', 'msg'].includes(m[1])) {
+        pushUnique(m[1]);
+      }
+    }
+    // 3. Validation / Rules / Chinese messages
+    const hasValidation = /\b(rules|validator|validate)\b/.test(joinedAdded);
+    for (const m of joinedAdded.matchAll(/['"`]([\u4e00-\u9fa5][^'"`\n]{1,18})['"`]/g)) {
+      pushUnique(m[1]);
+    }
+    // 4. Template attributes / props changed
+    for (const m of joinedAdded.matchAll(/(?::|@)([a-zA-Z][\w-]{2,})=/g)) {
+      if (!['key', 'class', 'style', 'data', 'loading', 'columns'].includes(m[1])) {
+        pushUnique(m[1]);
+      }
+    }
+
+    let actionDesc = '';
+    if (hasValidation) actionDesc = '补充校验规则与拦截逻辑';
+    else if (/\buseTableMaxHeight\b|max-height|maxHeight/.test(joinedAll)) actionDesc = '调整表格自适应高度配置';
+    else if (added.length > 0 && removed.length === 0) actionDesc = '新增逻辑处理';
+    else if (removed.length > 0 && added.length === 0) actionDesc = '移除冗余逻辑';
+    else if (hunkContexts.length) {
+      const fnMatch = hunkContexts[0].match(/\b([a-zA-Z_$][\w$]*)\s*[=(]/);
+      actionDesc = fnMatch ? `调整 ${fnMatch[1]} 相关逻辑` : '调整业务实现与配置';
+    } else {
+      actionDesc = '调整业务实现与配置';
+    }
+
+    byFile.set(filePath, {
+      addedCount: added.length,
+      removedCount: removed.length,
+      highlights: highlights.slice(0, 4),
+      actionDesc,
+      hasValidation,
+    });
+  };
+
+  const gitParts = diffText.split(/^diff --git /m);
+  for (const part of gitParts) {
+    if (!part.trim()) continue;
+    const firstLine = part.split('\n')[0];
+    const m = firstLine.match(/^a\/(.+?)\s+b\/(.+)$/);
+    if (m) analyzeBlock(m[2].trim(), part);
+  }
+
+  for (const m of diffText.matchAll(/【新增文件\s+([^\】]+)】\n([\s\S]*?)(?=\n【|$)/g)) {
+    analyzeBlock(m[1].trim(), m[2], true);
+  }
+
+  return byFile;
+}
+
+function generateSmartCommitMessage(files, routeHints = [], diffText = '') {
+  if (!files.length) return '';
+  const hasAdded = files.some((f) => f.isUntracked || f.x === 'A');
+  const allDocs = files.every((f) => /\.(md|txt|doc)$/i.test(f.file));
+  const allStyles = files.every((f) => /\.(css|scss|less)$/i.test(f.file));
+  const type = allDocs ? 'docs' : (allStyles ? 'style' : (hasAdded ? 'feat' : 'fix'));
+
+  const diffMap = parseDiffSummaries(diffText);
+  const scope = inferLeafScope(files);
+  const scopeStr = scope ? `(${scope})` : '';
+  const titleHint = routeHints.find((h) => scope && h.startsWith(`${scope}:`))?.split(': ')[1] || '';
+  const verb = type === 'feat' ? '新增' : (type === 'style' ? '调整' : (type === 'docs' ? '更新' : '优化'));
+  const targetLabel = titleHint || scope || files[0].name;
+
+  const summaryTags = [];
+  for (const info of diffMap.values()) {
+    if (info.hasValidation && !summaryTags.includes('表单校验')) summaryTags.push('表单校验');
+    if (info.actionDesc.includes('自适应高度') && !summaryTags.includes('表格高度自适应')) summaryTags.push('表格高度自适应');
+  }
+  const suffix = summaryTags.length ? `（${summaryTags.join('、')}）` : '相关逻辑';
+  const title = `${type}${scopeStr}: ${verb}${targetLabel}${suffix}`;
+
+  const bullets = [];
+  for (const f of files.slice(0, 8)) {
+    const tag = f.isUntracked || f.x === 'A' ? '新增' : (f.x === 'D' || f.y === 'D' ? '移除' : '更新');
+    const cleanName = f.name.replace(/\.(vue|js|ts|scss|css)$/, '');
+    const info = diffMap.get(f.file);
+    if (info) {
+      const detail = info.highlights.length ? `${info.highlights.join('、')}，+${info.addedCount}/-${info.removedCount}` : `+${info.addedCount}/-${info.removedCount}`;
+      bullets.push(`- ${tag} ${cleanName}: ${info.actionDesc}（${detail}）`);
+    } else {
+      bullets.push(`- ${tag} ${cleanName} 模块实现`);
+    }
+  }
+  return `${title}\n\n${bullets.join('\n')}`;
+}
+
+async function buildCommitDiffContext(repoRoot, isStaged, targetFiles) {
+  const chunks = [];
+  if (isStaged) {
+    const { stdout: stat } = await runGit(repoRoot, ['diff', '--cached', '--stat']).catch(() => ({ stdout: '' }));
+    const { stdout: diff } = await runGit(repoRoot, ['diff', '--cached', '--unified=2']).catch(() => ({ stdout: '' }));
+    if (stat.trim()) chunks.push(`【变更统计】\n${stat.trim()}`);
+    if (diff.trim()) chunks.push(`【代码差异】\n${diff}`);
+  } else {
+    const { stdout: stat } = await runGit(repoRoot, ['diff', '--stat']).catch(() => ({ stdout: '' }));
+    const { stdout: diff } = await runGit(repoRoot, ['diff', '--unified=2']).catch(() => ({ stdout: '' }));
+    if (stat.trim()) chunks.push(`【已跟踪变更统计】\n${stat.trim()}`);
+    if (diff.trim()) chunks.push(`【已跟踪代码差异】\n${diff}`);
+
+    // Also include untracked new files content preview
+    const untracked = targetFiles.filter((f) => f.isUntracked);
+    for (const uf of untracked.slice(0, 6)) {
+      const fullPath = join(repoRoot, uf.file);
+      try {
+        if (existsSync(fullPath) && statSync(fullPath).isFile()) {
+          const content = readFileSync(fullPath, 'utf-8').slice(0, 2200);
+          chunks.push(`【新增文件 ${uf.file}】\n${content}`);
+        }
+      } catch {}
+    }
+  }
+  const combined = chunks.join('\n\n');
+  return combined.length > 14000 ? `${combined.slice(0, 14000)}\n...(其余差异已截断)` : combined;
+}
+
+async function generateAiCommitMessage(repoRoot, isStaged, targetFiles) {
+  const filePaths = targetFiles.map((f) => f.file);
+  const routeHints = collectRouterTitles(repoRoot, filePaths);
+  const diffText = await buildCommitDiffContext(repoRoot, isStaged, targetFiles);
+
+  if (!diffText.trim()) {
+    return { message: generateSmartCommitMessage(targetFiles, routeHints, diffText), engine: 'rule' };
+  }
+
+  const prompt = `你是资深前端工程助手。当前无工具可用，请根据以下 Git 差异生成规范的中文 Commit Message，并将最终纯文本严格包裹在 <commit> 和 </commit> 标签之间，不要输出任何额外说明或代码块。
+
+规范要求：
+1. 标题格式：<type>(<scope>): <动词开头的精炼中文总结>
+   空一行后，用 Markdown 列表（- 开头）罗列 2~5 条清晰、具体的技术实现细节（提及关键组件名、函数名、接口名或业务规则）。
+2. type 仅限：feat / fix / refactor / perf / style / docs / chore。
+3. scope 精准下探到具体业务目录/模块名（如 orderList、userManage、useTable、data-table）；配套的 service 接口或 router 配置归入主业务模块作为细节条目，不要割裂拆标题；若涉及多个独立业务页面可按模块空行拆多标题块或合并为主模块。
+4. 页面中文名称必须以提供的路由 meta.title 为准，严禁自行英文直译。
+5. 严禁机械罗列文件路径清单。
+
+${routeHints.length ? `【路由 meta.title 参考】\n${routeHints.join('\n')}\n` : ''}
+【变更来源】${isStaged ? '暂存区 (staged)' : '工作区 (unstaged + untracked)'}
+${diffText}`;
+
+  const candidates = loadCandidateModels();
+  const tryModels = candidates.length ? candidates : [''];
+  let aiError = '';
+  for (const model of tryModels) {
+    try {
+      const raw = await runClaudePrompt(prompt, repoRoot, 20000, model);
+      const cleaned = sanitizeCommitMessage(raw);
+      if (cleaned) {
+        lastWorkingModel = model;
+        const shortModel = model.replace(/^[a-z0-9-]+--/i, '').replace(/\[1m\]$/, '');
+        return { message: cleaned, engine: 'ai', model: shortModel };
+      }
+      aiError = 'AI 返回格式未匹配';
+    } catch (err) {
+      aiError = err?.message || 'AI 调用失败';
+    }
+  }
+
+  return { message: generateSmartCommitMessage(targetFiles, routeHints, diffText), engine: 'rule', aiError };
+}
+
+const app = new SidecarApp();
+
+app.page('/', () => new Response(readFileSync(join(__dirname, 'index.html'), 'utf-8'), {
+  contentType: 'text/html; charset=utf-8',
+  headers: { 'Cache-Control': 'no-store' },
+}));
+
+app.api('/api/state', async (data) => {
+  try {
+    return await getRepoState(data.workspace, data.etag || '');
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'GET');
+
+app.api('/api/diff', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    const file = String(data.file || '').trim();
+    const staged = data.staged === '1' || data.staged === 'true';
+    const untracked = data.untracked === '1' || data.untracked === 'true';
+    if (!file) return { ok: false, error: '未指定文件' };
+
+    if (untracked) {
+      const fullPath = join(repoRoot, file);
+      if (!existsSync(fullPath)) return { ok: false, error: '文件不存在' };
+      const st = statSync(fullPath);
+      if (st.size > 200 * 1024) {
+        return { ok: true, diff: `@@ 新文件（${Math.round(st.size / 1024)} KB，体积较大仅展示前 200 行） @@\n` + readFileSync(fullPath, 'utf-8').split('\n').slice(0, 200).map((l) => '+' + l).join('\n') };
+      }
+      const text = readFileSync(fullPath, 'utf-8');
+      const lines = text.split('\n').slice(0, 300).map((l) => '+' + l).join('\n');
+      return { ok: true, diff: `@@ 新建未跟踪文件: ${file} @@\n${lines}` };
+    }
+
+    const args = staged ? ['diff', '--cached', '--', file] : ['diff', '--', file];
+    const { stdout } = await runGit(repoRoot, args);
+    const diff = stdout.length > 150000 ? stdout.slice(0, 150000) + '\n... (diff 过长已截断)' : stdout;
+    return { ok: true, diff: diff || '（无文本差异，可能为二进制文件或仅权限变更）' };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'GET');
+
+app.api('/api/gen-msg', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    const state = await getRepoState(repoRoot);
+    const isStaged = state.changes.stagedFiles.length > 0;
+    const targetFiles = isStaged
+      ? state.changes.stagedFiles
+      : state.changes.files;
+    if (!targetFiles.length) {
+      return { ok: false, error: '当前没有改动文件，无法生成提交说明' };
+    }
+    const { message, engine, model, aiError } = await generateAiCommitMessage(repoRoot, isStaged, targetFiles);
+    return { ok: true, message, engine, model, aiError, source: isStaged ? 'staged' : 'unstaged' };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'POST');
+
+app.api('/api/discard', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    const file = String(data.file || '').trim();
+    const untracked = Boolean(data.untracked);
+    if (!file) return { ok: false, error: '未指定文件' };
+
+    if (untracked) {
+      await runGit(repoRoot, ['clean', '-fd', '--', file]);
+    } else {
+      await runGit(repoRoot, ['checkout', '--', file]);
+    }
+    const state = await getRepoState(repoRoot);
+    return { ok: true, message: `已撤销 ${basename(file)} 的更改`, state };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'POST');
+
+app.api('/api/create', async (data) => {
+  const repoRoot = await resolveRepoRoot(data.workspace);
+  const name = String(data.name || '').trim();
+  const base = String(data.base || '').trim();
+  const checkout = data.checkout !== false;
+
+  if (!name) return { ok: false, error: '请输入分支名称' };
+  try {
+    await runGit(repoRoot, ['check-ref-format', '--branch', name]);
+  } catch {
+    return { ok: false, error: `分支名不合法：${name}` };
+  }
+
+  let fetchedRemote = false;
+  if (base) {
+    const isRemoteBase = await runGit(repoRoot, ['show-ref', '--verify', '--quiet', `refs/remotes/${base}`])
+      .then(() => true)
+      .catch(() => false);
+    if (isRemoteBase) {
+      try {
+        await fetchRemoteBranch(repoRoot, base);
+        fetchedRemote = true;
+      } catch (fetchErr) {
+        return { ok: false, error: `拉取最新 ${base} 失败：${fetchErr.message}` };
+      }
+    }
+  }
+
+  const args = checkout
+    ? ['checkout', '--no-track', '-b', name]
+    : ['branch', '--no-track', name];
+  if (base) args.push(base);
+
+  try {
+    await runGit(repoRoot, args);
+    const state = await getRepoState(repoRoot);
+    const prefix = fetchedRemote ? `已拉取最新 ${base} 并` : '已';
+    const message = checkout ? `${prefix}新建并切换到 ${name}` : `${prefix}新建分支 ${name}`;
+    return { ok: true, message, state };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'POST');
+
+app.api('/api/checkout', async (data) => {
+  const repoRoot = await resolveRepoRoot(data.workspace);
+  const branch = String(data.branch || '').trim();
+  const isRemote = Boolean(data.isRemote);
+  if (!branch) return { ok: false, error: '未指定目标分支' };
+
+  try {
+    if (isRemote) {
+      const slashIdx = branch.indexOf('/');
+      const localName = slashIdx > -1 ? branch.slice(slashIdx + 1) : branch;
+      const exists = await runGit(repoRoot, ['show-ref', '--verify', '--quiet', `refs/heads/${localName}`])
+        .then(() => true)
+        .catch(() => false);
+      if (exists) {
+        await runGit(repoRoot, ['checkout', localName]);
+      } else {
+        await runGit(repoRoot, ['checkout', '-b', localName, '--track', branch]);
+      }
+      const state = await getRepoState(repoRoot);
+      return { ok: true, message: `已切换到 ${localName}`, state };
+    }
+    await runGit(repoRoot, ['checkout', branch]);
+    const state = await getRepoState(repoRoot);
+    return { ok: true, message: `已切换到 ${branch}`, state };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'POST');
+
+const PROTECTED_REMOTE_BRANCHES = new Set(['master', 'main', 'uat', 'test', 'demo', 'stage', 'pre_prod']);
+
+app.api('/api/delete', async (data) => {
+  const repoRoot = await resolveRepoRoot(data.workspace);
+  const branch = String(data.branch || '').trim();
+  const force = Boolean(data.force);
+  const deleteRemote = Boolean(data.deleteRemote);
+  if (!branch) return { ok: false, error: '未指定要删除的分支' };
+  if (deleteRemote && PROTECTED_REMOTE_BRANCHES.has(branch)) {
+    return { ok: false, error: `受保护分支 ${branch} 不允许删除远端分支` };
+  }
+
+  try {
+    await runGit(repoRoot, ['branch', force ? '-D' : '-d', branch]);
+    let message = `已删除本地分支 ${branch}`;
+    if (deleteRemote) {
+      try {
+        await runGit(repoRoot, ['push', 'origin', '--delete', branch], 30000);
+        message = `已删除本地及远端分支 ${branch}`;
+      } catch (remoteErr) {
+        if (/remote ref does not exist/i.test(remoteErr.message || '')) {
+          message = `已删除本地分支 ${branch}（远端无同名分支）`;
+        } else {
+          const state = await getRepoState(repoRoot).catch(() => null);
+          return {
+            ok: false,
+            error: `本地分支 ${branch} 已删除，但删除远端分支失败：${remoteErr.message}`,
+            state,
+          };
+        }
+      }
+    }
+    const state = await getRepoState(repoRoot);
+    return { ok: true, message, state };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'POST');
+
+async function fetchRemoteBranch(repoRoot, branch) {
+  if (!branch || !branch.includes('/')) return false;
+  const slashIdx = branch.indexOf('/');
+  const remoteName = branch.slice(0, slashIdx);
+  const remoteRef = branch.slice(slashIdx + 1);
+  if (!remoteName || !remoteRef) return false;
+  await runGit(repoRoot, ['fetch', remoteName, remoteRef], 60000);
+  return true;
+}
+
+async function fastForwardLocalBranch(repoRoot, remoteBranch, localBranch) {
+  if (!remoteBranch || !localBranch) return false;
+  const curRes = await runGit(repoRoot, ['branch', '--show-current']).catch(() => ({ stdout: '' }));
+  if (localBranch === curRes.stdout.trim()) return false;
+  try {
+    await runGit(repoRoot, ['merge-base', '--is-ancestor', localBranch, remoteBranch]);
+    await runGit(repoRoot, ['branch', '-f', localBranch, remoteBranch]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+app.api('/api/fetch', async (data) => {
+  const repoRoot = await resolveRepoRoot(data.workspace);
+  const branch = String(data.branch || '').trim();
+  const localBranch = String(data.localBranch || '').trim();
+  try {
+    if (branch) {
+      const ok = await fetchRemoteBranch(repoRoot, branch);
+      if (!ok) return { ok: false, error: `无效的远程分支名: ${branch}` };
+      let message = `已拉取最新 ${branch}`;
+      if (localBranch) {
+        const ff = await fastForwardLocalBranch(repoRoot, branch, localBranch);
+        if (ff) {
+          message = `已更新本地分支 ${localBranch} 至最新 ${branch}`;
+        } else {
+          const curRes = await runGit(repoRoot, ['branch', '--show-current']).catch(() => ({ stdout: '' }));
+          if (localBranch !== curRes.stdout.trim()) {
+            message = `已拉取最新 ${branch}（本地 ${localBranch} 有未推送提交，未快进）`;
+          }
+        }
+      }
+      const state = await getRepoState(repoRoot);
+      return { ok: true, message, state };
+    }
+    await runGit(repoRoot, ['fetch', '--prune'], 60000);
+    const state = await getRepoState(repoRoot);
+    return { ok: true, message: '已完成 git fetch --prune', state };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'POST');
+
+app.api('/api/pull', async (data) => {
+  const repoRoot = await resolveRepoRoot(data.workspace);
+  try {
+    const { stdout } = await runGit(repoRoot, ['pull', '--ff-only'], 60000);
+    const state = await getRepoState(repoRoot);
+    return { ok: true, message: stdout.trim().split('\n')[0] || '拉取成功', state };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'POST');
+
+function resolvePushArgs(curState) {
+  const up = String(curState.upstream || '');
+  const upBranch = up.includes('/') ? up.split('/').slice(1).join('/') : up;
+  const curInfo = (curState.localBranches || []).find((b) => b.name === curState.currentBranch);
+  const isGone = Boolean(curInfo?.gone);
+  const needsPublish = !up || isGone || upBranch !== curState.currentBranch;
+  return {
+    needsPublish,
+    args: needsPublish ? ['push', '-u', 'origin', curState.currentBranch] : ['push'],
+  };
+}
+
+app.api('/api/push', async (data) => {
+  const repoRoot = await resolveRepoRoot(data.workspace);
+  const targetBranch = String(data.branch || '').trim();
+  try {
+    const curState = await getRepoState(repoRoot);
+    if (targetBranch) {
+      if (PROTECTED_REMOTE_BRANCHES.has(targetBranch)) {
+        return { ok: false, error: `受保护分支 ${targetBranch} 不允许直接推送` };
+      }
+      const branchInfo = (curState.localBranches || []).find((b) => b.name === targetBranch);
+      if (!branchInfo) {
+        return { ok: false, error: `未找到本地分支 ${targetBranch}` };
+      }
+      const needsPublish = !branchInfo.upstream || branchInfo.gone;
+      let args;
+      if (needsPublish) {
+        args = ['push', '-u', 'origin', targetBranch];
+      } else {
+        const up = branchInfo.upstream;
+        const slashIdx = up.indexOf('/');
+        const remote = slashIdx > 0 ? up.slice(0, slashIdx) : 'origin';
+        const remoteBranch = slashIdx > 0 ? up.slice(slashIdx + 1) : targetBranch;
+        args = ['push', remote, `${targetBranch}:${remoteBranch}`];
+      }
+      await runGit(repoRoot, args, 60000);
+      const state = await getRepoState(repoRoot);
+      const message = needsPublish
+        ? `已发布分支并推送到远端 (origin/${targetBranch})`
+        : `已推送 ${targetBranch} 到远端`;
+      return { ok: true, message, state };
+    }
+
+    if (curState.detached) return { ok: false, error: '当前处于 detached HEAD，无法推送' };
+    const { needsPublish, args } = resolvePushArgs(curState);
+    await runGit(repoRoot, args, 60000);
+    const state = await getRepoState(repoRoot);
+    const message = needsPublish
+      ? `已发布分支并推送到远端 (origin/${curState.currentBranch})`
+      : `已推送到远端 (${curState.currentBranch})`;
+    return { ok: true, message, state };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'POST');
+
+async function getSubmodulePaths(repoRoot) {
+  if (!existsSync(join(repoRoot, '.gitmodules'))) return [];
+  try {
+    const { stdout } = await runGit(repoRoot, [
+      'config',
+      '--file',
+      '.gitmodules',
+      '--get-regexp',
+      '^submodule\\..*\\.path$',
+    ]);
+    return stdout
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => line.replace(/^submodule\..*?\.path\s+/, '').trim())
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+async function stageAllExcludingSubmodules(repoRoot) {
+  const subPaths = await getSubmodulePaths(repoRoot);
+  if (!subPaths.length) {
+    await runGit(repoRoot, ['add', '-A']);
+    return;
+  }
+  const excludes = subPaths.map((p) => `:(exclude)${p}`);
+  await runGit(repoRoot, ['add', '-A', '--', '.', ...excludes]);
+}
+
+app.api('/api/stage', async (data) => {
+  const repoRoot = await resolveRepoRoot(data.workspace);
+  const file = typeof data.file === 'string' ? data.file : '';
+  const action = data.action || 'stage';
+  try {
+    if (action === 'stage-all') {
+      await stageAllExcludingSubmodules(repoRoot);
+    } else if (action === 'unstage-all') {
+      await runGit(repoRoot, ['reset', 'HEAD']);
+    } else if (action === 'unstage' && file) {
+      await runGit(repoRoot, ['reset', 'HEAD', '--', file]);
+    } else if (file) {
+      await runGit(repoRoot, ['add', '--', file]);
+    }
+    const state = await getRepoState(repoRoot);
+    return { ok: true, state };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'POST');
+
+app.api('/api/commit', async (data) => {
+  const repoRoot = await resolveRepoRoot(data.workspace);
+  const message = String(data.message || '').trim();
+  const stageAll = Boolean(data.stageAll);
+  const andPush = Boolean(data.push);
+
+  const gitDirRes = await runGit(repoRoot, ['rev-parse', '--git-dir']).catch(() => ({ stdout: '.git' }));
+  const gitDirRaw = gitDirRes.stdout.trim() || '.git';
+  const gitDirAbs = isAbsolute(gitDirRaw) ? gitDirRaw : join(repoRoot, gitDirRaw);
+  const isMerging = existsSync(join(gitDirAbs, 'MERGE_HEAD'));
+
+  if (!message && !isMerging) {
+    return { ok: false, error: '请输入提交说明（Commit Message）' };
+  }
+
+  try {
+    if (stageAll) {
+      await stageAllExcludingSubmodules(repoRoot);
+    }
+    if (!isMerging) {
+      const stagedCheck = await runGit(repoRoot, ['diff', '--cached', '--name-only']);
+      if (!stagedCheck.stdout.trim()) {
+        return { ok: false, error: '暂存区为空，请先暂存文件或勾选「全部暂存」' };
+      }
+    }
+    const commitArgs = message ? ['commit', '-m', message] : ['commit', '--no-edit'];
+    await runGit(repoRoot, commitArgs, 60000);
+
+    let msg = isMerging ? '合并提交成功' : '提交成功';
+    if (andPush) {
+      const curState = await getRepoState(repoRoot);
+      const { needsPublish, args } = resolvePushArgs(curState);
+      await runGit(repoRoot, args, 60000);
+      msg = needsPublish
+        ? `已提交并发布分支到远端 (origin/${curState.currentBranch})`
+        : `已提交并推送到远端 (${curState.currentBranch})`;
+    }
+    const state = await getRepoState(repoRoot);
+    return { ok: true, message: msg, state };
+  } catch (err) {
+    const state = await getRepoState(repoRoot).catch(() => null);
+    return { ok: false, error: err.message, state };
+  }
+}, 'POST');
+
+app.api('/api/stash', async (data) => {
+  const repoRoot = await resolveRepoRoot(data.workspace);
+  const action = data.action || 'push';
+  const ref = String(data.ref || '').trim();
+  const message = String(data.message || '').trim();
+
+  try {
+    if (action === 'push') {
+      const args = ['stash', 'push', '-u'];
+      if (message) args.push('-m', message);
+      const { stdout } = await runGit(repoRoot, args);
+      const state = await getRepoState(repoRoot);
+      const tip = stdout.includes('No local changes') ? '当前工作区无改动可暂存' : '已一键 Stash 暂存当前改动';
+      return { ok: true, message: tip, state };
+    }
+    if (!ref || !/^stash@\{\d+\}$/.test(ref)) {
+      return { ok: false, error: '无效的 Stash 标识' };
+    }
+    if (action === 'pop') {
+      await runGit(repoRoot, ['stash', 'pop', ref]);
+      const state = await getRepoState(repoRoot);
+      return { ok: true, message: `已弹出并恢复 ${ref}`, state };
+    }
+    if (action === 'apply') {
+      await runGit(repoRoot, ['stash', 'apply', ref]);
+      const state = await getRepoState(repoRoot);
+      return { ok: true, message: `已应用 ${ref}（保留记录）`, state };
+    }
+    if (action === 'drop') {
+      await runGit(repoRoot, ['stash', 'drop', ref]);
+      const state = await getRepoState(repoRoot);
+      return { ok: true, message: `已删除 ${ref}`, state };
+    }
+    return { ok: false, error: `未知操作：${action}` };
+  } catch (err) {
+    const state = await getRepoState(repoRoot).catch(() => null);
+    return { ok: false, error: err.message, state };
+  }
+}, 'POST');
+
+app.api('/api/merge', async (data) => {
+  const repoRoot = await resolveRepoRoot(data.workspace);
+  const action = data.action || 'merge';
+  const branch = String(data.branch || '').trim();
+  const fetchFirst = Boolean(data.fetchFirst);
+  const autoPush = data.autoPush !== undefined ? Boolean(data.autoPush) : fetchFirst;
+
+  try {
+    if (action === 'abort') {
+      await runGit(repoRoot, ['merge', '--abort']);
+      const state = await getRepoState(repoRoot);
+      return { ok: true, message: '已中止合并并恢复工作区', state };
+    }
+    if (!branch) return { ok: false, error: '未指定要合并的分支' };
+
+    if (fetchFirst) {
+      await fetchRemoteBranch(repoRoot, branch);
+      const localBranch = String(data.localBranch || '').trim();
+      if (localBranch) {
+        await fastForwardLocalBranch(repoRoot, branch, localBranch);
+      }
+    }
+
+    const { stdout } = await runGit(repoRoot, ['merge', '--no-edit', branch], 60000);
+    let state = await getRepoState(repoRoot);
+    const firstLine = stdout.trim().split('\n')[0] || `已合并 ${branch}`;
+
+    if (autoPush && !state.isMerging && !state.detached) {
+      const { needsPublish, args } = resolvePushArgs(state);
+      if (needsPublish || state.ahead > 0) {
+        try {
+          await runGit(repoRoot, args, 60000);
+          state = await getRepoState(repoRoot);
+          const msg = fetchFirst
+            ? `已拉取最新 ${branch} 合并并推送到远端`
+            : `已合并 ${branch} 并推送到远端`;
+          return { ok: true, message: msg, state };
+        } catch (pushErr) {
+          return { ok: false, error: `合并成功，但自动推送失败：${pushErr.message}`, state };
+        }
+      }
+    }
+
+    const msg = fetchFirst ? `已拉取最新 ${branch} 并合并：${firstLine}` : firstLine;
+    return { ok: true, message: msg, state };
+  } catch (err) {
+    const state = await getRepoState(repoRoot).catch(() => null);
+    return { ok: false, error: err.message, state };
+  }
+}, 'POST');
+
+function stripAnsi(s) {
+  return String(s || '').replace(/\x1B\[[0-9;]*[a-zA-Z]/g, '');
+}
+
+const mrJobs = new Map();
+let nextMrJobId = 1;
+
+function spawnMrJob({ repoRoot, scriptPath, pkg, sourceBranch, targets, autoMerge, toMaster, jenkins, title }) {
+  const args = [
+    scriptPath,
+    '--pkg', pkg,
+    '--source', sourceBranch,
+    '--targets', targets.join(','),
+    autoMerge !== false ? '--auto-merge' : '--no-merge',
+    toMaster ? '--to-master' : '--no-master',
+  ];
+  if (!jenkins) args.push('--no-jenkins');
+  if (title) args.push('--title', title);
+
+  const jobId = `mr_${Date.now()}_${nextMrJobId++}`;
+  const job = {
+    id: jobId,
+    repoRoot,
+    running: true,
+    code: null,
+    output: '',
+    waitingConflictChoice: false,
+    waitingJenkinsChoice: false,
+    jenkinsChoices: [],
+    pendingPrompt: '',
+    promptTimer: null,
+    child: null,
+    timer: null,
+  };
+
+  const child = spawn(process.execPath, args, {
+    cwd: repoRoot,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      PATH: buildExtraPath(),
+      FORCE_COLOR: '0',
+      NO_COLOR: '1',
+    },
+  });
+  job.child = child;
+
+  const answeredPrompts = new Set();
+  const clearPromptState = () => {
+    clearTimeout(job.promptTimer);
+    job.promptTimer = null;
+    job.pendingPrompt = '';
+    job.waitingConflictChoice = false;
+    job.waitingJenkinsChoice = false;
+    job.jenkinsChoices = [];
+  };
+  const append = (chunk) => {
+    const clean = stripAnsi(chunk.toString('utf-8')).replace(/\r/g, '');
+    job.output += clean;
+    if (job.output.length > 200000) {
+      job.output = job.output.slice(-180000);
+    }
+    clearPromptState();
+    const tail = job.output.slice(-300);
+    if (!answeredPrompts.has('title') && /请输入 MR 标题[^\n]*:\s*$/.test(tail)) {
+      answeredPrompts.add('title');
+      try { child.stdin.write(`${title || ''}\n`); } catch {}
+      return;
+    }
+    if (!answeredPrompts.has('desc') && /请输入 MR 描述[^\n]*:\s*$/.test(tail)) {
+      answeredPrompts.add('desc');
+      try { child.stdin.write('\n'); } catch {}
+      return;
+    }
+    if (jenkins && !answeredPrompts.has('jenkins') && /请选择需要构建的环境[^\n]*:\s*$/.test(tail)) {
+      answeredPrompts.add('jenkins');
+      const secIdx = job.output.lastIndexOf('已就绪构建环境:');
+      const section = secIdx >= 0 ? job.output.slice(secIdx) : job.output.slice(-1500);
+      const choices = [];
+      for (const m of section.matchAll(/^\s*\[(\d+)\]\s+([a-zA-Z0-9_-]+)/gm)) {
+        choices.push({ index: m[1], env: m[2] });
+      }
+      job.waitingJenkinsChoice = true;
+      job.jenkinsChoices = choices;
+      job.pendingPrompt = lastLine || '请选择需要构建的环境 [勾选分支/跳过构建]:';
+      return;
+    }
+    const lastNewline = job.output.lastIndexOf('\n');
+    const lastLine = (lastNewline >= 0 ? job.output.slice(lastNewline + 1) : job.output).trim();
+    if (/是否需要关闭冲突 MR[？?]/.test(tail)) {
+      job.waitingConflictChoice = true;
+      job.pendingPrompt = lastLine || '是否需要关闭冲突 MR？[输入序号/直接回车跳过关闭]:';
+      return;
+    }
+    if (lastLine && /[:：?？]$/.test(lastLine) && /(输入|选择|回车|是否|Token|用户名|密码|序号)/i.test(lastLine)) {
+      job.promptTimer = setTimeout(() => {
+        if (!job.running) return;
+        job.pendingPrompt = lastLine;
+      }, 150);
+    }
+  };
+
+  child.stdout.on('data', append);
+  child.stderr.on('data', append);
+  child.on('error', (err) => {
+    job.output += `\n❌ 启动失败: ${err.message}\n`;
+    job.running = false;
+    job.code = -1;
+    clearPromptState();
+    clearTimeout(job.timer);
+  });
+  child.on('close', (code) => {
+    job.running = false;
+    job.code = code ?? 0;
+    clearPromptState();
+    clearTimeout(job.timer);
+  });
+
+  job.timer = setTimeout(() => {
+    if (!job.running) return;
+    job.output += '\n[超时] 脚本运行超过 180 秒已终止\n';
+    try { child.kill('SIGKILL'); } catch {}
+    job.running = false;
+    job.code = -1;
+  }, 180000);
+
+  mrJobs.set(jobId, job);
+  // Keep at most last 10 jobs in memory
+  if (mrJobs.size > 10) {
+    const firstKey = mrJobs.keys().next().value;
+    mrJobs.delete(firstKey);
+  }
+  return job;
+}
+
+app.api('/api/create-mr/start', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    const scriptPath = join(repoRoot, 'scripts', 'create-mr-batch.js');
+    if (!existsSync(scriptPath)) {
+      return { ok: false, error: '当前仓库未找到 scripts/create-mr-batch.js' };
+    }
+    const curState = await getRepoState(repoRoot);
+    if (curState.detached || !curState.currentBranch) {
+      return { ok: false, error: '当前处于 detached HEAD，无法创建 MR' };
+    }
+    const targets = Array.isArray(data.targets)
+      ? data.targets.map((t) => String(t).trim()).filter(Boolean)
+      : [];
+    if (!targets.length) {
+      return { ok: false, error: '请至少选择一个目标分支（如 uat / test）' };
+    }
+
+    const pkg = ['root', 'mods', 'all'].includes(data.pkg) ? data.pkg : 'root';
+    const job = spawnMrJob({
+      repoRoot,
+      scriptPath,
+      pkg,
+      sourceBranch: curState.currentBranch,
+      targets,
+      autoMerge: data.autoMerge !== false,
+      toMaster: Boolean(data.toMaster),
+      jenkins: Boolean(data.jenkins),
+      title: String(data.title || '').trim(),
+    });
+    return { ok: true, jobId: job.id };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'POST');
+
+app.api('/api/create-mr/status', async (data) => {
+  const job = mrJobs.get(String(data.jobId || ''));
+  if (!job) return { ok: false, error: '未找到 MR 执行任务' };
+  const urlMatches = [...new Set((job.output.match(/https?:\/\/[^\s"'<>）)]+/g) || []))];
+  const state = job.running ? null : await getRepoState(job.repoRoot).catch(() => null);
+  return {
+    ok: true,
+    running: job.running,
+    code: job.code,
+    output: job.output,
+    urls: urlMatches,
+    waitingConflictChoice: job.waitingConflictChoice,
+    waitingJenkinsChoice: job.waitingJenkinsChoice,
+    jenkinsChoices: job.jenkinsChoices,
+    pendingPrompt: job.pendingPrompt,
+    state,
+  };
+}, 'GET');
+
+app.api('/api/create-mr/input', async (data) => {
+  const job = mrJobs.get(String(data.jobId || ''));
+  if (!job || !job.running || !job.child?.stdin?.writable) {
+    return { ok: false, error: '当前任务未处于等待输入状态' };
+  }
+  const input = String(data.input ?? '');
+  clearTimeout(job.promptTimer);
+  job.promptTimer = null;
+  job.pendingPrompt = '';
+  job.waitingConflictChoice = false;
+  job.waitingJenkinsChoice = false;
+  job.jenkinsChoices = [];
+  job.output += `${input || '(回车跳过)'}\n`;
+  job.child.stdin.write(`${input}\n`);
+  return { ok: true };
+}, 'POST');
+
+app.api('/api/create-mr/cancel', async (data) => {
+  const job = mrJobs.get(String(data.jobId || ''));
+  if (!job) return { ok: false, error: '未找到 MR 执行任务' };
+  if (job.running && job.child) {
+    try { job.child.kill('SIGTERM'); } catch {}
+    job.output += '\n[已手动中止 MR 脚本]\n';
+    job.running = false;
+    job.code = -1;
+    clearTimeout(job.promptTimer);
+    job.pendingPrompt = '';
+    job.waitingConflictChoice = false;
+    job.waitingJenkinsChoice = false;
+    job.jenkinsChoices = [];
+    clearTimeout(job.timer);
+  }
+  return { ok: true };
+}, 'POST');
+
+app.api('/api/commit-detail', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    const hash = String(data.hash || '').trim();
+    const file = String(data.file || '').trim();
+    if (!/^[0-9a-f]{4,40}$/i.test(hash)) {
+      return { ok: false, error: '无效的提交哈希' };
+    }
+
+    if (file) {
+      const { stdout } = await runGit(repoRoot, ['show', '--format=', hash, '--', file]);
+      const diff = stdout.length > 150000 ? stdout.slice(0, 150000) + '\n... (diff 过长已截断)' : stdout;
+      return { ok: true, diff: diff || '（无文本差异）' };
+    }
+
+    const [metaRes, filesRes] = await Promise.all([
+      runGit(repoRoot, ['show', '-s', '--format=%H\t%an\t%ai\t%B', hash]),
+      runGit(repoRoot, ['show', '--name-status', '--format=', hash]),
+    ]);
+    const parts = metaRes.stdout.split('\t');
+    const fullHash = (parts[0] || hash).trim();
+    const author = (parts[1] || '').trim();
+    const date = (parts[2] || '').trim().slice(0, 19);
+    const body = parts.slice(3).join('\t').trim();
+
+    const files = filesRes.stdout
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => {
+        const cols = line.split('\t');
+        const status = (cols[0] || 'M').trim()[0];
+        const filePath = (cols[2] || cols[1] || '').trim();
+        return { status, file: filePath, name: basename(filePath), dir: dirname(filePath) === '.' ? '' : dirname(filePath) };
+      })
+      .filter((f) => f.file);
+
+    return { ok: true, hash: fullHash, author, date, body, files: files.slice(0, 80) };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'GET');
+
+app.api('/api/reset-last', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    // Capture last commit message before soft-resetting so user can re-edit it
+    const { stdout: lastMsg } = await runGit(repoRoot, ['log', '-1', '--format=%B']).catch(() => ({ stdout: '' }));
+    await runGit(repoRoot, ['reset', '--soft', 'HEAD~1']);
+    const state = await getRepoState(repoRoot);
+    return {
+      ok: true,
+      message: '已撤回上次提交（改动已保留在暂存区）',
+      lastMessage: lastMsg.trim(),
+      state,
+    };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'POST');
+
+app.api('/api/conflicts', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    const { stdout } = await runGit(repoRoot, ['diff', '--name-only', '--diff-filter=U']).catch(() => ({ stdout: '' }));
+    const files = stdout.split('\n').map((s) => s.trim()).filter(Boolean);
+
+    const gitDirRes = await runGit(repoRoot, ['rev-parse', '--git-dir']).catch(() => ({ stdout: '.git' }));
+    const gitDirRaw = gitDirRes.stdout.trim() || '.git';
+    const gitDirAbs = isAbsolute(gitDirRaw) ? gitDirRaw : join(repoRoot, gitDirRaw);
+    let mergeSummary = '';
+    const mergeMsgPath = join(gitDirAbs, 'MERGE_MSG');
+    if (existsSync(mergeMsgPath)) {
+      mergeSummary = readFileSync(mergeMsgPath, 'utf-8').split('\n')[0].trim();
+    }
+
+    const details = files.slice(0, 50).map((relPath) => {
+      const absPath = join(repoRoot, relPath);
+      const hunks = [];
+      let truncated = false;
+      if (existsSync(absPath)) {
+        try {
+          const text = readFileSync(absPath, 'utf-8');
+          const lines = text.split('\n');
+          let i = 0;
+          while (i < lines.length) {
+            if (lines[i].startsWith('<<<<<<<')) {
+              const startLine = i + 1;
+              const oursLabel = lines[i].slice(7).trim() || 'HEAD';
+              const ours = [];
+              const theirs = [];
+              let theirsLabel = '';
+              let mode = 'ours';
+              i++;
+              while (i < lines.length && !lines[i].startsWith('>>>>>>>')) {
+                if (lines[i].startsWith('=======')) {
+                  mode = 'theirs';
+                } else if (mode === 'ours') {
+                  ours.push(lines[i]);
+                } else {
+                  theirs.push(lines[i]);
+                }
+                i++;
+              }
+              if (i < lines.length && lines[i].startsWith('>>>>>>>')) {
+                theirsLabel = lines[i].slice(7).trim() || 'incoming';
+              }
+              if (hunks.length < 15) {
+                hunks.push({
+                  startLine,
+                  endLine: i + 1,
+                  oursLabel,
+                  theirsLabel,
+                  ours: ours.slice(0, 40).join('\n'),
+                  theirs: theirs.slice(0, 40).join('\n'),
+                  oursMore: Math.max(0, ours.length - 40),
+                  theirsMore: Math.max(0, theirs.length - 40),
+                });
+              } else {
+                truncated = true;
+              }
+            }
+            i++;
+          }
+        } catch {}
+      }
+      return { file: relPath, hunks, hunkCount: hunks.length, truncated };
+    });
+
+    return { ok: true, repoRoot, mergeSummary, files: details };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'GET');
+
+app.api('/api/resolve-conflict', async (data) => {
+  const repoRoot = await resolveRepoRoot(data.workspace);
+  const file = String(data.file || '').trim();
+  const side = data.side === 'theirs' ? 'theirs' : data.side === 'ours' ? 'ours' : '';
+  if (!file || !side) {
+    return { ok: false, error: '参数无效，需指定冲突文件与解决版本（ours / theirs）' };
+  }
+  try {
+    await runGit(repoRoot, ['checkout', `--${side}`, '--', file]);
+    await runGit(repoRoot, ['add', '--', file]);
+    const state = await getRepoState(repoRoot);
+    const label = side === 'ours' ? '“我的”版本' : '“他们的”版本';
+    return { ok: true, message: `已使用${label}解决冲突：${file}`, state };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'POST');
+
+app.api('/api/worktree/create', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    const worktrees = await getWorktreesState(repoRoot);
+    const mainRepoRoot = worktrees[0]?.path || repoRoot;
+    const mode = ['new-branch', 'existing', 'detach'].includes(data.mode) ? data.mode : 'new-branch';
+    const base = String(data.base || '').trim();
+    const newBranch = String(data.newBranch || '').trim();
+    const customDir = String(data.dirName || '').trim();
+    const fetchFirst = data.fetchFirst !== false;
+    const linkDeps = data.linkDeps !== false;
+    const carryChanges = Boolean(data.carryChanges);
+
+    if (mode === 'new-branch') {
+      if (!newBranch) return { ok: false, error: '请输入新分支名称' };
+      try {
+        await runGit(repoRoot, ['check-ref-format', '--branch', newBranch]);
+      } catch {
+        return { ok: false, error: `分支名不合法：${newBranch}` };
+      }
+      const existsLocal = await runGit(repoRoot, ['show-ref', '--verify', '--quiet', `refs/heads/${newBranch}`])
+        .then(() => true)
+        .catch(() => false);
+      if (existsLocal) {
+        return { ok: false, error: `本地分支 ${newBranch} 已存在，请换个名称或切换到「检出已有分支」模式` };
+      }
+    } else if (mode === 'existing' && !base) {
+      return { ok: false, error: '请选择要检出的分支' };
+    }
+
+    if (fetchFirst && base) {
+      const isRemoteBase = await runGit(repoRoot, ['show-ref', '--verify', '--quiet', `refs/remotes/${base}`])
+        .then(() => true)
+        .catch(() => false);
+      if (isRemoteBase) {
+        try {
+          await fetchRemoteBranch(repoRoot, base);
+        } catch (fetchErr) {
+          return { ok: false, error: `拉取最新 ${base} 失败：${fetchErr.message}` };
+        }
+      }
+    }
+
+    const slugSource = customDir || (mode === 'new-branch' ? newBranch : (base || 'detach'));
+    const wtPath = resolveAutoWorktreePath(mainRepoRoot, slugSource);
+    mkdirSync(dirname(wtPath), { recursive: true });
+
+    let args = [];
+    let label = '';
+    let autoDetachedTip = '';
+    if (mode === 'new-branch') {
+      args = ['worktree', 'add', '--no-track', '-b', newBranch, wtPath];
+      if (base) args.push(base);
+      label = newBranch;
+    } else if (mode === 'detach') {
+      args = ['worktree', 'add', '--detach', wtPath, base || 'HEAD'];
+      label = `detached @ ${base || 'HEAD'}`;
+    } else {
+      const isRemote = await runGit(repoRoot, ['show-ref', '--verify', '--quiet', `refs/remotes/${base}`])
+        .then(() => true)
+        .catch(() => false);
+      if (isRemote) {
+        const slashIdx = base.indexOf('/');
+        const localName = slashIdx > -1 ? base.slice(slashIdx + 1) : base;
+        if (PROTECTED_REMOTE_BRANCHES.has(localName)) {
+          // 环境/受保护远程分支直接用 --detach 检出最新远端，防止本地陈旧环境分支污染
+          args = ['worktree', 'add', '--detach', wtPath, base];
+          label = `detached @ ${base}`;
+          autoDetachedTip = '（受保护分支已自动游离检出最新远端）';
+        } else {
+          const existsLocal = await runGit(repoRoot, ['show-ref', '--verify', '--quiet', `refs/heads/${localName}`])
+            .then(() => true)
+            .catch(() => false);
+          if (existsLocal) {
+            const occupied = worktrees.find((w) => w.branch === localName);
+            if (occupied) {
+              return { ok: false, error: `分支 ${localName} 已在工作树「${occupied.name}」中检出，请直接切入或使用游离/新建分支模式` };
+            }
+            // 尝试将本地同名分支快进至最新远端
+            await fastForwardLocalBranch(mainRepoRoot, base, localName).catch(() => false);
+            args = ['worktree', 'add', wtPath, localName];
+          } else {
+            args = ['worktree', 'add', '-b', localName, '--track', wtPath, base];
+          }
+          label = localName;
+        }
+      } else {
+        const occupied = worktrees.find((w) => w.branch === base);
+        if (occupied) {
+          return { ok: false, error: `分支 ${base} 已在工作树「${occupied.name}」中检出，请直接切入或使用游离/新建分支模式` };
+        }
+        args = ['worktree', 'add', wtPath, base];
+        label = base;
+      }
+    }
+
+    let stashedCarry = false;
+    if (carryChanges) {
+      const curSt = await runGit(repoRoot, ['status', '--porcelain=v1']).catch(() => ({ stdout: '' }));
+      if (curSt.stdout.trim()) {
+        const stashRes = await runGit(repoRoot, ['stash', 'push', '-u', '-m', `git-branches: carry to ${basename(wtPath)}`]);
+        stashedCarry = !String(stashRes.stdout || '').includes('No local changes');
+      }
+    }
+
+    try {
+      await runGit(mainRepoRoot, args, 60000);
+    } catch (createErr) {
+      if (stashedCarry) {
+        await runGit(repoRoot, ['stash', 'pop']).catch(() => {});
+      }
+      throw createErr;
+    }
+
+    await initWorktreeSubmodules(mainRepoRoot, wtPath).catch(() => {});
+
+    let linkedCount = 0;
+    if (linkDeps) {
+      const modsName = detectMrModsName(mainRepoRoot, []);
+      linkedCount = linkSharedNodeModules(mainRepoRoot, wtPath, modsName);
+    }
+    syncLocalEnvAndAiConfigs(mainRepoRoot, wtPath);
+
+    let carryTip = '';
+    if (stashedCarry) {
+      try {
+        await runGit(wtPath, ['stash', 'pop']);
+        carryTip = '，已带入原工作区未提交改动';
+      } catch {
+        carryTip = '（改动在 Stash 中恢复有冲突，请在新工作树检查）';
+      }
+    }
+
+    let sessionInfo = null;
+    if (data.openSession !== false) {
+      sessionInfo = await ensureConversationForWorkspace(wtPath, label, false, {
+        mainRepoName: basename(mainRepoRoot),
+        isMain: false,
+        isConflict: false,
+      }).catch(() => null);
+    }
+
+    const state = await getRepoState(repoRoot);
+    const depsTip = linkedCount > 0 ? '（已共享 node_modules）' : '';
+    return {
+      ok: true,
+      message: `已创建工作树 ${basename(wtPath)} [${label}]${depsTip}${autoDetachedTip}${carryTip}`,
+      worktreePath: wtPath,
+      projectId: sessionInfo?.projectId || '',
+      conversationId: sessionInfo?.conversationId || '',
+      state,
+    };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'POST');
+
+app.api('/api/worktree/remove', async (data) => {
+  try {
+    const wtPath = String(data.worktreePath || '').trim();
+    const repoRoot = await resolveRepoRoot(data.workspace || wtPath);
+    const worktrees = await getWorktreesState(repoRoot);
+    const mainRepoRoot = worktrees[0]?.path || repoRoot;
+    const force = Boolean(data.force);
+    const deleteBranch = Boolean(data.deleteBranch);
+    const deleteRemote = Boolean(data.deleteRemote);
+    const branch = String(data.branch || '').trim();
+
+    if (!wtPath) return { ok: false, error: '未指定要移除的工作树路径' };
+    if (samePath(wtPath, mainRepoRoot)) {
+      return { ok: false, error: '不允许移除主工作区' };
+    }
+
+    const targetWtInfo = worktrees.find((w) => samePath(w.path, wtPath));
+    const effectiveBranch = branch || targetWtInfo?.branch || '';
+
+    if (deleteRemote && effectiveBranch && PROTECTED_REMOTE_BRANCHES.has(effectiveBranch)) {
+      return { ok: false, error: `受保护分支 ${effectiveBranch} 不允许删除远端分支` };
+    }
+
+    // 删除分支前的未推送提交拦截
+    if (!force && (deleteBranch || deleteRemote) && effectiveBranch && !PROTECTED_REMOTE_BRANCHES.has(effectiveBranch)) {
+      const unpushed = targetWtInfo?.unpushedCount || 0;
+      if (unpushed > 0) {
+        return {
+          ok: false,
+          needForce: true,
+          reason: 'unpushed',
+          error: `分支 ${effectiveBranch} 仍有 ${unpushed} 个未推送提交，为防止丢代码已拦截，请先推送或点击「强制移除」`,
+        };
+      }
+    }
+
+    const modsName = detectMrModsName(mainRepoRoot, []);
+    if (existsSync(wtPath)) {
+      unlinkWorktreeNodeModulesSymlinks(wtPath, modsName);
+      const subPaths = await getSubmodulePaths(mainRepoRoot);
+      if (!force) {
+        const wtStatus = await runGit(wtPath, ['status', '--porcelain=v1']).catch(() => ({ stdout: '' }));
+        const subDirty = await Promise.all(
+          subPaths.map(async (sp) => {
+            const p = join(wtPath, sp);
+            if (!existsSync(join(p, '.git'))) return false;
+            const s = await runGit(p, ['status', '--porcelain=v1']).catch(() => ({ stdout: '' }));
+            return Boolean(s.stdout.trim());
+          })
+        );
+        if (wtStatus.stdout.trim() || subDirty.some(Boolean)) {
+          return {
+            ok: false,
+            needForce: true,
+            reason: 'dirty',
+            error: 'working tree contains modified or untracked files, use --force to delete it',
+          };
+        }
+      }
+      if (subPaths.length) {
+        await runGit(wtPath, ['submodule', 'deinit', '--all', '-f'], 30000).catch(() => {});
+      }
+      // 已通过干净校验或用户明确 force，含子模块时传双 --force 防止 Git 拦截
+      const args = ['worktree', 'remove'];
+      if (force || subPaths.length) args.push('--force', '--force');
+      args.push(wtPath);
+      await runGit(mainRepoRoot, args, 60000);
+    } else {
+      await runGit(mainRepoRoot, ['worktree', 'prune']);
+    }
+
+    let branchMsg = '';
+    if ((deleteBranch || deleteRemote) && effectiveBranch && !PROTECTED_REMOTE_BRANCHES.has(effectiveBranch)) {
+      try {
+        await runGit(mainRepoRoot, ['branch', force ? '-D' : '-d', effectiveBranch]);
+        branchMsg = `并删除本地分支 ${effectiveBranch}`;
+      } catch (bErr) {
+        if (!force && /not fully merged/i.test(bErr.message || '')) {
+          branchMsg = `（注意：本地分支 ${effectiveBranch} 尚未合入主干，已安全保留）`;
+        }
+      }
+      if (deleteRemote) {
+        try {
+          await runGit(mainRepoRoot, ['push', 'origin', '--delete', effectiveBranch], 30000);
+          branchMsg = branchMsg.includes('并删除本地分支')
+            ? `并删除本地及远端分支 ${effectiveBranch}`
+            : `${branchMsg}，已删除远端分支 origin/${effectiveBranch}`;
+        } catch (remoteErr) {
+          if (/remote ref does not exist/i.test(remoteErr.message || '')) {
+            branchMsg = `${branchMsg}（远端无同名分支）`;
+          } else {
+            branchMsg = `${branchMsg}（删除远端分支失败：${remoteErr.message}）`;
+          }
+        }
+      }
+    }
+
+    const sessionCleanup = await deleteWorkspaceProjectAndConversations(wtPath, mainRepoRoot).catch(() => ({
+      deletedProjectIds: [],
+      deletedConversationIds: [],
+    }));
+
+    const nextWs = mainRepoRoot;
+    const state = await getRepoState(nextWs);
+    return {
+      ok: true,
+      message: `已移除工作树 ${basename(wtPath)}${branchMsg}`,
+      switchedTo: nextWs,
+      mainRepoRoot,
+      deletedConversationIds: sessionCleanup.deletedConversationIds,
+      state,
+    };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'POST');
+
+app.api('/api/worktree/prune', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    await runGit(repoRoot, ['worktree', 'prune']);
+    const orphanRes = await pruneOrphanWorktreeProjects().catch(() => ({ removedProjects: 0, removedConversations: 0 }));
+    const state = await getRepoState(repoRoot);
+    const orphanTip = orphanRes.removedProjects > 0
+      ? `，并清除了 ${orphanRes.removedProjects} 个失效的残留项目`
+      : '';
+    return { ok: true, message: `已清理失效的工作树记录${orphanTip}`, state };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'POST');
+
+app.api('/api/worktree/clean-merged', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    const worktrees = await getWorktreesState(repoRoot);
+    const mainRepoRoot = worktrees[0]?.path || repoRoot;
+    const modsName = detectMrModsName(mainRepoRoot, []);
+    const subPaths = await getSubmodulePaths(mainRepoRoot);
+
+    const candidates = worktrees.filter((w) => (
+      !w.isMain
+      && !w.detached
+      && !w.conflictTarget
+      && w.isMergedToMain
+      && w.changesCount === 0
+      && w.conflictsCount === 0
+      && !w.isMerging
+      && !(w.unpushedCount > 0)
+    ));
+
+    if (!candidates.length) {
+      const state = await getRepoState(repoRoot);
+      return { ok: true, message: '当前没有可安全清理的已合入工作树', cleanedCount: 0, deletedConversationIds: [], state };
+    }
+
+    let cleanedCount = 0;
+    const deletedConversationIds = [];
+    for (const wt of candidates) {
+      if (existsSync(wt.path)) {
+        // 移除前二次核验工作区及子模块干净
+        const stRes = await runGit(wt.path, ['status', '--porcelain=v1']).catch(() => ({ stdout: 'dirty' }));
+        if (stRes.stdout.trim()) continue;
+        const subDirty = await Promise.all(
+          subPaths.map(async (sp) => {
+            const p = join(wt.path, sp);
+            if (!existsSync(join(p, '.git'))) return false;
+            const s = await runGit(p, ['status', '--porcelain=v1']).catch(() => ({ stdout: 'dirty' }));
+            return Boolean(s.stdout.trim());
+          })
+        );
+        if (subDirty.some(Boolean)) continue;
+
+        unlinkWorktreeNodeModulesSymlinks(wt.path, modsName);
+        if (subPaths.length) {
+          await runGit(wt.path, ['submodule', 'deinit', '--all', '-f'], 30000).catch(() => {});
+        }
+        const args = ['worktree', 'remove'];
+        if (subPaths.length) args.push('--force', '--force');
+        args.push(wt.path);
+        try {
+          await runGit(mainRepoRoot, args, 60000);
+        } catch {
+          continue;
+        }
+      } else {
+        await runGit(mainRepoRoot, ['worktree', 'prune']).catch(() => {});
+      }
+
+      if (wt.branch && !PROTECTED_REMOTE_BRANCHES.has(wt.branch)) {
+        await runGit(mainRepoRoot, ['branch', '-d', wt.branch]).catch(() => {});
+      }
+      const cleanup = await deleteWorkspaceProjectAndConversations(wt.path, mainRepoRoot).catch(() => ({
+        deletedProjectIds: [],
+        deletedConversationIds: [],
+      }));
+      deletedConversationIds.push(...cleanup.deletedConversationIds);
+      cleanedCount += 1;
+    }
+
+    const nextWs = candidates.some((w) => samePath(w.path, repoRoot)) ? mainRepoRoot : repoRoot;
+    const state = await getRepoState(nextWs);
+    return {
+      ok: true,
+      cleanedCount,
+      switchedTo: nextWs,
+      mainRepoRoot,
+      deletedConversationIds,
+      message: cleanedCount > 0 ? `已安全清理 ${cleanedCount} 个已合入主干的工作树` : '未清理任何工作树（存在未提交改动）',
+      state,
+    };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'POST');
+
+app.api('/api/worktree/link-deps', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    const worktrees = await getWorktreesState(repoRoot);
+    const mainRepoRoot = worktrees[0]?.path || repoRoot;
+    const wtPath = String(data.worktreePath || '').trim();
+    if (!wtPath || !existsSync(wtPath)) return { ok: false, error: '工作树目录不存在' };
+    const modsName = detectMrModsName(mainRepoRoot, []);
+    const linked = linkSharedNodeModules(mainRepoRoot, wtPath, modsName);
+    const state = await getRepoState(repoRoot);
+    return {
+      ok: true,
+      message: linked > 0 ? '已共享主仓库 node_modules 依赖' : '未创建新软链（主仓库无依赖或目标已存在）',
+      state,
+    };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'POST');
+
+app.api('/api/worktree/open', async (data) => {
+  try {
+    const wtPath = String(data.worktreePath || '').trim();
+    const target = String(data.target || 'editor').trim();
+    const message = await openWorktreeTarget(wtPath, target);
+    return { ok: true, message };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'POST');
+
+app.api('/api/worktree/session', async (data) => {
+  try {
+    const wtPath = String(data.worktreePath || data.workspace || '').trim();
+    if (!wtPath || !existsSync(wtPath)) {
+      return { ok: false, error: '工作树目录不存在' };
+    }
+    const branch = String(data.branch || '').trim();
+    const forceNew = Boolean(data.forceNew);
+    const worktrees = await getWorktreesState(wtPath).catch(() => []);
+    const mainRepoRoot = worktrees[0]?.path || inferMainRepoFromWorktreePath(wtPath) || wtPath;
+    const isMain = samePath(wtPath, mainRepoRoot);
+    const cMeta = isMain ? null : await readWorktreeConflictMeta(wtPath).catch(() => null);
+    const info = await ensureConversationForWorkspace(wtPath, branch, forceNew, {
+      mainRepoName: basename(mainRepoRoot),
+      isMain,
+      isConflict: Boolean(cMeta),
+    });
+    return {
+      ok: true,
+      ...info,
+      message: info.created ? '已为该工作树创建新会话窗口' : '已切换到该工作树的会话窗口',
+    };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'POST');
+
+app.api('/api/worktree/conflict-resolve', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    const worktrees = await getWorktreesState(repoRoot);
+    const mainRepoRoot = worktrees[0]?.path || repoRoot;
+    const targetEnv = String(data.targetEnv || 'uat').trim();
+    if (!targetEnv || !/^[a-zA-Z0-9._/-]+$/.test(targetEnv)) {
+      return { ok: false, error: '无效的目标环境分支名' };
+    }
+    const curState = await getRepoState(repoRoot);
+    const sourceBranch = String(data.sourceBranch || curState.currentBranch || '').trim();
+    if (!sourceBranch || curState.detached) {
+      return { ok: false, error: '当前处于 detached HEAD，无法确定要合并的源分支' };
+    }
+    if (sourceBranch === targetEnv) {
+      return { ok: false, error: `源分支与目标环境分支相同（${targetEnv}）` };
+    }
+
+    await fetchRemoteBranch(mainRepoRoot, `origin/${targetEnv}`);
+
+    const slug = `resolve-${sanitizeSlug(targetEnv)}-${sanitizeSlug(sourceBranch).slice(0, 24)}`;
+    const wtPath = resolveAutoWorktreePath(mainRepoRoot, slug);
+    mkdirSync(dirname(wtPath), { recursive: true });
+
+    await runGit(mainRepoRoot, ['worktree', 'add', '--detach', wtPath, `origin/${targetEnv}`], 60000);
+    await initWorktreeSubmodules(mainRepoRoot, wtPath).catch(() => {});
+    const modsName = detectMrModsName(mainRepoRoot, []);
+    linkSharedNodeModules(mainRepoRoot, wtPath, modsName);
+    syncLocalEnvAndAiConfigs(mainRepoRoot, wtPath);
+
+    await writeWorktreeConflictMeta(wtPath, {
+      targetEnv,
+      sourceBranch,
+      createdAt: new Date().toISOString(),
+    });
+
+    let hasConflicts = false;
+    try {
+      await runGit(wtPath, ['merge', '--no-edit', '-m', `Merge branch '${sourceBranch}' into ${targetEnv}`, sourceBranch], 60000);
+    } catch {
+      const gd = await resolveWorktreeGitDir(wtPath);
+      if (gd && existsSync(join(gd, 'MERGE_HEAD'))) {
+        hasConflicts = true;
+        try {
+          const msgPath = join(gd, 'MERGE_MSG');
+          if (existsSync(msgPath)) {
+            const rawMsg = readFileSync(msgPath, 'utf-8');
+            const updatedMsg = rawMsg.replace(/^Merge branch .+$/m, `Merge branch '${sourceBranch}' into ${targetEnv}`);
+            writeFileSync(msgPath, updatedMsg, 'utf-8');
+          }
+        } catch {}
+      }
+    }
+
+    const title = `解冲突 ${sourceBranch} → ${targetEnv}`;
+    const sessionInfo = data.openSession !== false
+      ? await ensureConversationForWorkspace(wtPath, title, false, {
+          mainRepoName: basename(mainRepoRoot),
+          isMain: false,
+          isConflict: true,
+        }).catch(() => null)
+      : null;
+
+    const state = await getRepoState(repoRoot);
+    return {
+      ok: true,
+      hasConflicts,
+      worktreePath: wtPath,
+      projectId: sessionInfo?.projectId || '',
+      conversationId: sessionInfo?.conversationId || '',
+      message: hasConflicts
+        ? `已拉起解冲突工作树（检测到冲突，请在新会话点「AI 解决冲突」后推送至 ${targetEnv}）`
+        : `合并 ${sourceBranch} 到最新 origin/${targetEnv} 无冲突，可直接点击「推送至 ${targetEnv} 并销毁」`,
+      state,
+    };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'POST');
+
+app.api('/api/worktree/conflict-finish', async (data) => {
+  try {
+    const wtPath = String(data.worktreePath || data.workspace || '').trim();
+    if (!wtPath || !existsSync(wtPath)) {
+      return { ok: false, error: '解冲突工作树目录不存在' };
+    }
+    const meta = await readWorktreeConflictMeta(wtPath);
+    const targetEnv = String(data.targetEnv || meta?.targetEnv || '').trim();
+    if (!targetEnv) {
+      return { ok: false, error: '未识别到目标环境分支' };
+    }
+
+    const gd = await resolveWorktreeGitDir(wtPath);
+    if (gd && existsSync(join(gd, 'MERGE_HEAD'))) {
+      return { ok: false, error: '当前仍在合并中，请先解决冲突并完成合并提交后再推送' };
+    }
+    const stRes = await runGit(wtPath, ['status', '--porcelain=v1']).catch(() => ({ stdout: '' }));
+    if (stRes.stdout.trim()) {
+      return { ok: false, error: '工作树存在未提交更改，请先提交或清理后再推送' };
+    }
+
+    await runGit(wtPath, ['push', 'origin', `HEAD:refs/heads/${targetEnv}`], 60000);
+
+    const worktrees = await getWorktreesState(wtPath);
+    const mainRepoRoot = worktrees[0]?.path || inferMainRepoFromWorktreePath(wtPath);
+    if (mainRepoRoot && !samePath(wtPath, mainRepoRoot)) {
+      const modsName = detectMrModsName(mainRepoRoot, []);
+      unlinkWorktreeNodeModulesSymlinks(wtPath, modsName);
+      const subPaths = await getSubmodulePaths(mainRepoRoot);
+      if (subPaths.length) {
+        await runGit(wtPath, ['submodule', 'deinit', '--all', '-f'], 30000).catch(() => {});
+      }
+      await runGit(mainRepoRoot, ['worktree', 'remove', '--force', '--force', wtPath], 60000).catch(() => {});
+      const cleanup = await deleteWorkspaceProjectAndConversations(wtPath, mainRepoRoot).catch(() => ({
+        deletedProjectIds: [],
+        deletedConversationIds: [],
+      }));
+      const state = await getRepoState(mainRepoRoot);
+      return {
+        ok: true,
+        message: `已推送至 origin/${targetEnv} 并销毁临时解冲突工作树`,
+        switchedTo: mainRepoRoot,
+        mainRepoRoot,
+        deletedConversationIds: cleanup.deletedConversationIds,
+        state,
+      };
+    }
+
+    return { ok: true, message: `已推送至 origin/${targetEnv}` };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'POST');
+
+app.run();

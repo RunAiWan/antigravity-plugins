@@ -1,0 +1,496 @@
+import { randomUUID } from 'node:crypto';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, delimiter, dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { SidecarApp, Response } from 'sidecar_sdk';
+import { startTopbarInjector } from './topbar_injector.mjs';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const PTY_BRIDGE_PATH = join(__dirname, 'pty_bridge.py');
+const MAX_CHUNKS = 2000;
+
+function findInPath(cmd) {
+  const pathEnv = process.env.PATH || '';
+  const dirs = pathEnv.split(delimiter).filter(Boolean);
+  const exts = process.platform === 'win32'
+    ? (process.env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean)
+    : [''];
+  for (const d of dirs) {
+    for (const ext of exts) {
+      const full = join(d, cmd.endsWith(ext) ? cmd : cmd + ext);
+      if (existsSync(full)) return full;
+    }
+  }
+  return '';
+}
+
+function findPythonBin() {
+  if (process.platform === 'win32') {
+    for (const cmd of ['python3', 'python']) {
+      const found = findInPath(cmd);
+      if (found) return found;
+    }
+    return 'python';
+  }
+  return findInPath('python3') || findInPath('python') || 'python3';
+}
+
+function uriToPath(input) {
+  if (!input || typeof input !== 'string') return '';
+  let p = input.trim();
+  if (p.startsWith('file://')) {
+    try {
+      p = fileURLToPath(p);
+    } catch {
+      p = decodeURIComponent(p.replace(/^file:\/\//, ''));
+    }
+  }
+  return p;
+}
+
+async function fetchWorkspaceFromLS(conversationId) {
+  const lsAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
+  const csrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
+  if (!lsAddr || !csrf) return '';
+  try {
+    const res = await fetch(`http://${lsAddr}/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-codeium-csrf-token': csrf,
+      },
+      body: '{}',
+    });
+    if (!res.ok) return '';
+    const json = await res.json();
+    const summaries = json?.trajectorySummaries || {};
+    const targetCid = conversationId || process.env.ANTIGRAVITY_CONVERSATION_ID || '';
+    if (targetCid && summaries[targetCid]?.workspaces?.length) {
+      return summaries[targetCid].workspaces[0].workspaceFolderAbsoluteUri || '';
+    }
+    // fallback: pick first trajectory with workspaces sorted by lastModifiedTime
+    const entries = Object.values(summaries)
+      .filter((s) => Array.isArray(s?.workspaces) && s.workspaces.length > 0)
+      .sort((a, b) => String(b.lastModifiedTime || '').localeCompare(String(a.lastModifiedTime || '')));
+    return entries[0]?.workspaces?.[0]?.workspaceFolderAbsoluteUri || '';
+  } catch {
+    return '';
+  }
+}
+
+async function resolveCwd(workspaceInput, conversationId) {
+  let raw = uriToPath(workspaceInput) || uriToPath(process.env.ANTIGRAVITY_PROJECT_ID) || '';
+  if (!raw || !existsSync(raw)) {
+    const lsUri = await fetchWorkspaceFromLS(conversationId);
+    raw = uriToPath(lsUri);
+  }
+  if (raw && existsSync(raw)) {
+    try {
+      return statSync(raw).isDirectory() ? raw : dirname(raw);
+    } catch {
+      return homedir();
+    }
+  }
+  return homedir();
+}
+
+const sessions = new Map();
+let tabSeq = 0;
+
+function notifyWaiters(session) {
+  if (!session.waiters.length) return;
+  const list = session.waiters.splice(0, session.waiters.length);
+  for (const w of list) {
+    clearTimeout(w.timer);
+    w.resolve();
+  }
+}
+
+function pushChunk(session, base64Data) {
+  session.chunks.push(base64Data);
+  session.cursor += 1;
+  if (session.chunks.length > MAX_CHUNKS) {
+    const drop = session.chunks.length - MAX_CHUNKS;
+    session.chunks.splice(0, drop);
+    session.baseCursor += drop;
+  }
+  notifyWaiters(session);
+}
+
+async function createSession({ workspace, conversationId, cols = 80, rows = 24 }) {
+  const cwd = await resolveCwd(workspace, conversationId);
+  const id = randomUUID().slice(0, 8);
+  tabSeq += 1;
+  const title = basename(cwd) || `zsh-${tabSeq}`;
+
+  const proc = spawn(findPythonBin(), [PTY_BRIDGE_PATH, cwd, String(cols), String(rows)], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env },
+  });
+
+  const session = {
+    id,
+    seq: tabSeq,
+    title,
+    cwd,
+    conversationId: conversationId || '',
+    proc,
+    chunks: [],
+    baseCursor: 0,
+    cursor: 0,
+    exited: false,
+    exitCode: null,
+    waiters: [],
+    cleanupTimer: null,
+  };
+
+  const rl = createInterface({ input: proc.stdout });
+  rl.on('line', (line) => {
+    if (!line) return;
+    try {
+      const msg = JSON.parse(line);
+      if (msg.type === 'out' && msg.data) {
+        pushChunk(session, msg.data);
+      } else if (msg.type === 'exit') {
+        session.exited = true;
+        session.exitCode = msg.code;
+        notifyWaiters(session);
+      }
+    } catch {}
+  });
+
+  proc.stderr.on('data', (buf) => {
+    const txt = buf.toString('utf-8');
+    if (txt.trim()) {
+      pushChunk(session, Buffer.from(txt, 'utf-8').toString('base64'));
+    }
+  });
+
+  proc.on('exit', (code) => {
+    session.exited = true;
+    if (session.exitCode === null) session.exitCode = code ?? 0;
+    notifyWaiters(session);
+    session.cleanupTimer = setTimeout(() => {
+      sessions.delete(id);
+    }, 60000);
+  });
+
+  sessions.set(id, session);
+  return session;
+}
+
+function writeToPty(session, obj) {
+  if (!session || session.exited || !session.proc.stdin.writable) return false;
+  try {
+    session.proc.stdin.write(JSON.stringify(obj) + '\n');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const app = new SidecarApp();
+
+app.page('/', () => new Response(readFileSync(join(__dirname, 'index.html'), 'utf-8'), {
+  contentType: 'text/html; charset=utf-8',
+}));
+
+app.page('/xterm.css', () => new Response(readFileSync(join(__dirname, 'vendor', 'xterm.css'), 'utf-8'), {
+  contentType: 'text/css; charset=utf-8',
+}));
+
+app.page('/xterm.js', () => new Response(readFileSync(join(__dirname, 'vendor', 'xterm.js'), 'utf-8'), {
+  contentType: 'application/javascript; charset=utf-8',
+}));
+
+app.page('/addon-fit.js', () => new Response(readFileSync(join(__dirname, 'vendor', 'addon-fit.js'), 'utf-8'), {
+  contentType: 'application/javascript; charset=utf-8',
+}));
+
+app.api('/api/term/list', async (data) => {
+  const hasScope = Boolean(data?.workspace || data?.conversationId);
+  const targetCwd = hasScope ? await resolveCwd(data.workspace, data.conversationId) : '';
+  const list = Array.from(sessions.values())
+    .filter((s) => {
+      if (targetCwd) return s.cwd === targetCwd;
+      if (data?.conversationId) return s.conversationId === data.conversationId;
+      return true;
+    })
+    .map((s) => ({
+      id: s.id,
+      seq: s.seq,
+      title: s.title,
+      cwd: s.cwd,
+      cursor: s.cursor,
+      exited: s.exited,
+      exitCode: s.exitCode,
+    }));
+  return { ok: true, sessions: list };
+}, 'GET');
+
+app.api('/api/term/create', async (data) => {
+  const cols = Math.max(10, Number(data.cols) || 80);
+  const rows = Math.max(2, Number(data.rows) || 24);
+  const s = await createSession({
+    workspace: data.workspace,
+    conversationId: data.conversationId,
+    cols,
+    rows,
+  });
+  return {
+    ok: true,
+    session: {
+      id: s.id,
+      seq: s.seq,
+      title: s.title,
+      cwd: s.cwd,
+      cursor: s.cursor,
+      exited: s.exited,
+    },
+  };
+}, 'POST');
+
+app.api('/api/term/poll', async (data) => {
+  const session = sessions.get(String(data.id || ''));
+  if (!session) {
+    return { ok: false, notFound: true, error: '终端会话不存在或已关闭' };
+  }
+  const reqCursor = Math.max(session.baseCursor, Number(data.cursor) || 0);
+  if (session.cursor <= reqCursor && !session.exited) {
+    await new Promise((resolve) => {
+      const waiter = {
+        resolve,
+        timer: setTimeout(() => {
+          const idx = session.waiters.indexOf(waiter);
+          if (idx !== -1) session.waiters.splice(idx, 1);
+          resolve();
+        }, 15000),
+      };
+      session.waiters.push(waiter);
+    });
+  }
+  const startIdx = Math.max(0, reqCursor - session.baseCursor);
+  const chunks = session.chunks.slice(startIdx);
+  return {
+    ok: true,
+    chunks,
+    cursor: session.cursor,
+    exited: session.exited,
+    exitCode: session.exitCode,
+  };
+}, 'GET');
+
+app.api('/api/term/input', async (data) => {
+  const session = sessions.get(String(data.id || ''));
+  if (!session) return { ok: false, error: '会话不存在' };
+  let b64 = data.dataBase64 || '';
+  if (!b64 && typeof data.data === 'string') {
+    b64 = Buffer.from(data.data, 'utf-8').toString('base64');
+  }
+  if (!b64) return { ok: true };
+  const written = writeToPty(session, { type: 'in', data: b64 });
+  return { ok: written };
+}, 'POST');
+
+app.api('/api/term/resize', async (data) => {
+  const session = sessions.get(String(data.id || ''));
+  if (!session) return { ok: false };
+  const cols = Math.max(10, Number(data.cols) || 80);
+  const rows = Math.max(2, Number(data.rows) || 24);
+  const ok = writeToPty(session, { type: 'resize', cols, rows });
+  return { ok };
+}, 'POST');
+
+app.api('/api/term/interrupt', async (data) => {
+  const session = sessions.get(String(data.id || ''));
+  if (!session) return { ok: false, error: '会话不存在' };
+  const ok = writeToPty(session, { type: 'interrupt' });
+  return { ok };
+}, 'POST');
+
+app.api('/api/term/close', async (data) => {
+  const id = String(data.id || '');
+  const session = sessions.get(id);
+  if (!session) return { ok: true };
+  if (session.cleanupTimer) clearTimeout(session.cleanupTimer);
+  session.exited = true;
+  notifyWaiters(session);
+  writeToPty(session, { type: 'kill' });
+  try {
+    session.proc.kill('SIGTERM');
+  } catch {}
+  sessions.delete(id);
+  return { ok: true };
+}, 'POST');
+
+function hasMacApp(appName) {
+  return (
+    existsSync(`/Applications/${appName}.app`) ||
+    existsSync(join(homedir(), 'Applications', `${appName}.app`))
+  );
+}
+
+function detectExternalTerminals() {
+  if (process.platform === 'darwin') {
+    const list = [];
+    if (hasMacApp('Ghostty') || findInPath('ghostty')) {
+      list.push({ id: 'ghostty', name: 'Ghostty' });
+    }
+    if (hasMacApp('iTerm')) {
+      list.push({ id: 'iterm2', name: 'iTerm2' });
+    }
+    if (hasMacApp('Warp')) {
+      list.push({ id: 'warp', name: 'Warp' });
+    }
+    if (hasMacApp('Alacritty') || findInPath('alacritty')) {
+      list.push({ id: 'alacritty', name: 'Alacritty' });
+    }
+    list.push({ id: 'terminal', name: 'macOS 终端' });
+    return list;
+  }
+
+  if (process.platform === 'win32') {
+    const list = [];
+    const localApp = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local');
+    const wtPath = findInPath('wt.exe') || join(localApp, 'Microsoft', 'WindowsApps', 'wt.exe');
+    if (wtPath && existsSync(wtPath)) {
+      list.push({ id: 'wt', name: 'Windows Terminal', bin: wtPath });
+    }
+    const pwshPath = findInPath('pwsh.exe');
+    if (pwshPath) {
+      list.push({ id: 'pwsh', name: 'PowerShell 7', bin: pwshPath });
+    }
+    list.push({ id: 'powershell', name: 'PowerShell', bin: findInPath('powershell.exe') || 'powershell.exe' });
+    list.push({ id: 'cmd', name: 'CMD', bin: process.env.COMSPEC || 'cmd.exe' });
+    const gitBashCandidates = [
+      join(process.env['ProgramFiles'] || 'C:\\Program Files', 'Git', 'git-bash.exe'),
+      join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Git', 'git-bash.exe'),
+      join(localApp, 'Programs', 'Git', 'git-bash.exe'),
+    ];
+    const gitBash = gitBashCandidates.find((p) => existsSync(p));
+    if (gitBash) {
+      list.push({ id: 'gitbash', name: 'Git Bash', bin: gitBash });
+    }
+    return list;
+  }
+
+  const list = [];
+  for (const [id, name, bin] of [
+    ['ghostty', 'Ghostty', 'ghostty'],
+    ['alacritty', 'Alacritty', 'alacritty'],
+    ['kitty', 'Kitty', 'kitty'],
+    ['gnome-terminal', 'GNOME Terminal', 'gnome-terminal'],
+    ['konsole', 'Konsole', 'konsole'],
+    ['xterm', 'XTerm', 'xterm'],
+  ]) {
+    const found = findInPath(bin);
+    if (found) list.push({ id, name, bin: found });
+  }
+  return list;
+}
+
+function launchExternalTerminal(termId, targetDir) {
+  const terminals = detectExternalTerminals();
+  const selected = terminals.find((t) => t.id === termId) || terminals[0];
+  if (!selected) {
+    return Promise.resolve({ ok: false, error: '未检测到可用的外部终端' });
+  }
+
+  return new Promise((resolve) => {
+    const done = (err) => {
+      if (err) resolve({ ok: false, error: err.message });
+      else resolve({ ok: true, cwd: targetDir, terminalId: selected.id, terminalName: selected.name });
+    };
+
+    if (process.platform === 'darwin') {
+      const appMap = {
+        ghostty: 'Ghostty',
+        iterm2: 'iTerm',
+        warp: 'Warp',
+        alacritty: 'Alacritty',
+        terminal: 'Terminal',
+      };
+      const appName = appMap[selected.id] || 'Terminal';
+      execFile('open', ['-a', appName, targetDir], done);
+      return;
+    }
+
+    if (process.platform === 'win32') {
+      if (selected.id === 'wt') {
+        execFile(selected.bin, ['-d', targetDir], done);
+        return;
+      }
+      if (selected.id === 'gitbash') {
+        const child = spawn(selected.bin, [`--cd=${targetDir}`], { detached: true, stdio: 'ignore' });
+        child.unref();
+        done(null);
+        return;
+      }
+      if (selected.id === 'pwsh' || selected.id === 'powershell') {
+        const escaped = targetDir.replace(/'/g, "''");
+        execFile('cmd.exe', ['/c', 'start', '', selected.bin, '-NoExit', '-Command', `Set-Location -LiteralPath '${escaped}'`], done);
+        return;
+      }
+      execFile('cmd.exe', ['/c', 'start', '', 'cmd.exe', '/K', `cd /d "${targetDir}"`], done);
+      return;
+    }
+
+    const argsMap = {
+      'gnome-terminal': [`--working-directory=${targetDir}`],
+      konsole: ['--workdir', targetDir],
+      alacritty: ['--working-directory', targetDir],
+      kitty: ['--directory', targetDir],
+    };
+    const child = spawn(selected.bin, argsMap[selected.id] || [], {
+      cwd: targetDir,
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+    done(null);
+  });
+}
+
+app.api('/api/term/terminals', async () => {
+  const terminals = detectExternalTerminals().map(({ id, name }) => ({ id, name }));
+  return { ok: true, terminals, defaultId: terminals[0]?.id || '' };
+}, 'GET');
+
+async function handleOpenExternal(data) {
+  const session = data.id ? sessions.get(String(data.id)) : null;
+  const targetDir = session?.cwd || await resolveCwd(data.workspace, data.conversationId);
+  return launchExternalTerminal(String(data.terminalId || ''), targetDir);
+}
+
+app.api('/api/term/open-external', handleOpenExternal, 'POST');
+app.api('/api/term/open-ghostty', handleOpenExternal, 'POST');
+
+app.api('/api/term/open-url', async (data) => {
+  const url = String(data.url || '').trim();
+  if (!/^https?:\/\/\S+$/i.test(url)) {
+    return { ok: false, error: '无效的链接地址' };
+  }
+  return new Promise((resolve) => {
+    const cb = (err) => {
+      if (err) resolve({ ok: false, error: err.message });
+      else resolve({ ok: true, url });
+    };
+    if (process.platform === 'win32') {
+      execFile('cmd.exe', ['/c', 'start', '', url], cb);
+    } else if (process.platform === 'linux') {
+      execFile('xdg-open', [url], cb);
+    } else {
+      execFile('open', [url], cb);
+    }
+  });
+}, 'POST');
+
+app.run().then((server) => {
+  const port = server?.address?.()?.port;
+  if (port) {
+    startTopbarInjector(port, process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || '');
+  }
+});

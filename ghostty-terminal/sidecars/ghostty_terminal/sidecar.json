@@ -1,0 +1,21 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "display_name": "终端 (Ghostty)",
+  "description": "在右侧扩展面板直接运行交互式 zsh 终端，支持多标签页与外部 Ghostty 联动。",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": true
+  },
+  "ui_config": {
+    "display_name": "终端 (Ghostty)",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "终端"
+      }
+    ]
+  }
+}

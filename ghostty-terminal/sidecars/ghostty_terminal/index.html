@@ -1,0 +1,801 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>终端 (Ghostty)</title>
+  <script src="/preload.js"></script>
+  <link rel="stylesheet" href="/xterm.css" />
+  <script src="/xterm.js"></script>
+  <script src="/addon-fit.js"></script>
+  <style>
+    :root {
+      --gt-bg: #1e1e2e;
+      --gt-bar: #181825;
+      --gt-border: rgba(205, 214, 244, 0.1);
+      --gt-fg: #cdd6f4;
+      --gt-muted: #a6adc8;
+      --gt-accent: #89b4fa;
+      --gt-tab-active: #313244;
+      --gt-btn-hover: rgba(205, 214, 244, 0.1);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--gt-bg);
+      color: var(--gt-fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 12px;
+    }
+
+    .gt-shell {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      height: 100%;
+    }
+
+    .gt-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 36px;
+      padding: 0 8px;
+      background: var(--gt-bar);
+      border-bottom: 1px solid var(--gt-border);
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .gt-tabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      overflow-x: auto;
+      flex: 1;
+      min-width: 0;
+    }
+
+    .gt-tabs::-webkit-scrollbar {
+      display: none;
+    }
+
+    .gt-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 26px;
+      padding: 0 8px;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--gt-muted);
+      cursor: pointer;
+      white-space: nowrap;
+      user-select: none;
+      border: 1px solid transparent;
+      font-size: 12px;
+    }
+
+    .gt-tab:hover {
+      background: var(--gt-btn-hover);
+      color: var(--gt-fg);
+    }
+
+    .gt-tab.active {
+      background: var(--gt-tab-active);
+      color: var(--gt-fg);
+      border-color: var(--gt-border);
+    }
+
+    .gt-tab-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #34d399;
+      flex-shrink: 0;
+    }
+
+    .gt-tab.exited .gt-tab-dot {
+      background: #6b7280;
+    }
+
+    .gt-tab-close {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 15px;
+      height: 15px;
+      border-radius: 3px;
+      font-size: 13px;
+      line-height: 1;
+      color: var(--gt-muted);
+    }
+
+    .gt-tab-close:hover {
+      background: rgba(255, 255, 255, 0.14);
+      color: #fff;
+    }
+
+    .gt-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .gt-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 26px;
+      padding: 0 8px;
+      border: 1px solid var(--gt-border);
+      border-radius: 5px;
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--gt-fg);
+      font-size: 11px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .gt-btn:hover {
+      background: var(--gt-btn-hover);
+    }
+
+    .gt-btn-danger {
+      color: #f38ba8;
+      border-color: rgba(243, 139, 168, 0.25);
+    }
+
+    .gt-btn-danger:hover {
+      background: rgba(243, 139, 168, 0.14);
+    }
+
+    .gt-btn-icon {
+      width: 26px;
+      padding: 0;
+      justify-content: center;
+      font-size: 15px;
+    }
+
+    .gt-ext-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .gt-select {
+      height: 26px;
+      padding: 0 6px;
+      border: 1px solid var(--gt-border);
+      border-radius: 5px;
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--gt-fg);
+      font-size: 11px;
+      outline: none;
+      cursor: pointer;
+    }
+
+    .gt-select option {
+      background: #181825;
+      color: #cdd6f4;
+    }
+
+    .gt-stage {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      padding: 6px 4px 4px 8px;
+      background: var(--gt-bg);
+    }
+
+    .gt-term-pane {
+      position: absolute;
+      inset: 6px 4px 4px 8px;
+      display: none;
+    }
+
+    .gt-term-pane.active {
+      display: block;
+    }
+
+    .gt-toast {
+      position: fixed;
+      right: 12px;
+      bottom: 12px;
+      padding: 6px 10px;
+      border-radius: 6px;
+      background: rgba(30, 35, 48, 0.96);
+      border: 1px solid var(--gt-border);
+      color: var(--gt-fg);
+      font-size: 11px;
+      z-index: 999;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.18s ease;
+    }
+
+    .gt-toast.show {
+      opacity: 1;
+    }
+
+    .gt-boot-loading {
+      position: absolute;
+      inset: 0;
+      background: var(--gt-bg);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      color: var(--gt-muted);
+      font-size: 12px;
+      z-index: 20;
+      pointer-events: none;
+    }
+
+    .gt-boot-loading.hidden {
+      display: none;
+    }
+
+    .gt-boot-spinner {
+      width: 20px;
+      height: 20px;
+      border: 2px solid rgba(205, 214, 244, 0.16);
+      border-top-color: var(--gt-accent);
+      border-radius: 50%;
+      animation: gt-boot-spin 0.75s linear infinite;
+    }
+
+    @keyframes gt-boot-spin {
+      to { transform: rotate(360deg); }
+    }
+  </style>
+</head>
+<body>
+  <div class="gt-shell">
+    <div class="gt-topbar">
+      <div class="gt-tabs" id="tabList"></div>
+      <div class="gt-actions">
+        <button class="gt-btn gt-btn-icon" id="btnNewTab" title="新建终端">+</button>
+        <button class="gt-btn" id="btnClear" title="清空当前终端屏幕">清屏</button>
+        <button class="gt-btn gt-btn-danger" id="btnStop" title="终止当前标签页运行中的进程 (Ctrl+C)">终止</button>
+        <div class="gt-ext-group">
+          <select class="gt-select" id="extTermSelect" title="选择外部终端"></select>
+          <button class="gt-btn" id="btnGhostty" title="在选中的外部终端中打开当前目录">打开终端</button>
+        </div>
+      </div>
+    </div>
+    <div class="gt-stage" id="termStage">
+      <div class="gt-boot-loading" id="bootLoading">
+        <div class="gt-boot-spinner"></div>
+        <span>正在启动终端...</span>
+      </div>
+    </div>
+  </div>
+  <div class="gt-toast" id="toast"></div>
+
+  <script>
+    const urlParams = new URLSearchParams(window.location.search);
+    const state = {
+      workspace: urlParams.get('workspace') || '',
+      conversationId: urlParams.get('conversationId') || '',
+      tabs: new Map(),
+      activeId: null,
+      creating: false,
+    };
+
+    const $tabList = document.getElementById('tabList');
+    const $stage = document.getElementById('termStage');
+    const $toast = document.getElementById('toast');
+    const $bootLoading = document.getElementById('bootLoading');
+    let bootHideTimer = null;
+
+    function showBootLoading() {
+      clearTimeout(bootHideTimer);
+      $bootLoading?.classList.remove('hidden');
+    }
+
+    function hideBootLoading() {
+      clearTimeout(bootHideTimer);
+      $bootLoading?.classList.add('hidden');
+    }
+
+    function showToast(msg) {
+      $toast.textContent = msg;
+      $toast.classList.add('show');
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(() => $toast.classList.remove('show'), 2200);
+    }
+
+    async function apiGet(path, opts = {}) {
+      const res = await window.sidecar.fetch(path, { method: 'GET', ...opts });
+      return res.json();
+    }
+
+    async function apiPost(path, payload) {
+      const res = await window.sidecar.fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload || {}),
+      });
+      return res.json();
+    }
+
+    function base64ToBytes(b64) {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      return bytes;
+    }
+
+    function strToBase64(str) {
+      const bytes = new TextEncoder().encode(str);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) {
+        bin += String.fromCharCode(bytes[i]);
+      }
+      return btoa(bin);
+    }
+
+    function renderTabs() {
+      $tabList.innerHTML = '';
+      for (const tab of state.tabs.values()) {
+        const el = document.createElement('div');
+        el.className = 'gt-tab' + (tab.id === state.activeId ? ' active' : '') + (tab.exited ? ' exited' : '');
+        el.title = tab.cwd || tab.title;
+
+        const dot = document.createElement('span');
+        dot.className = 'gt-tab-dot';
+        el.appendChild(dot);
+
+        const label = document.createElement('span');
+        label.textContent = `${tab.title} #${tab.seq}`;
+        el.appendChild(label);
+
+        const close = document.createElement('span');
+        close.className = 'gt-tab-close';
+        close.textContent = '×';
+        close.title = '关闭终端';
+        close.addEventListener('click', (e) => {
+          e.stopPropagation();
+          closeTab(tab.id);
+        });
+        el.appendChild(close);
+
+        el.addEventListener('click', () => activateTab(tab.id));
+        $tabList.appendChild(el);
+      }
+    }
+
+    function fitActiveTerminal() {
+      const tab = state.tabs.get(state.activeId);
+      if (!tab || !tab.fitAddon) return;
+      try {
+        tab.fitAddon.fit();
+        const cols = tab.term.cols;
+        const rows = tab.term.rows;
+        if (cols && rows && (cols !== tab.lastCols || rows !== tab.lastRows)) {
+          tab.lastCols = cols;
+          tab.lastRows = rows;
+          apiPost('/api/term/resize', { id: tab.id, cols, rows }).catch(() => {});
+        }
+      } catch {}
+    }
+
+    function activateTab(id) {
+      if (!state.tabs.has(id)) return;
+      state.activeId = id;
+      for (const tab of state.tabs.values()) {
+        const isActive = tab.id === id;
+        tab.paneEl.classList.toggle('active', isActive);
+        if (!isActive && tab.pollController) {
+          try { tab.pollController.abort(); } catch {}
+          tab.pollController = null;
+        }
+      }
+      renderTabs();
+      const activeTab = state.tabs.get(id);
+      if (activeTab && !activeTab.disposed && !activeTab.exited && !activeTab.polling) {
+        pollSession(activeTab);
+      }
+      requestAnimationFrame(() => {
+        fitActiveTerminal();
+        state.tabs.get(id)?.term.focus();
+      });
+    }
+
+    function mountSession(sessionMeta) {
+      if (state.tabs.has(sessionMeta.id)) {
+        activateTab(sessionMeta.id);
+        return;
+      }
+
+      const paneEl = document.createElement('div');
+      paneEl.className = 'gt-term-pane';
+      $stage.appendChild(paneEl);
+
+      const TerminalCtor = window.Terminal;
+      const FitAddonCtor = window.FitAddon?.FitAddon || window.FitAddon;
+
+      const term = new TerminalCtor({
+        cursorBlink: true,
+        cursorStyle: 'bar',
+        fontFamily: '"Maple Mono NF", "Maple Mono NF CN", "JetBrainsMono Nerd Font", "MesloLGS NF", Menlo, Monaco, monospace',
+        fontSize: 13,
+        lineHeight: 1.25,
+        scrollback: 5000,
+        theme: {
+          background: '#1e1e2e',
+          foreground: '#cdd6f4',
+          cursor: '#f5e0dc',
+          cursorAccent: '#1e1e2e',
+          selectionBackground: 'rgba(137, 180, 250, 0.3)',
+          black: '#45475a',
+          red: '#f38ba8',
+          green: '#a6e3a1',
+          yellow: '#f9e2af',
+          blue: '#89b4fa',
+          magenta: '#f5c2e7',
+          cyan: '#94e2d5',
+          white: '#bac2de',
+          brightBlack: '#585b70',
+          brightRed: '#f38ba8',
+          brightGreen: '#a6e3a1',
+          brightYellow: '#f9e2af',
+          brightBlue: '#89b4fa',
+          brightMagenta: '#f5c2e7',
+          brightCyan: '#94e2d5',
+          brightWhite: '#a6adc8',
+        },
+      });
+
+      const fitAddon = new FitAddonCtor();
+      term.loadAddon(fitAddon);
+      term.open(paneEl);
+
+      term.registerLinkProvider({
+        provideLinks(bufferLineNumber, callback) {
+          const line = term.buffer.active.getLine(bufferLineNumber - 1);
+          if (!line) return callback(undefined);
+          const text = line.translateToString(true);
+          const regex = /https?:\/\/[^\s"'`<>()[\]{}]+/g;
+          const links = [];
+          let match;
+          while ((match = regex.exec(text)) !== null) {
+            const raw = match[0].replace(/[.,;:!?]+$/, '');
+            if (!raw) continue;
+            const startX = match.index + 1;
+            const endX = match.index + raw.length;
+            links.push({
+              range: {
+                start: { x: startX, y: bufferLineNumber },
+                end: { x: endX, y: bufferLineNumber },
+              },
+              text: raw,
+              activate(event, uri) {
+                apiPost('/api/term/open-url', { url: uri }).then((res) => {
+                  if (!res?.ok) {
+                    window.open(uri, '_blank', 'noopener');
+                  }
+                }).catch(() => {
+                  window.open(uri, '_blank', 'noopener');
+                });
+              },
+            });
+          }
+          callback(links.length ? links : undefined);
+        },
+      });
+
+      const tab = {
+        id: sessionMeta.id,
+        seq: sessionMeta.seq,
+        title: sessionMeta.title,
+        cwd: sessionMeta.cwd,
+        cursor: 0,
+        exited: Boolean(sessionMeta.exited),
+        term,
+        fitAddon,
+        paneEl,
+        lastCols: 0,
+        lastRows: 0,
+        disposed: false,
+        polling: false,
+        pollController: null,
+        pendingInput: '',
+        flushTimer: null,
+      };
+
+      function flushInput() {
+        tab.flushTimer = null;
+        if (!tab.pendingInput || tab.disposed) return;
+        const payload = tab.pendingInput;
+        tab.pendingInput = '';
+        apiPost('/api/term/input', {
+          id: tab.id,
+          dataBase64: strToBase64(payload),
+        }).catch(() => {});
+      }
+
+      term.onData((data) => {
+        if (tab.exited) return;
+        tab.pendingInput += data;
+        if (!tab.flushTimer) {
+          tab.flushTimer = setTimeout(flushInput, 8);
+        }
+      });
+
+      term.attachCustomKeyEventHandler((ev) => {
+        if (ev.type === 'keydown' && (ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'c' && ev.metaKey) {
+          const sel = term.getSelection();
+          if (sel) {
+            navigator.clipboard?.writeText(sel).catch(() => {});
+            return false;
+          }
+        }
+        return true;
+      });
+
+      state.tabs.set(tab.id, tab);
+      activateTab(tab.id);
+      clearTimeout(bootHideTimer);
+      bootHideTimer = setTimeout(hideBootLoading, 600);
+    }
+
+    async function pollSession(tab) {
+      if (tab.polling || tab.disposed) return;
+      tab.polling = true;
+      try {
+        while (!tab.disposed && state.activeId === tab.id) {
+          const controller = new AbortController();
+          tab.pollController = controller;
+          try {
+            const res = await apiGet(`/api/term/poll?id=${encodeURIComponent(tab.id)}&cursor=${tab.cursor}`, {
+              signal: controller.signal,
+            });
+            if (tab.disposed || state.activeId !== tab.id) break;
+            if (res.notFound) {
+              tab.exited = true;
+              renderTabs();
+              break;
+            }
+            if (Array.isArray(res.chunks) && res.chunks.length) {
+              hideBootLoading();
+              for (const b64 of res.chunks) {
+                tab.term.write(base64ToBytes(b64));
+              }
+            }
+            if (typeof res.cursor === 'number') {
+              tab.cursor = res.cursor;
+            }
+            if (res.exited && !tab.exited) {
+              tab.exited = true;
+              tab.term.writeln(`\r\n\x1b[90m[进程已退出 (code: ${res.exitCode ?? 0})]\x1b[0m`);
+              renderTabs();
+              break;
+            }
+          } catch (err) {
+            if (err?.name === 'AbortError' || tab.disposed || state.activeId !== tab.id) break;
+            await new Promise((r) => setTimeout(r, 800));
+          } finally {
+            if (tab.pollController === controller) tab.pollController = null;
+          }
+        }
+      } finally {
+        tab.polling = false;
+      }
+    }
+
+    async function createNewTab() {
+      if (state.creating) return;
+      state.creating = true;
+      try {
+        const approxCols = Math.max(40, Math.floor(($stage.clientWidth - 20) / 8));
+        const approxRows = Math.max(10, Math.floor(($stage.clientHeight - 16) / 18));
+        const res = await apiPost('/api/term/create', {
+          workspace: state.workspace,
+          conversationId: state.conversationId,
+          cols: approxCols,
+          rows: approxRows,
+        });
+        if (res.ok && res.session) {
+          mountSession(res.session);
+        } else {
+          showToast(res.error || '创建终端失败');
+        }
+      } finally {
+        state.creating = false;
+      }
+    }
+
+    async function closeTab(id) {
+      const tab = state.tabs.get(id);
+      if (!tab) return;
+      tab.disposed = true;
+      clearTimeout(tab.flushTimer);
+      try { tab.pollController?.abort(); } catch {}
+      tab.pollController = null;
+      try {
+        tab.term.dispose();
+      } catch {}
+      tab.paneEl.remove();
+      state.tabs.delete(id);
+      apiPost('/api/term/close', { id }).catch(() => {});
+
+      if (state.activeId === id) {
+        const next = Array.from(state.tabs.keys()).pop() || null;
+        if (next) {
+          activateTab(next);
+        } else {
+          state.activeId = null;
+          renderTabs();
+          await createNewTab();
+        }
+      } else {
+        renderTabs();
+      }
+    }
+
+    document.getElementById('btnNewTab').addEventListener('click', createNewTab);
+    document.getElementById('btnClear').addEventListener('click', () => {
+      const tab = state.tabs.get(state.activeId);
+      if (tab) {
+        tab.term.clear();
+        tab.term.focus();
+      }
+    });
+    document.getElementById('btnStop').addEventListener('click', async () => {
+      const tab = state.tabs.get(state.activeId);
+      if (!tab) return;
+      if (tab.exited) {
+        showToast('当前终端进程已退出');
+        return;
+      }
+      const res = await apiPost('/api/term/interrupt', { id: tab.id }).catch(() => ({ ok: false }));
+      if (res.ok) {
+        showToast('已发送终止信号 (Ctrl+C)');
+      } else {
+        showToast(res.error || '终止失败');
+      }
+      tab.term.focus();
+    });
+    const $extTermSelect = document.getElementById('extTermSelect');
+    const EXT_TERM_KEY = 'agy_ext_terminal_v1';
+
+    async function loadExternalTerminals() {
+      try {
+        const res = await apiGet('/api/term/terminals');
+        if (!res?.ok || !Array.isArray(res.terminals)) return;
+        $extTermSelect.innerHTML = '';
+        for (const t of res.terminals) {
+          const opt = document.createElement('option');
+          opt.value = t.id;
+          opt.textContent = t.name;
+          $extTermSelect.appendChild(opt);
+        }
+        const saved = localStorage.getItem(EXT_TERM_KEY);
+        if (saved && res.terminals.some((t) => t.id === saved)) {
+          $extTermSelect.value = saved;
+        } else if (res.defaultId) {
+          $extTermSelect.value = res.defaultId;
+        }
+      } catch {}
+    }
+
+    $extTermSelect.addEventListener('change', () => {
+      try { localStorage.setItem(EXT_TERM_KEY, $extTermSelect.value); } catch {}
+    });
+
+    loadExternalTerminals();
+
+    document.getElementById('btnGhostty').addEventListener('click', async () => {
+      const res = await apiPost('/api/term/open-external', {
+        id: state.activeId,
+        terminalId: $extTermSelect.value,
+        workspace: state.workspace,
+        conversationId: state.conversationId,
+      });
+      if (res.ok) {
+        showToast(`已在 ${res.terminalName || '外部终端'} 打开: ${res.cwd}`);
+      } else {
+        showToast(`打开外部终端失败: ${res.error || '未知错误'}`);
+      }
+    });
+
+    const resizeObserver = new ResizeObserver(() => {
+      clearTimeout(resizeObserver._t);
+      resizeObserver._t = setTimeout(fitActiveTerminal, 40);
+    });
+    resizeObserver.observe($stage);
+
+    window.addEventListener('focus', () => {
+      const tab = state.tabs.get(state.activeId);
+      if (tab && !tab.disposed) {
+        tab.term.focus();
+      }
+    });
+
+    async function bootstrap() {
+      try {
+        const qs = new URLSearchParams();
+        if (state.workspace) qs.set('workspace', state.workspace);
+        if (state.conversationId) qs.set('conversationId', state.conversationId);
+        const query = qs.toString();
+        const listRes = await apiGet('/api/term/list' + (query ? '?' + query : ''));
+        if (listRes.ok && Array.isArray(listRes.sessions) && listRes.sessions.length > 0) {
+          for (const s of listRes.sessions) {
+            mountSession(s);
+          }
+          return;
+        }
+      } catch {}
+      await createNewTab();
+    }
+
+    let bootstrapped = false;
+    let fallbackTimer = null;
+    if (window.sidecar?.onWorkspaceChange) {
+      window.sidecar.onWorkspaceChange((uris) => {
+        const list = Array.isArray(uris) ? uris : [];
+        const nextWs = list[0] || '';
+        const prevWs = state.workspace;
+        if (nextWs) {
+          state.workspace = nextWs;
+        }
+        if (!bootstrapped) {
+          bootstrapped = true;
+          clearTimeout(fallbackTimer);
+          bootstrap();
+          return;
+        }
+        // 切换到新项目工作区时，卸载当前视图页签并加载目标项目的终端会话
+        if (nextWs && prevWs && nextWs !== prevWs) {
+          for (const tab of state.tabs.values()) {
+            tab.disposed = true;
+            clearTimeout(tab.flushTimer);
+            try { tab.pollController?.abort(); } catch {}
+            tab.pollController = null;
+            try { tab.term.dispose(); } catch {}
+            tab.paneEl.remove();
+          }
+          state.tabs.clear();
+          state.activeId = null;
+          renderTabs();
+          showBootLoading();
+          bootstrap();
+        }
+        if (nextWs && !prevWs && state.tabs.size === 1) {
+          const onlyTab = Array.from(state.tabs.values())[0];
+          if (onlyTab && !onlyTab.exited) {
+            apiPost('/api/term/close', { id: onlyTab.id }).catch(() => {});
+            onlyTab.disposed = true;
+            clearTimeout(onlyTab.flushTimer);
+            try { onlyTab.term.dispose(); } catch {}
+            onlyTab.paneEl.remove();
+            state.tabs.delete(onlyTab.id);
+            state.activeId = null;
+            createNewTab();
+          }
+        }
+      });
+    }
+    fallbackTimer = setTimeout(() => {
+      if (!bootstrapped) {
+        bootstrapped = true;
+        bootstrap();
+      }
+    }, 1500);
+  </script>
+</body>
+</html>
