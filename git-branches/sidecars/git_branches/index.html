@@ -2091,7 +2091,8 @@
       const mergeReady = Boolean(repo.isMerging && cCount === 0);
       const conflictTargetEnv = getActiveConflictTargetEnv();
       const isDetachedNoTarget = Boolean(repo.detached && !conflictTargetEnv);
-      if (!repo.isMerging || mergeReady) {
+      const curResolveEntry = getAiResolvingEntry();
+      if (!repo.isMerging || (mergeReady && curResolveEntry?.mode !== 'backend')) {
         stopAiResolveTracking(true);
       }
       const hasAiReport = Boolean(wsReportKey && state.aiResolveReportByWs[wsReportKey]?.details?.length);
@@ -2884,7 +2885,7 @@
 
     function handleWorkspaceSwitchedAfterClean(res) {
       if (!res?.switchedTo) return;
-      const fallbackRoot = res.mainRepoRoot || res.switchedTo;
+      const fallbackRoot = res.switchedTo || res.mainRepoRoot;
       if (fallbackRoot && normalizeWsPath(fallbackRoot) !== normalizeWsPath(state.activeWorkspace)) {
         state.activeWorkspace = fallbackRoot;
         state.diffCache = {};
