@@ -1,15 +1,11 @@
-# Antigravity 效率插件包（Git 分支 & Worktree + 内置终端）
+# Antigravity 效率插件包（Git 分支 & Worktree + 悬浮终端）
 
 > 当前版本：**`v1.2.2`** · 查看完整 [更新日志 (CHANGELOG.md)](./CHANGELOG.md) · [GitHub Releases](https://github.com/RunAiWan/antigravity-plugins/releases)
 
-一套面向 **Antigravity Desktop** 的零依赖侧边栏扩展插件，原生兼容 **macOS / Windows**：
+一套面向 **Antigravity Desktop** 的零依赖增强插件，原生兼容 **macOS / Windows**，支持浅色与深色主题自适应，并内置 GitHub 新版本检测：
 
-1. **`git-branches`（Git 分支）**：右侧面板可视化管理 Git 分支、**Git Worktree（工作树）**、代码 Diff、AI 生成提交说明、暂存（Stash）、提交历史、冲突一键解决与 MR 流程。
-2. **`ghostty-terminal`（内置终端）**：在右侧面板直接运行交互式终端（macOS 走 PTY + zsh/bash，Windows 走 ConPTY + PowerShell/CMD），支持多标签页与一键唤起外部终端。
-
-<p align="center">
-  <img src="./docs/git-branches-worktree.png" alt="git-branches 工作树与子模块管理界面预览" width="420" />
-</p>
+1. **`git-branches`（Git 分支）**：可视化管理 Git 分支、**Git Worktree（工作树）**、代码 Diff、AI 生成提交说明、合并冲突（含 AI 解冲突与工作树隔离解冲突）、贮藏（Stash）、提交历史与一键建 MR。
+2. **`ghostty-terminal`（悬浮 / 侧栏终端）**：在顶栏提供随用随收的**悬浮终端**与多标签交互式终端（macOS 走 PTY + zsh/bash，Windows 走零依赖 ConPTY + PowerShell/CMD），并支持一键唤起外部终端。
 
 ---
 
@@ -32,18 +28,20 @@ $d="$HOME\.antigravity-plugins"; if(Test-Path "$d\.git"){git -C $d pull}else{git
 > 无论之前是否安装过、目录是否已存在，直接复制上面这一行执行即可自动拉取最新代码并安装；默认采用**复制模式**写入 `~/.gemini/config/plugins/`（确保 Antigravity 客户端稳定识别插件目录，避免 Windows Junction / 软链接不被扫描的问题）。
 
 ### 方式 B：下载仓库压缩包双击安装（零命令行）
-1. 下载并解压本仓库（注意保留解压目录，或使用 `node install.mjs --copy` 复制安装）。
+1. 下载并解压本仓库。
 2. **macOS 用户**：双击 `install-mac.command`（如提示权限受限，右键 → 打开，或在终端执行 `node install.mjs`）。
 3. **Windows 用户**：双击 `install-win.bat`。
 
 ### 生效方式
-安装完成后，**重启 Antigravity 客户端**（或在客户端的「插件 / 自定义设置」中确认已启用 `Git 分支` 与 `Ghostty 终端`），即可在右侧扩展栏看到对应图标。
+安装完成后，**重启 Antigravity 客户端**（Windows 在外部 PowerShell 执行会自动重启），即可在右侧扩展栏看到 **`Git 分支`**，并在顶栏「打开 IDE」旁看到 **`>_ 终端`** 悬浮入口。
 
 ---
 
 ## 二、更新与卸载
 
-- **更新插件**：
+- **插件内自动检测更新（`v1.2.0+`）**：
+  打开插件面板后会在后台静默检查 GitHub 最新 Release（本地缓存 6 小时，离线自动跳过）。检测到新版本时，右上角工具栏会出现琥珀色 **`🆕 vX.X.X`** 按钮，点击即可一键拉取更新（如文件被占用则自动复制更新命令到剪贴板）。
+- **命令行更新插件**：
   ```bash
   # macOS / Linux
   git -C ~/.antigravity-plugins pull && node ~/.antigravity-plugins/install.mjs
@@ -51,7 +49,6 @@ $d="$HOME\.antigravity-plugins"; if(Test-Path "$d\.git"){git -C $d pull}else{git
   # Windows (在外部 PowerShell 执行时，会自动关闭并重启 Antigravity 客户端)
   git -C "$HOME\.antigravity-plugins" pull; node "$HOME\.antigravity-plugins\install.mjs"
   ```
-  更新后重启 Antigravity 客户端（或刷新侧边栏）即可生效。
 - **软链接安装模式**（仅调试用，部分客户端版本可能不识别软链/Junction）：
   ```bash
   node install.mjs --symlink
@@ -70,20 +67,33 @@ $d="$HOME\.antigravity-plugins"; if(Test-Path "$d\.git"){git -C $d pull}else{git
 | 插件 | macOS | Windows |
 | :--- | :--- | :--- |
 | **`git-branches`** | Node.js 18+、Git | Node.js 18+、Git |
-| **`ghostty-terminal`** | Python 3（系统自带） | **需 Python 3**（仅侧边栏内嵌终端需要；脚本会说明用途并询问是否通过 `winget` 安装） |
+| **`ghostty-terminal`** | Python 3（系统自带） | **需 Python 3**（仅侧边栏/悬浮内嵌终端需要；脚本会说明用途并询问是否通过 `winget` 安装） |
 
 ---
 
-## 四、`git-branches` 核心功能一览
+## 四、`git-branches` 详细功能指南
 
-### 1. 可视化 Git Worktree（多分支并行开发神器）
+### 1. 提交、Diff 与 AI 提交说明
+<p align="center">
+  <img src="./docs/git-branches-changes.png" alt="git-branches 提交、Diff 与 AI 生成提交说明界面" width="380" />
+</p>
+
+- **改动分组与行内 Diff**：清晰区分「暂存的更改」与「更改」列表，点击任意文件即可展开行内 Diff 预览，支持单文件/批量暂存（`+`）、取消暂存（`−`）、撤销改动，双击或点击跳转图标可直接在编辑器中打开文件。
+- **AI 生成规范 Commit Message**：点击输入框右上角 **`✨ 生成`**，自动结合当前暂存区（或工作区）Diff 生成结构化提交说明，支持切换 AI 模型并通过 **`测可用`** 按钮一键校验模型连通性与延迟。
+- **快捷提交与撤回**：支持 **`✓ 提交`**、`提交并 Push`，以及一键 **撤回上次提交**（`git reset --soft HEAD~1`，保留所有改动到暂存区）。
+
+### 2. 可视化 Git Worktree（多分支并行开发）
+<p align="center">
+  <img src="./docs/git-branches-worktree.png" alt="git-branches 工作树管理界面" width="380" />
+</p>
+
 无需 `git stash` 或反复切分支中断当前开发，直接在 **「工作树」** 页签可视化操作：
 - **三种一键创建模式**：
   - **✨ 新建分支**：默认优先锁定 `origin/master`（自动先拉最新），防止误基于半成品分支切出串代码；支持自定义中文/英文目录名。
   - **📂 已有分支**：检出已有本地或远程分支（自动快进；遇到 `uat / test / demo / stage / pre_prod` 等受保护环境分支自动走 `--detach` 游离检出，不污染本地分支）。
   - **🔍 临时游离 (Detach)**：适合临时查代码、对比版本或解冲突。
 - **前端工程开箱即跑**：
-  - 自动在同级 `<仓库名>-worktrees/` 下生成目录；
+  - 自动在同级 `<仓库名>-worktrees/` 下生成工作树目录；
   - 自动离线初始化 Git 子模块（`--reference` 复用主仓库对象）；
   - 自动共享主仓库（及子模块）的 `node_modules`（macOS 软链 / Windows Junction），并自动写入本地 `.git/info/exclude` 保持工作区干净；
   - 自动同步 `.env.local` 与 `.agents / .claude / .gemini` 本地配置。
@@ -94,28 +104,49 @@ $d="$HOME\.antigravity-plugins"; if(Test-Path "$d\.git"){git -C $d pull}else{git
   - 移除工作树时自动防误删未推送提交，支持 `仅移目录`、`移+删本地`、`移+删本地与远程`，并同步清理左侧项目与会话；
   - 支持 **`🧹 清理已合入`** 批量回收已合入主干的干净工作树，以及 **`清理残留`** 一键清除失效僵尸项目。
 
-### 2. 日常 Git 全流程提效
-- **本地 / 远程分支**：一键切换、拉取、拉并合并、发布/推送、安全删本地及远程分支；任意分支均支持点 **`+树`** 一键转为工作树。
-- **提交与 Diff**：行内查看文件 Diff、双击直接打开文件、单文件撤销/暂存、支持 **✨ AI 生成规范 Commit Message**、撤回上次提交（`reset --soft HEAD~1`）。
-- **合并冲突处理**：冲突文件预览、右键/按钮一键「用我的 / 用他们的」或发送给 **AI 解决冲突**；MR 流程检测到冲突时自动浮现 **「⚡ 工作树解冲突」** 隔离解决并推送销毁。
-- **子仓库联动**：自动识别 Git Submodule 并在底部提供独立折叠面板管理。
+### 3. 贮藏（Stash）、分支管理与提交历史
+<p align="center">
+  <img src="./docs/git-branches-stash.png" alt="git-branches Stash 贮藏列表界面" width="380" />
+</p>
+
+- **Stash 贮藏管理**：右上角快捷 **`Stash`** 按钮或「贮藏」页签一键 **`+ 贮藏当前改动`**，支持每条记录一键 **`Pop`**、**`应用`** 或 **`删`**。
+- **本地 / 远程分支**：一键切换、拉取（`Fetch` / `Pull`）、推送（`Push`）、安全删除本地及远程分支；任意分支均支持点 **`+树`** 一键转为独立工作树。
+- **提交日志与子仓库**：在「日志」页签按时间线浏览提交记录并展开每次提交的文件变更；自动识别 Git Submodule 并在底部提供独立切换/管理入口。
+
+### 4. 合并冲突处理 & 一键建 MR
+- **手动 & AI 解冲突**：存在合并冲突时顶部自动弹出合并横幅，支持查看冲突块对比、右键/按钮一键「用我的 / 用他们的」，或交给 **AI 解决冲突**；AI 解完后保留在未暂存区供确认，支持按文件恢复原始冲突标记或切换模型重解。
+- **手动命令同步感知**：即使你在终端或对话中手动解决冲突并 `git add`，面板也会在 2.5~3 秒内自动同步为「冲突已全部解决，可直接完成合并提交」。
+- **一键建 MR 与隔离解冲突**：内置项目 `npm run mr` 交互流程（支持多目标环境分支勾选、自动合并与日志实时输出）；若遇到服务端 MR 冲突，自动浮现 **「⚡ 工作树解冲突」**，在临时工作树中解决并推送后自动清理。
+- **浅色 / 深色主题 & Windows 编码兼容**：全部横幅、目标分支标签、日志框与 Diff 高亮均自适应浅色与深色模式，Windows 下自动处理 UTF-8 / GBK 输出防乱码。
 
 ---
 
-## 五、`ghostty-terminal` 核心功能一览
-- 右侧边栏内嵌多标签交互式终端，自动定位到当前会话绑定的工作区目录；
-- macOS 支持一键唤起外部 Ghostty / Terminal；Windows 自动适配 PowerShell / Windows Terminal。
+## 五、`ghostty-terminal` 详细功能指南（悬浮终端）
+
+<p align="center">
+  <img src="./docs/ghostty-terminal-float.png" alt="ghostty-terminal 顶栏悬浮终端界面" width="520" />
+</p>
+
+- **顶栏悬浮终端（随用随收）**：自动在 Antigravity 顶栏「打开 IDE」旁注入 **`>_ 终端`** 按钮，点击即可呼出悬浮终端窗，不占用右侧边栏宝贵宽度，再次点击或按右上角关闭即可收起并保留后台会话。
+- **多标签实时交互终端**：
+  - macOS 原生走 PTY（支持 `zsh` / `bash` 与完整 ANSI/Powerlevel10k 配色渲染）；
+  - Windows 通过零第三方依赖的 Python `ctypes` 调用原生 `CreatePseudoConsole (ConPTY)`，自动适配 `pwsh` / `powershell` / `cmd`；
+  - 支持 **`+` 新建多标签**、**`清屏`**、**`终止`**（发送 `Ctrl+C`）。
+- **自动跟随工作区与 Worktree**：切换会话或切入不同工作树时，自动定位到当前工作区根目录启动终端。
+- **一键唤起外部终端**：右上角下拉菜单支持直接用外部终端打开当前目录（macOS 支持 Ghostty / Terminal / iTerm2，Windows 支持 Windows Terminal / PowerShell / CMD）。
 
 ---
 
 ## 六、常见问题
 
 1. **安装后右侧看不到插件图标？**
-   - 请完全退出并重新打开 Antigravity 客户端，确认 `~/.gemini/config/plugins/` 下存在 `git-branches` 和 `ghostty-terminal` 两个文件夹，并在「插件/自定义设置」中已开启。
-2. **Windows 下打开 `ghostty-terminal` 提示找不到 Python？**
-   - 从官网或 Microsoft Store 安装 Python 3（安装时勾选 `Add python.exe to PATH`），重启 Antigravity 即可。
-3. **Windows 下创建 Worktree 共享 `node_modules` 需要管理员权限吗？**
+   - 请完全退出并重新打开 Antigravity 客户端，确认 `~/.gemini/config/plugins/` 下存在 `git-branches` 和 `ghostty-terminal` 两个文件夹（真实目录而非无效软链），并在「插件/自定义设置」中已开启。
+2. **更新按钮 `🆕` 什么时候出现？**
+   - 更新检测功能自 **`v1.2.0`** 起内置，打开面板约 1.5 秒后后台检查 GitHub 最新 Release（本地缓存 6 小时）；只有远端版本号高于本机当前版本时才会显示。若本机还是 `v1.0.0` / `v1.1.0`，请先执行一次上方的一行命令升级。
+3. **Windows 下 `ghostty-terminal` 提示需要 Python 3？**
+   - 仅在侧边栏/悬浮内嵌终端中桥接 ConPTY 时需要 Python 3；`git-branches` 与 Antigravity 原生底部终端均不依赖 Python。安装脚本会提示用途并询问是否通过 `winget` 自动安装，也可手动从 Microsoft Store / python.org 安装（勾选 `Add python.exe to PATH`）。
+4. **Windows 下创建 Worktree 共享 `node_modules` 需要管理员权限吗？**
    - 不需要。插件在 Windows 上使用的是目录联接（Junction），普通用户权限即可无感创建与安全移除。
-4. **Windows 更新/重装/卸载时报错 `Error: EBUSY: resource busy or locked, rmdir ...ghostty_terminal`？**
+5. **Windows 更新/重装/卸载时报错 `Error: EBUSY: resource busy or locked, rmdir ...ghostty_terminal`？**
    - **原因**：Antigravity 客户端或 `ghostty-terminal` 的 Python sidecar 后台进程仍在运行，锁定了旧插件目录。
-   - **解决**：先**完全退出 Antigravity 客户端**（若任务管理器中仍有残留 `python.exe` 占用该目录可一并结束），然后直接重新运行 `node "$HOME\.antigravity-plugins\install.mjs"`（若已 clone 过仓库，无需重复 `git clone`），完成后再打开客户端即可。
+   - **解决**：使用外部 PowerShell 执行一步到位命令（会自动关闭并重启客户端）；若是从 Antigravity 内置终端执行遇到提示，先手动完全退出客户端再重试即可。
