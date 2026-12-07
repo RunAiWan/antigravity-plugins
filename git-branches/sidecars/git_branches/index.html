@@ -205,6 +205,51 @@
       flex-shrink: 0;
       flex-wrap: wrap;
     }
+    .ai-model-bar {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      padding-top: 5px;
+      margin-top: 2px;
+      border-top: 1px dashed rgba(255, 255, 255, 0.12);
+      font-size: 11px;
+      color: var(--gb-muted);
+    }
+    .ai-model-dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #94a3b8;
+      flex-shrink: 0;
+    }
+    .ai-model-dot.ok { background: #4ade80; box-shadow: 0 0 6px rgba(74, 222, 128, 0.55); }
+    .ai-model-dot.err { background: #f87171; box-shadow: 0 0 6px rgba(248, 113, 113, 0.55); }
+    .ai-model-dot.testing { background: #60a5fa; animation: gb-pulse 1s ease-in-out infinite; }
+    .ai-model-select {
+      background: rgba(15, 23, 42, 0.72);
+      color: var(--gb-text, #e2e8f0);
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      border-radius: 4px;
+      padding: 2px 6px;
+      font-size: 11px;
+      max-width: 195px;
+      outline: none;
+      cursor: pointer;
+    }
+    .ai-model-select:focus { border-color: #60a5fa; }
+    .ai-model-status {
+      font-size: 11px;
+      color: var(--gb-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 240px;
+    }
+    .ai-model-status.ok { color: #86efac; }
+    .ai-model-status.err { color: #fca5a5; }
 
     /* Conflict preview panel */
     .conflict-panel {
@@ -1083,10 +1128,17 @@
       <div class="merge-banner-actions">
         <button class="btn btn-sm" id="btnViewConflicts">查看冲突</button>
         <button class="btn btn-sm btn-primary" id="btnAiResolveConflicts">AI 解决冲突</button>
-        <button class="btn btn-sm hidden" id="btnCancelAiWait" title="停止自动检测 AI 解决进度">停止等待</button>
+        <button class="btn btn-sm hidden" id="btnCancelAiWait" title="停止 AI 解决冲突">停止等待</button>
         <button class="btn btn-sm btn-primary hidden" id="btnFinishMerge">完成合并</button>
         <button class="btn btn-sm btn-green hidden" id="btnFinishMergePush">完成并 Push</button>
         <button class="btn btn-sm btn-danger" id="btnAbortMerge">中止合并</button>
+      </div>
+      <div class="ai-model-bar" id="aiModelBar">
+        <span class="ai-model-dot" id="aiModelDot" title="模型可用性状态"></span>
+        <span>AI 模型:</span>
+        <select class="ai-model-select" id="aiModelSelect" title="选择用于解决冲突与生成提交信息的 AI 模型"></select>
+        <button class="btn btn-xs" id="btnTestAiModel" title="测试当前选中的 AI 模型是否可用">测试可用性</button>
+        <span class="ai-model-status" id="aiModelStatusText">未测试</span>
       </div>
     </div>
 
@@ -1283,10 +1335,13 @@
           <button class="gen-btn" id="btnGenMsg" title="根据改动自动生成提交说明">✨ 生成</button>
         </div>
         <div class="panel-actions">
-          <label class="checkbox-label">
-            <input type="checkbox" id="chkStageAll" />
-            未暂存时自动暂存全部
-          </label>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <label class="checkbox-label">
+              <input type="checkbox" id="chkStageAll" />
+              未暂存时自动暂存全部
+            </label>
+            <select class="ai-model-select" id="commitAiModelSelect" title="切换生成提交信息的 AI 模型" style="max-width:155px"></select>
+          </div>
           <div class="panel-actions-right">
             <button class="btn btn-sm" id="btnCommitOnly">✓ 提交</button>
             <button class="btn btn-primary btn-sm" id="btnCommitPush">提交并 Push</button>
@@ -1341,6 +1396,10 @@
       wtConflictOpen: false,
       mrConflictEnvs: [],
       aiResolvingByWs: {},
+      aiModels: [],
+      selectedAiModel: '',
+      aiModelHealth: {},
+      aiModelsLoaded: false,
     };
 
     const $ = (id) => document.getElementById(id);
@@ -1420,6 +1479,104 @@
       }
     }
 
+    function getShortModelLabel(modelId) {
+      const found = state.aiModels.find((m) => m.id === modelId);
+      if (found) return found.shortName || found.label || modelId;
+      return String(modelId || '').replace(/^[^/\s]+--/, '').replace(/\[1m\]$/, '') || '未配置';
+    }
+
+    function renderAiModelControls() {
+      const selects = [$('aiModelSelect'), $('commitAiModelSelect')].filter(Boolean);
+      for (const sel of selects) {
+        const optsHtml = state.aiModels.length
+          ? state.aiModels.map((m) => `<option value="${escapeHtml(m.id)}"${m.id === state.selectedAiModel ? ' selected' : ''}>${escapeHtml(m.label || m.shortName)}</option>`).join('')
+          : '<option value="">未检测到模型</option>';
+        sel.innerHTML = optsHtml;
+        if (state.selectedAiModel) sel.value = state.selectedAiModel;
+        sel.disabled = Boolean(getAiResolvingEntry());
+      }
+      const dot = $('aiModelDot');
+      const statusEl = $('aiModelStatusText');
+      const health = state.selectedAiModel ? state.aiModelHealth[state.selectedAiModel] : null;
+      if (dot) {
+        dot.className = 'ai-model-dot' + (health?.testing ? ' testing' : health ? (health.ok ? ' ok' : ' err') : '');
+      }
+      if (statusEl) {
+        if (health?.testing) {
+          statusEl.className = 'ai-model-status';
+          statusEl.textContent = '检测中…';
+        } else if (health) {
+          statusEl.className = `ai-model-status ${health.ok ? 'ok' : 'err'}`;
+          statusEl.textContent = health.ok ? `可用 (${health.latencyMs}ms)` : `不可用: ${health.error || '未知错误'}`;
+          statusEl.title = statusEl.textContent;
+        } else {
+          statusEl.className = 'ai-model-status';
+          statusEl.textContent = state.selectedAiModel ? '未测试' : '未配置模型';
+          statusEl.title = '';
+        }
+      }
+    }
+
+    async function loadAiModels() {
+      try {
+        const res = await apiGet('/api/ai/models');
+        if (res?.ok) {
+          state.aiModels = Array.isArray(res.models) ? res.models : [];
+          state.selectedAiModel = res.selectedModel || state.aiModels[0]?.id || '';
+          state.aiModelsLoaded = true;
+          renderAiModelControls();
+        }
+      } catch {}
+    }
+
+    async function switchAiModel(modelId) {
+      const next = String(modelId || '').trim();
+      if (!next) return;
+      state.selectedAiModel = next;
+      renderAiModelControls();
+      try {
+        const res = await apiPost('/api/ai/model', { model: next });
+        if (res?.ok) {
+          state.selectedAiModel = res.selectedModel || next;
+          if (Array.isArray(res.models)) state.aiModels = res.models;
+          renderAiModelControls();
+          showToast(`已切换 AI 模型为：${getShortModelLabel(state.selectedAiModel)}`, 'ok');
+        } else {
+          showToast(res?.error || '切换模型失败', 'err');
+        }
+      } catch (err) {
+        showToast(err?.message || '切换模型失败', 'err');
+      }
+    }
+
+    async function testAiModel(triggerBtn = null) {
+      const model = state.selectedAiModel;
+      if (!model) return showToast('未检测到可用模型配置', 'err');
+      state.aiModelHealth[model] = { testing: true };
+      renderAiModelControls();
+      if (triggerBtn) triggerBtn.disabled = true;
+      try {
+        const res = await apiPost('/api/ai/test', { workspace: state.activeWorkspace, model });
+        state.aiModelHealth[model] = {
+          ok: Boolean(res?.ok),
+          latencyMs: res?.latencyMs || 0,
+          error: res?.error || '',
+        };
+        renderAiModelControls();
+        if (res?.ok) {
+          showToast(`模型 ${getShortModelLabel(model)} 可用（耗时 ${res.latencyMs}ms）`, 'ok');
+        } else {
+          showToast(`模型 ${getShortModelLabel(model)} 不可用：${res?.error || '无响应'}`, 'err');
+        }
+      } catch (err) {
+        state.aiModelHealth[model] = { ok: false, error: err?.message || '测试失败' };
+        renderAiModelControls();
+        showToast(err?.message || '测试模型失败', 'err');
+      } finally {
+        if (triggerBtn) triggerBtn.disabled = false;
+      }
+    }
+
     function getAiResolvingEntry(ws = state.activeWorkspace) {
       const key = normalizeWsPath(ws || '');
       return key ? state.aiResolvingByWs[key] || null : null;
@@ -1427,7 +1584,7 @@
 
     let aiResolvePollTimer = null;
 
-    function stopAiResolveTracking(silent = true, ws = state.activeWorkspace) {
+    async function stopAiResolveTracking(silent = true, ws = state.activeWorkspace) {
       const key = normalizeWsPath(ws || '');
       if (key && state.aiResolvingByWs[key]) {
         delete state.aiResolvingByWs[key];
@@ -1437,8 +1594,10 @@
         aiResolvePollTimer = null;
       }
       renderAiResolveState();
+      renderAiModelControls();
       if (!silent) {
-        showToast('已停止自动等待，可随时点击「刷新」查看最新状态', 'ok');
+        await apiPost('/api/ai-resolve-cancel', { workspace: ws }).catch(() => {});
+        showToast('已停止 AI 解决冲突，可切换模型后重试', 'ok');
       }
     }
 
@@ -1461,8 +1620,12 @@
 
       if (active) {
         const elapsed = Math.max(0, Math.floor((Date.now() - entry.startedAt) / 1000));
+        const modelTag = entry.shortName ? ` (${entry.shortName})` : '';
+        const progressTag = entry.totalFiles > 0
+          ? `第 ${Math.min((entry.doneFiles || 0) + 1, entry.totalFiles)}/${entry.totalFiles} 个文件${entry.currentFile ? `：${entry.currentFile}` : ''}`
+          : `${cCount} 个冲突文件`;
         if (bannerText) {
-          bannerText.innerHTML = `<span class="ai-status-dot"></span>AI 正在解决 ${cCount} 个冲突文件…（已耗时 ${elapsed}s，每 3 秒自动刷新）`;
+          bannerText.innerHTML = `<span class="ai-status-dot"></span>AI${escapeHtml(modelTag)} 正在解决${escapeHtml(progressTag)}…（已耗时 ${elapsed}s）`;
         }
         if (btnMain) {
           btnMain.textContent = 'AI 解决中…';
@@ -1506,28 +1669,65 @@
         return;
       }
       if (Date.now() - entry.startedAt > 5 * 60 * 1000) {
-        stopAiResolveTracking(true, ws);
-        showToast('AI 解决冲突等待超时，请查看对话窗口或点击「刷新」', 'err');
+        await stopAiResolveTracking(true, ws);
+        showToast('AI 解决冲突等待超时，请查看对话窗口或切换模型重试', 'err');
         return;
       }
       renderAiResolveState();
       if (state.busy || state.polling) return;
       try {
         const qs = ws ? `?workspace=${encodeURIComponent(ws)}` : '';
-        const res = await apiGet(`/api/state${qs}`);
-        if (res?.ok && res.state && normalizeWsPath(ws) === normalizeWsPath(state.activeWorkspace)) {
+        const res = entry.mode === 'backend'
+          ? await apiGet(`/api/ai-resolve-status${qs}`)
+          : await apiGet(`/api/state${qs}`);
+
+        const nextState = entry.mode === 'backend' ? res?.state : res?.state;
+        const job = entry.mode === 'backend' ? res?.job : null;
+
+        if (job && normalizeWsPath(ws) === normalizeWsPath(state.activeWorkspace)) {
+          entry.doneFiles = job.doneFiles || 0;
+          entry.totalFiles = job.totalFiles || entry.totalFiles;
+          entry.currentFile = job.currentFile || '';
+          entry.shortName = job.shortName || entry.shortName;
+
+          if (job.status === 'error') {
+            if (job.model) {
+              state.aiModelHealth[job.model] = { ok: false, error: job.error || '解决失败' };
+            }
+            await stopAiResolveTracking(true, ws);
+            if (nextState) {
+              state.repo = nextState;
+              state.etag = nextState.etag || '';
+              render();
+            }
+            showToast(`模型 ${job.shortName || ''} 解决失败：${job.error || '未知错误'}（可切换模型重试）`, 'err');
+            return;
+          }
+          if (job.status === 'cancelled') {
+            await stopAiResolveTracking(true, ws);
+            return;
+          }
+        }
+
+        if (res?.ok && nextState && normalizeWsPath(ws) === normalizeWsPath(state.activeWorkspace)) {
           const prevConflicts = state.repo?.changes?.conflicts || 0;
-          state.repo = res.state;
-          state.etag = res.state.etag || '';
-          const nextConflicts = res.state.changes?.conflicts || 0;
-          if (!res.state.isMerging || nextConflicts === 0) {
-            stopAiResolveTracking(true, ws);
+          state.repo = nextState;
+          state.etag = nextState.etag || '';
+          const nextConflicts = nextState.changes?.conflicts || 0;
+          if (!nextState.isMerging || nextConflicts === 0 || job?.status === 'done') {
+            if (job?.model) {
+              state.aiModelHealth[job.model] = {
+                ok: true,
+                latencyMs: Math.max(1, (job.finishedAt || Date.now()) - (job.startedAt || Date.now())),
+              };
+            }
+            await stopAiResolveTracking(true, ws);
             render();
             if (!$('conflictPanel').classList.contains('hidden')) {
               loadConflicts(true);
             }
-            if (res.state.isMerging && nextConflicts === 0) {
-              showToast('AI 已完成冲突解决！请确认后点击「完成合并」或「完成并 Push」', 'ok');
+            if (nextState.isMerging && nextConflicts === 0) {
+              showToast(`AI${entry.shortName ? ` (${entry.shortName})` : ''} 已完成冲突解决！请确认后点击「完成合并」`, 'ok');
             }
           } else {
             if (prevConflicts !== nextConflicts) {
@@ -1543,14 +1743,22 @@
       } catch {}
     }
 
-    function startAiResolveTracking(totalFiles) {
+    function startAiResolveTracking(totalFiles, extra = {}) {
       const key = normalizeWsPath(state.activeWorkspace || '');
       if (!key) return;
-      state.aiResolvingByWs[key] = { startedAt: Date.now(), totalFiles: totalFiles || 0 };
+      state.aiResolvingByWs[key] = {
+        startedAt: Date.now(),
+        totalFiles: totalFiles || 0,
+        doneFiles: 0,
+        currentFile: extra.currentFile || '',
+        shortName: extra.shortName || getShortModelLabel(state.selectedAiModel),
+        mode: extra.mode || 'backend',
+      };
       if (!aiResolvePollTimer) {
-        aiResolvePollTimer = setInterval(pollAiResolveProgress, 3000);
+        aiResolvePollTimer = setInterval(pollAiResolveProgress, 2000);
       }
       renderAiResolveState();
+      renderAiModelControls();
     }
 
     async function apiGet(path) {
@@ -2528,6 +2736,7 @@
         state.diffCache = {};
         if (!silent) state.pendingAction = null;
         render();
+        if (!state.aiModelsLoaded) loadAiModels();
       } catch (err) {
         if (!silent) showToast(err.message || '加载失败', 'err');
       } finally {
@@ -3024,11 +3233,30 @@
     }
 
     async function askAiResolveConflicts(e) {
-      if (!window.sidecar?.agent?.sendMessage) {
-        return showToast('当前环境不支持直接向 AI 发送消息', 'err');
-      }
       setBusy(true, e?.currentTarget || $('btnAiResolveConflicts'));
       try {
+        const startRes = await apiPost('/api/ai-resolve-conflicts', {
+          workspace: state.activeWorkspace,
+          model: state.selectedAiModel,
+        });
+        if (startRes?.ok && startRes.job) {
+          const job = startRes.job;
+          startAiResolveTracking(job.totalFiles, {
+            mode: 'backend',
+            shortName: job.shortName,
+            currentFile: job.currentFile,
+          });
+          showToast(`已使用模型 ${job.shortName} 开始解决 ${job.totalFiles} 个冲突文件…`, 'ok');
+          return;
+        }
+        if (!startRes?.noCli) {
+          return showToast(startRes?.error || '启动 AI 解决冲突失败', 'err');
+        }
+
+        // 未检测到本地模型配置时降级到对话窗口
+        if (!window.sidecar?.agent?.sendMessage) {
+          return showToast('当前环境不支持直接向 AI 发送消息', 'err');
+        }
         const res = await apiGet(`/api/conflicts?workspace=${encodeURIComponent(state.activeWorkspace)}`);
         const files = (res?.ok && Array.isArray(res.files) && res.files.length)
           ? res.files.map((f) => f.file)
@@ -3048,8 +3276,8 @@
           `请检查上述冲突文件的 \`<<<<<<< / ======= / >>>>>>>\` 标记，结合两边语义正确解决冲突并执行 \`git add\` 暂存解决后的文件（暂不要自动 commit，除非需要我确认）。`,
         ].filter(Boolean);
         await window.sidecar.agent.sendMessage(promptLines.join('\n'));
-        startAiResolveTracking(files.length);
-        showToast('已发送给 AI 解决冲突，正在每 3 秒自动检测解决进度…', 'ok');
+        startAiResolveTracking(files.length, { mode: 'agent', shortName: '当前对话' });
+        showToast('已发送给对话窗口解决冲突，正在自动检测进度…', 'ok');
       } catch (err) {
         showToast(err.message || '发送 AI 请求失败', 'err');
       } finally {
@@ -3057,6 +3285,9 @@
       }
     }
 
+    $('aiModelSelect')?.addEventListener('change', (e) => switchAiModel(e.target.value));
+    $('commitAiModelSelect')?.addEventListener('change', (e) => switchAiModel(e.target.value));
+    $('btnTestAiModel')?.addEventListener('click', (e) => testAiModel(e.currentTarget));
     $('btnViewConflicts').addEventListener('click', () => {
       const panel = $('conflictPanel');
       if (panel.classList.contains('hidden')) {

@@ -1262,33 +1262,93 @@ function findClaudeBin() {
 }
 
 let lastWorkingModel = '';
+const AI_PREF_FILE = join(homedir(), '.gemini', 'git-branches-ai.json');
+
+function formatShortModelName(model) {
+  return String(model || '')
+    .replace(/^[^/\s]+--/, '')
+    .replace(/\[1m\]$/, '')
+    .trim();
+}
+
+function readAiPrefModel() {
+  try {
+    if (existsSync(AI_PREF_FILE)) {
+      const data = JSON.parse(readFileSync(AI_PREF_FILE, 'utf-8'));
+      return String(data?.selectedModel || '').trim();
+    }
+  } catch {}
+  return '';
+}
+
+function writeAiPrefModel(model) {
+  try {
+    mkdirSync(dirname(AI_PREF_FILE), { recursive: true });
+    writeFileSync(AI_PREF_FILE, JSON.stringify({ selectedModel: String(model || '').trim() }, null, 2), 'utf-8');
+  } catch {}
+}
+
+let selectedAiModel = readAiPrefModel();
+
+function loadCandidateModelItems() {
+  const items = [];
+  const seen = new Set();
+  const push = (model, label = '') => {
+    const id = String(model || '').trim();
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    const shortName = formatShortModelName(id);
+    items.push({
+      id,
+      shortName,
+      label: label ? String(label).replace(/（Claude）$/, '').trim() : shortName,
+    });
+  };
+  try {
+    const settingsPath = join(homedir(), '.claude', 'settings.json');
+    if (existsSync(settingsPath)) {
+      const cfg = JSON.parse(readFileSync(settingsPath, 'utf-8'));
+      const opts = Array.isArray(cfg?.modelPicker?.options) ? cfg.modelPicker.options : [];
+      const optMap = new Map(opts.map((o) => [String(o?.model || '').trim(), o?.label || '']));
+      if (cfg?.model) push(cfg.model, optMap.get(String(cfg.model).trim()));
+      if (selectedAiModel) push(selectedAiModel, optMap.get(selectedAiModel));
+      if (lastWorkingModel) push(lastWorkingModel, optMap.get(lastWorkingModel));
+      push(cfg?.env?.ANTHROPIC_DEFAULT_HAIKU_MODEL, optMap.get(String(cfg?.env?.ANTHROPIC_DEFAULT_HAIKU_MODEL || '').trim()));
+      push(cfg?.env?.ANTHROPIC_DEFAULT_SONNET_MODEL, optMap.get(String(cfg?.env?.ANTHROPIC_DEFAULT_SONNET_MODEL || '').trim()));
+      const sorted = [...opts].sort((a, b) => {
+        const score = (s) => (/flash|mini|plus/i.test(s) ? 0 : (/pro|5\.3|k2/i.test(s) ? 1 : 2));
+        return score(a?.model || '') - score(b?.model || '');
+      });
+      for (const o of sorted) push(o?.model, o?.label);
+    }
+  } catch {}
+  if (selectedAiModel && !seen.has(selectedAiModel)) {
+    push(selectedAiModel);
+  }
+  return items;
+}
+
+function getSelectedAiModel() {
+  const items = loadCandidateModelItems();
+  if (selectedAiModel) return selectedAiModel;
+  if (lastWorkingModel) return lastWorkingModel;
+  return items[0]?.id || '';
+}
 
 function loadCandidateModels() {
+  const items = loadCandidateModelItems();
   const list = [];
   const push = (m) => {
     const v = String(m || '').trim();
     if (v && !list.includes(v)) list.push(v);
   };
+  push(getSelectedAiModel());
   if (lastWorkingModel) push(lastWorkingModel);
-  try {
-    const settingsPath = join(homedir(), '.claude', 'settings.json');
-    if (existsSync(settingsPath)) {
-      const cfg = JSON.parse(readFileSync(settingsPath, 'utf-8'));
-      push(cfg?.env?.ANTHROPIC_DEFAULT_HAIKU_MODEL);
-      push(cfg?.env?.ANTHROPIC_DEFAULT_SONNET_MODEL);
-      const opts = Array.isArray(cfg?.modelPicker?.options) ? cfg.modelPicker.options : [];
-      // Prefer lighter/faster models first when switching
-      const sorted = [...opts].sort((a, b) => {
-        const score = (s) => (/flash|mini|plus/i.test(s) ? 0 : (/pro|5\.3|k2/i.test(s) ? 1 : 2));
-        return score(a?.model || '') - score(b?.model || '');
-      });
-      for (const o of sorted) push(o?.model);
-    }
-  } catch {}
-  return list.slice(0, 6);
+  for (const item of items) push(item.id);
+  return list.slice(0, 8);
 }
 
-function runClaudePrompt(prompt, cwd, timeoutMs = 20000, model = '') {
+function runClaudePrompt(prompt, cwd, timeoutMs = 20000, model = '', onSpawn = null) {
   return new Promise((resolve, reject) => {
     const bin = findClaudeBin();
     const args = ['-p', '--no-session-persistence', '--tools', '', '--effort', 'low'];
@@ -1302,6 +1362,9 @@ function runClaudePrompt(prompt, cwd, timeoutMs = 20000, model = '') {
         PATH: buildExtraPath(),
       },
     });
+    if (typeof onSpawn === 'function') {
+      try { onSpawn(child); } catch {}
+    }
     let stdout = '';
     let stderr = '';
     let settled = false;
@@ -1312,12 +1375,12 @@ function runClaudePrompt(prompt, cwd, timeoutMs = 20000, model = '') {
       try { child.kill('SIGKILL'); } catch {}
       reject(new Error(msg));
     };
-    const timer = setTimeout(() => failFast('AI 生成超时'), timeoutMs);
+    const timer = setTimeout(() => failFast('AI 请求超时（模型未及时响应）'), timeoutMs);
 
     const checkChannelErr = (chunkText) => {
-      const m = chunkText.match(/API Error:\s*\d+[^\n]*/i);
-      if (m && !/<commit>/i.test(stdout)) {
-        failFast(m[0].slice(0, 120));
+      const m = chunkText.match(/(?:API Error:\s*\d+[^\n]*|Credit balance is too low[^\n]*|rate_limit[^\n]*|invalid[_ ]x-api-key[^\n]*)/i);
+      if (m && !/<commit>/i.test(stdout) && !/<resolved\b/i.test(stdout)) {
+        failFast(m[0].slice(0, 140));
       }
     };
 
@@ -1601,7 +1664,7 @@ ${diffText}`;
       const cleaned = sanitizeCommitMessage(raw);
       if (cleaned) {
         lastWorkingModel = model;
-        const shortModel = model.replace(/^[a-z0-9-]+--/i, '').replace(/\[1m\]$/, '');
+        const shortModel = formatShortModelName(model);
         return { message: cleaned, engine: 'ai', model: shortModel };
       }
       aiError = 'AI 返回格式未匹配';
@@ -3388,6 +3451,312 @@ app.api('/api/worktree/conflict-finish', async (data) => {
     };
   } catch (err) {
     return { ok: false, error: formatPushError(err.message) };
+  }
+}, 'POST');
+
+const aiResolveJobs = new Map();
+
+function normalizeWsJobKey(p) {
+  return resolve(String(p || '')).normalize('NFC').replace(/[/\\]+$/, '');
+}
+
+function parseConflictBlocks(content) {
+  const lines = String(content || '').split(/\r?\n/);
+  const blocks = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (/^<{7}(?:\s|$)/.test(lines[i])) {
+      const start = i;
+      let mid = -1;
+      let end = -1;
+      let j = i + 1;
+      while (j < lines.length) {
+        if (mid === -1 && /^={7}$/.test(lines[j])) {
+          mid = j;
+        } else if (mid !== -1 && /^>{7}(?:\s|$)/.test(lines[j])) {
+          end = j;
+          break;
+        }
+        j += 1;
+      }
+      if (mid !== -1 && end !== -1) {
+        const beforeStart = Math.max(0, start - 12);
+        const afterEnd = Math.min(lines.length, end + 13);
+        blocks.push({
+          id: blocks.length + 1,
+          startLine: start,
+          endLine: end,
+          beforeContext: lines.slice(beforeStart, start).join('\n'),
+          afterContext: lines.slice(end + 1, afterEnd).join('\n'),
+          rawBlock: lines.slice(start, end + 1).join('\n'),
+        });
+        i = end + 1;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  return { lines, blocks };
+}
+
+function stripOuterCodeFence(text) {
+  const t = String(text || '');
+  const m = t.match(/^\s*```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)\r?\n```\s*$/);
+  return m ? m[1] : t;
+}
+
+function extractResolvedBlocks(rawOutput, expectedCount) {
+  let cleaned = String(rawOutput || '').replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, '').trim();
+  const map = new Map();
+  const re = /<resolved\s+id=["']?(\d+)["']?\s*>\r?\n?([\s\S]*?)\r?\n?<\/resolved>/gi;
+  let m;
+  while ((m = re.exec(cleaned)) !== null) {
+    const id = parseInt(m[1], 10);
+    const body = stripOuterCodeFence(m[2]);
+    map.set(id, body);
+  }
+  if (map.size !== expectedCount) {
+    throw new Error(`AI 返回冲突块数量不匹配（期望 ${expectedCount}，实际 ${map.size}）`);
+  }
+  return map;
+}
+
+function applyConflictResolutions(lines, blocks, resolvedMap, eol = '\n') {
+  const result = [];
+  let cursor = 0;
+  for (const b of blocks) {
+    for (let k = cursor; k < b.startLine; k += 1) {
+      result.push(lines[k]);
+    }
+    const replacement = resolvedMap.get(b.id);
+    if (typeof replacement !== 'string') {
+      throw new Error(`缺少冲突块 #${b.id} 的解决结果`);
+    }
+    if (/^<{7}(?:\s|$)|^={7}$|^>{7}(?:\s|$)/m.test(replacement)) {
+      throw new Error(`冲突块 #${b.id} 解决结果仍包含冲突标记`);
+    }
+    if (replacement.length > 0) {
+      result.push(...replacement.split(/\r?\n/));
+    }
+    cursor = b.endLine + 1;
+  }
+  for (let k = cursor; k < lines.length; k += 1) {
+    result.push(lines[k]);
+  }
+  return result.join(eol);
+}
+
+async function resolveSingleFileWithAi(repoRoot, relFile, model, onSpawn) {
+  const absFile = join(repoRoot, relFile);
+  if (!existsSync(absFile)) {
+    throw new Error(`冲突文件不存在：${relFile}`);
+  }
+  const rawContent = readFileSync(absFile, 'utf-8');
+  const eol = rawContent.includes('\r\n') ? '\r\n' : '\n';
+  const { lines, blocks } = parseConflictBlocks(rawContent);
+  if (!blocks.length) {
+    await runGit(repoRoot, ['add', '--', relFile]);
+    return { skipped: true };
+  }
+
+  const isMemoryDoc = relFile.startsWith('ai/memory/') && relFile.endsWith('.md');
+  const conflictDesc = blocks.map((b) => [
+    `[CONFLICT ${b.id}]`,
+    b.beforeContext ? `--- 上文参考 ---\n${b.beforeContext}` : '',
+    `--- 冲突块 ---\n${b.rawBlock}`,
+    b.afterContext ? `--- 下文参考 ---\n${b.afterContext}` : '',
+  ].filter(Boolean).join('\n')).join('\n\n');
+
+  const prompt = `你是资深软件工程师。当前无工具可用，请解决文件 \`${relFile}\` 中的 Git 合并冲突。
+${isMemoryDoc ? '注意：这是团队记忆索引/文档，请做内容级并集保留两边新增条目，不要丢失任何一方条目。\n' : ''}请仔细对比每个冲突块（<<<<<<< 到 >>>>>>>）上下两边代码的语义与上下文，合并出正确的代码。
+严格按以下格式输出每一个冲突块的最终替换代码（不要输出额外解释、不要改动非冲突上下文）：
+<resolved id="1">
+解决后的代码内容
+</resolved>
+
+${conflictDesc}`;
+
+  const rawOut = await runClaudePrompt(prompt, repoRoot, 45000, model, onSpawn);
+  const resolvedMap = extractResolvedBlocks(rawOut, blocks.length);
+  const finalContent = applyConflictResolutions(lines, blocks, resolvedMap, eol);
+  writeFileSync(absFile, finalContent, 'utf-8');
+  await runGit(repoRoot, ['add', '--', relFile]);
+  return { skipped: false, resolvedBlocks: blocks.length };
+}
+
+function serializeAiJob(job) {
+  if (!job) return null;
+  return {
+    status: job.status,
+    model: job.model,
+    shortName: job.shortName,
+    totalFiles: job.totalFiles,
+    doneFiles: job.doneFiles,
+    currentFile: job.currentFile,
+    resolvedFiles: job.resolvedFiles,
+    startedAt: job.startedAt,
+    finishedAt: job.finishedAt,
+    error: job.error || '',
+  };
+}
+
+app.api('/api/ai/models', async () => {
+  const models = loadCandidateModelItems();
+  const selected = getSelectedAiModel();
+  return {
+    ok: true,
+    selectedModel: selected,
+    selectedShortName: formatShortModelName(selected),
+    lastWorkingModel,
+    models,
+  };
+}, 'GET');
+
+app.api('/api/ai/model', async (data) => {
+  const model = String(data?.model || '').trim();
+  if (!model) return { ok: false, error: '请选择有效的模型' };
+  selectedAiModel = model;
+  writeAiPrefModel(model);
+  return {
+    ok: true,
+    selectedModel: selectedAiModel,
+    selectedShortName: formatShortModelName(selectedAiModel),
+    models: loadCandidateModelItems(),
+  };
+}, 'POST');
+
+app.api('/api/ai/test', async (data) => {
+  const started = Date.now();
+  const targetModel = String(data?.model || getSelectedAiModel() || '').trim();
+  if (!targetModel) {
+    return { ok: false, error: '未检测到可用 AI 模型配置（~/.claude/settings.json）' };
+  }
+  let cwd = homedir();
+  try {
+    if (data?.workspace) cwd = await resolveRepoRoot(data.workspace);
+  } catch {}
+  try {
+    const reply = await runClaudePrompt('请只回复 OK，不要输出其他任何内容。', cwd, 15000, targetModel);
+    const latencyMs = Date.now() - started;
+    lastWorkingModel = targetModel;
+    return {
+      ok: true,
+      model: targetModel,
+      shortName: formatShortModelName(targetModel),
+      latencyMs,
+      reply: String(reply || '').trim().slice(0, 60),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      model: targetModel,
+      shortName: formatShortModelName(targetModel),
+      latencyMs: Date.now() - started,
+      error: err?.message || '模型测试失败',
+    };
+  }
+}, 'POST');
+
+app.api('/api/ai-resolve-conflicts', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    const key = normalizeWsJobKey(repoRoot);
+    const existing = aiResolveJobs.get(key);
+    if (existing && existing.status === 'running') {
+      return { ok: true, alreadyRunning: true, job: serializeAiJob(existing) };
+    }
+
+    const st = await getRepoState(repoRoot);
+    const files = Array.isArray(st?.changes?.conflictFiles) ? st.changes.conflictFiles : [];
+    if (!files.length) {
+      return { ok: false, error: '当前未检测到冲突文件' };
+    }
+
+    const model = String(data?.model || getSelectedAiModel() || '').trim();
+    if (!model) {
+      return { ok: false, noCli: true, error: '未检测到本地 Claude 模型配置' };
+    }
+
+    const job = {
+      status: 'running',
+      model,
+      shortName: formatShortModelName(model),
+      totalFiles: files.length,
+      doneFiles: 0,
+      currentFile: files[0],
+      resolvedFiles: [],
+      startedAt: Date.now(),
+      finishedAt: 0,
+      error: '',
+      cancelled: false,
+      child: null,
+    };
+    aiResolveJobs.set(key, job);
+
+    (async () => {
+      try {
+        for (const f of files) {
+          if (job.cancelled) {
+            job.status = 'cancelled';
+            job.finishedAt = Date.now();
+            return;
+          }
+          job.currentFile = f;
+          await resolveSingleFileWithAi(repoRoot, f, model, (child) => {
+            job.child = child;
+          });
+          job.child = null;
+          job.doneFiles += 1;
+          job.resolvedFiles.push(f);
+        }
+        lastWorkingModel = model;
+        job.status = 'done';
+        job.currentFile = '';
+        job.finishedAt = Date.now();
+      } catch (err) {
+        job.child = null;
+        if (job.cancelled) {
+          job.status = 'cancelled';
+        } else {
+          job.status = 'error';
+          job.error = err?.message || 'AI 解决冲突失败';
+        }
+        job.finishedAt = Date.now();
+      }
+    })();
+
+    return { ok: true, job: serializeAiJob(job) };
+  } catch (err) {
+    return { ok: false, error: err?.message || '启动 AI 解决冲突失败' };
+  }
+}, 'POST');
+
+app.api('/api/ai-resolve-status', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    const key = normalizeWsJobKey(repoRoot);
+    const job = aiResolveJobs.get(key) || null;
+    const state = await getRepoState(repoRoot);
+    return { ok: true, job: serializeAiJob(job), state };
+  } catch (err) {
+    return { ok: false, error: err?.message || '查询进度失败' };
+  }
+}, 'GET');
+
+app.api('/api/ai-resolve-cancel', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    const key = normalizeWsJobKey(repoRoot);
+    const job = aiResolveJobs.get(key);
+    if (job && job.status === 'running') {
+      job.cancelled = true;
+      job.status = 'cancelled';
+      job.finishedAt = Date.now();
+      try { job.child?.kill('SIGKILL'); } catch {}
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message };
   }
 }, 'POST');
 
