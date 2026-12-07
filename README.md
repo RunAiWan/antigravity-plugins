@@ -5,6 +5,10 @@
 1. **`git-branches`（Git 分支）**：右侧面板可视化管理 Git 分支、**Git Worktree（工作树）**、代码 Diff、AI 生成提交说明、暂存（Stash）、提交历史、冲突一键解决与 MR 流程。
 2. **`ghostty-terminal`（内置终端）**：在右侧面板直接运行交互式终端（macOS 走 PTY + zsh/bash，Windows 走 ConPTY + PowerShell/CMD），支持多标签页与一键唤起外部终端。
 
+<p align="center">
+  <img src="./docs/git-branches-worktree.png" alt="git-branches 工作树与子模块管理界面预览" width="420" />
+</p>
+
 ---
 
 ## 一、快速安装
