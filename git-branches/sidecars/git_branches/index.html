@@ -1213,6 +1213,7 @@
       <div class="conflict-panel-head">
         <span id="aiReportTitle">AI 解决详情</span>
         <div class="merge-banner-actions">
+          <button class="btn btn-sm btn-primary" id="btnStageAiResolved" title="确认无误后将已解决的文件放入暂存区">确认暂存全部</button>
           <button class="btn btn-sm" id="btnCloseAiReport">收起</button>
         </div>
       </div>
@@ -1729,8 +1730,11 @@
           btnPanel.classList.remove('is-loading');
         }
         if (bannerText && isMerging) {
+          const pendingStage = repo?.changes?.resolvedUnstagedCount || 0;
           bannerText.textContent = mergeReady
-            ? '冲突已全部解决，可直接完成合并提交'
+            ? (pendingStage > 0
+                ? `冲突已解决（${pendingStage} 个待确认暂存），确认后点「完成合并」或「完成并推」将自动暂存`
+                : '冲突已全部解决，可直接完成合并提交')
             : (cCount > 0
                 ? `当前正在合并，存在 ${cCount} 个冲突文件`
                 : '当前正在合并（存在冲突），请先解决冲突或中止合并');
@@ -2109,12 +2113,20 @@
         $('btnFinishMergePush').textContent = '完成并 Push';
         $('btnFinishMergePush').dataset.tip = '完成合并提交并推送到远端';
       }
+      const pendingStage = repo.changes?.resolvedUnstagedCount || 0;
       $('mergeBannerText').textContent = mergeReady
-        ? '冲突已全部解决，可直接完成合并提交'
+        ? (pendingStage > 0
+            ? `冲突已解决（${pendingStage} 个待确认暂存），确认后点「完成合并」或「完成并推」将自动暂存`
+            : '冲突已全部解决，可直接完成合并提交')
         : (cCount > 0
             ? `当前正在合并，存在 ${cCount} 个冲突文件`
             : '当前正在合并（存在冲突），请先解决冲突或中止合并');
       renderAiResolveState();
+      const stageBtn = $('btnStageAiResolved');
+      if (stageBtn) {
+        const hasUnstaged = (repo.changes?.unstaged || 0) > 0;
+        stageBtn.classList.toggle('hidden', !hasUnstaged);
+      }
       $('btnToggleMr').classList.toggle('hidden', !repo.hasMrScript);
       if (!repo.hasMrScript) {
         $('mrBox')?.classList.add('hidden');
@@ -3546,6 +3558,23 @@
         renderAiResolveReport(true);
       } else {
         panel.classList.add('hidden');
+      }
+    });
+    $('btnStageAiResolved')?.addEventListener('click', async () => {
+      const btn = $('btnStageAiResolved');
+      setBusy(true, btn);
+      try {
+        const res = await apiPost('/api/stage', { workspace: state.activeWorkspace, action: 'stage-all' });
+        if (!res?.ok) return showToast(res?.error || '暂存失败', 'err');
+        if (res.state) {
+          state.repo = res.state;
+          state.etag = res.state.etag || '';
+          state.diffCache = {};
+          render();
+        }
+        showToast('已确认并将已解决文件放入暂存区', 'ok');
+      } finally {
+        setBusy(false);
       }
     });
     $('btnCloseAiReport')?.addEventListener('click', () => $('aiReportPanel')?.classList.add('hidden'));

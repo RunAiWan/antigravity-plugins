@@ -188,7 +188,60 @@ function parseGitStatusOutput(stdout) {
   };
 }
 
-function parseRepoSnapshotParts({ currentBranch, headHash, statusStdout, localStdout, remoteStdout, stashStdout, logStdout }) {
+function fileHasConflictMarkers(absPath) {
+  try {
+    if (!existsSync(absPath)) return true;
+    const st = statSync(absPath);
+    if (!st.isFile()) return true;
+    if (st.size > 4 * 1024 * 1024) return false;
+    const buf = readFileSync(absPath);
+    if (buf.includes(0)) return true; // binary conflict
+    const text = buf.toString('utf-8');
+    return /^<{7}(?:\s|$)|^>{7}(?:\s|$)/m.test(text);
+  } catch {
+    return true;
+  }
+}
+
+function refineConflictStatus(repoRoot, statusObj) {
+  if (!statusObj || !Array.isArray(statusObj.conflictFiles) || !statusObj.conflictFiles.length) {
+    return { ...statusObj, resolvedUnstagedCount: 0 };
+  }
+  const realConflicts = [];
+  const resolvedUnstaged = [];
+  for (const item of statusObj.conflictFiles) {
+    const absPath = join(repoRoot, item.file);
+    const stillConflicted = item.xy === 'DD' || item.xy === 'AU' || item.xy === 'UA' || item.xy === 'DU' || item.xy === 'UD'
+      ? (existsSync(absPath) ? fileHasConflictMarkers(absPath) : true)
+      : fileHasConflictMarkers(absPath);
+    if (stillConflicted) {
+      realConflicts.push(item);
+    } else {
+      resolvedUnstaged.push({
+        ...item,
+        isConflict: false,
+        isUnstaged: true,
+        resolvedConflict: true,
+        unstagedCode: item.unstagedCode || 'M',
+      });
+    }
+  }
+  if (!resolvedUnstaged.length) {
+    return { ...statusObj, resolvedUnstagedCount: 0 };
+  }
+  const resolvedMap = new Map(resolvedUnstaged.map((r) => [r.file, r]));
+  const nextFiles = statusObj.files.map((f) => resolvedMap.get(f.file) || f);
+  const nextUnstaged = [...statusObj.unstagedFiles, ...resolvedUnstaged];
+  return {
+    ...statusObj,
+    files: nextFiles,
+    unstagedFiles: nextUnstaged,
+    conflictFiles: realConflicts,
+    resolvedUnstagedCount: resolvedUnstaged.length,
+  };
+}
+
+function parseRepoSnapshotParts({ currentBranch, headHash, statusObj, statusStdout, localStdout, remoteStdout, stashStdout, logStdout }) {
   const {
     ahead,
     behind,
@@ -197,7 +250,8 @@ function parseRepoSnapshotParts({ currentBranch, headHash, statusStdout, localSt
     stagedFiles,
     unstagedFiles,
     conflictFiles,
-  } = parseGitStatusOutput(statusStdout);
+    resolvedUnstagedCount = 0,
+  } = statusObj || parseGitStatusOutput(statusStdout);
 
   const localBranches = String(localStdout || '')
     .split('\n')
@@ -271,6 +325,7 @@ function parseRepoSnapshotParts({ currentBranch, headHash, statusStdout, localSt
       staged: stagedFiles.length,
       unstaged: unstagedFiles.length,
       conflicts: conflictFiles.length,
+      resolvedUnstagedCount,
       stagedFiles: stagedFiles.slice(0, 100),
       unstagedFiles: unstagedFiles.slice(0, 100),
       conflictFiles: conflictFiles.slice(0, 50),
@@ -989,7 +1044,7 @@ async function getWorktreesState(repoRoot) {
           resolveWorktreeGitDir(wt.path),
           wt.isMain ? Promise.resolve(null) : readWorktreeConflictMeta(wt.path),
         ]);
-        const st = parseGitStatusOutput(stRes.stdout);
+        const st = refineConflictStatus(wt.path, parseGitStatusOutput(stRes.stdout));
         statusInfo = {
           ahead: st.ahead,
           behind: st.behind,
@@ -1118,6 +1173,7 @@ async function getRepoState(workspaceInput, prevEtag = '') {
     } catch {}
   }
 
+  const statusObj = refineConflictStatus(repoRoot, parseGitStatusOutput(statusRes.stdout));
   const hash = createHash('sha1')
     .update(repoRoot)
     .update('\0')
@@ -1133,12 +1189,14 @@ async function getRepoState(workspaceInput, prevEtag = '') {
     .update('\0')
     .update(stashRes.stdout)
     .update('\0')
-    .update(isMerging ? '1' : '0');
+    .update(isMerging ? '1' : '0')
+    .update('\0')
+    .update(`${statusObj.conflictFiles.length}|${statusObj.resolvedUnstagedCount}`);
   for (const sub of submodulesRaw) {
     hash.update('\0').update(sub.rawStatus);
   }
   for (const wt of worktrees) {
-    hash.update('\0').update(`${wt.path}|${wt.branch}|${wt.shortHash}|${wt.changesCount}|${wt.unpushedCount}|${wt.isMergedToMain ? 1 : 0}|${wt.isMerging ? 1 : 0}|${wt.hasNodeModules ? 1 : 0}|${wt.prunable ? 1 : 0}|${wt.conflictTarget?.targetEnv || ''}`);
+    hash.update('\0').update(`${wt.path}|${wt.branch}|${wt.shortHash}|${wt.changesCount}|${wt.conflictsCount}|${wt.unpushedCount}|${wt.isMergedToMain ? 1 : 0}|${wt.isMerging ? 1 : 0}|${wt.hasNodeModules ? 1 : 0}|${wt.prunable ? 1 : 0}|${wt.conflictTarget?.targetEnv || ''}`);
   }
   const etag = hash.digest('hex').slice(0, 16);
 
@@ -1151,6 +1209,7 @@ async function getRepoState(workspaceInput, prevEtag = '') {
   const parts = parseRepoSnapshotParts({
     currentBranch,
     headHash,
+    statusObj,
     statusStdout: statusRes.stdout,
     localStdout: localRes.stdout,
     remoteStdout: remoteRes.stdout,
@@ -2394,7 +2453,18 @@ app.api('/api/commit', async (data) => {
   }
 
   try {
-    if (stageAll) {
+    if (isMerging) {
+      const { stdout: unmergedOut } = await runGit(repoRoot, ['diff', '--name-only', '--diff-filter=U']).catch(() => ({ stdout: '' }));
+      const unmergedList = unmergedOut.split('\n').map((s) => s.trim()).filter(Boolean);
+      const stillConflicted = unmergedList.filter((rel) => fileHasConflictMarkers(join(repoRoot, rel)));
+      if (stillConflicted.length) {
+        return {
+          ok: false,
+          error: `仍有 ${stillConflicted.length} 个文件存在未解决的冲突标记（${stillConflicted[0]}），请先解决后再完成合并`,
+        };
+      }
+      await stageAllExcludingSubmodules(repoRoot);
+    } else if (stageAll) {
       await stageAllExcludingSubmodules(repoRoot);
     }
     if (!isMerging) {
@@ -3685,7 +3755,6 @@ async function resolveSingleFileWithAi(repoRoot, relFile, model, onSpawn) {
   const eol = rawContent.includes('\r\n') ? '\r\n' : '\n';
   const { lines, blocks } = parseConflictBlocks(rawContent);
   if (!blocks.length) {
-    await runGit(repoRoot, ['add', '--', relFile]);
     return { skipped: true };
   }
 
@@ -3713,7 +3782,6 @@ ${conflictDesc}`;
   const summary = summaryMatch ? summaryMatch[1].trim().slice(0, 200) : `已合并 ${blocks.length} 处冲突`;
   const finalContent = applyConflictResolutions(lines, blocks, resolvedMap, eol);
   writeFileSync(absFile, finalContent, 'utf-8');
-  await runGit(repoRoot, ['add', '--', relFile]);
   const clip = (s) => (s && s.length > 4000 ? `${s.slice(0, 4000)}\n...(已截断)` : String(s || ''));
   const blockDetails = blocks.map((b) => ({
     id: b.id,
