@@ -41,7 +41,11 @@ git clone https://github.com/RunAiWan/antigravity-plugins.git "$HOME\.antigravit
 
 - **更新插件（软链安装模式）**：
   ```bash
+  # macOS / Linux
   git -C ~/.antigravity-plugins pull
+
+  # Windows (PowerShell)
+  git -C "$HOME\.antigravity-plugins" pull
   ```
   拉取后重启 Antigravity 客户端（或刷新侧边栏）即可生效。
 - **复制模式安装**（解压后想删除原目录时）：
@@ -52,6 +56,8 @@ git clone https://github.com/RunAiWan/antigravity-plugins.git "$HOME\.antigravit
   ```bash
   node install.mjs --uninstall
   ```
+
+> **Windows 覆盖安装 / 卸载提示**：若此前使用过压缩包或 `--copy` 复制模式安装，执行覆盖安装或 `--uninstall` 前请先**完全退出 Antigravity 客户端**，避免后台终端进程占用目录导致 `EBUSY` 锁定报错。
 
 ---
 
@@ -106,3 +112,6 @@ git clone https://github.com/RunAiWan/antigravity-plugins.git "$HOME\.antigravit
    - 从官网或 Microsoft Store 安装 Python 3（安装时勾选 `Add python.exe to PATH`），重启 Antigravity 即可。
 3. **Windows 下创建 Worktree 共享 `node_modules` 需要管理员权限吗？**
    - 不需要。插件在 Windows 上使用的是目录联接（Junction），普通用户权限即可无感创建与安全移除。
+4. **Windows 更新/重装/卸载时报错 `Error: EBUSY: resource busy or locked, rmdir ...ghostty_terminal`？**
+   - **原因**：Antigravity 客户端或 `ghostty-terminal` 的 Python sidecar 后台进程仍在运行，锁定了旧插件目录。
+   - **解决**：先**完全退出 Antigravity 客户端**（若任务管理器中仍有残留 `python.exe` 占用该目录可一并结束），然后直接重新运行 `node "$HOME\.antigravity-plugins\install.mjs"`（若已 clone 过仓库，无需重复 `git clone`），完成后再打开客户端即可。

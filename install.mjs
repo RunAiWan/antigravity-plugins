@@ -81,19 +81,28 @@ console.log(' Antigravity 插件管理工具 (Mac / Windows)');
 console.log('========================================');
 console.log(`目标插件目录: ${targetRoot}\n`);
 
-if (isUninstall) {
-  for (const p of PLUGINS) {
-    const dest = join(targetRoot, p.dir);
-    if (entryExists(dest)) {
-      safeRemoveEntry(dest);
-      console.log(`✅ 已卸载: ${p.dir} (${p.title})`);
-    } else {
-      console.log(`ℹ️  未安装，跳过: ${p.dir}`);
+  if (isUninstall) {
+    for (const p of PLUGINS) {
+      const dest = join(targetRoot, p.dir);
+      if (entryExists(dest)) {
+        try {
+          safeRemoveEntry(dest);
+          console.log(`✅ 已卸载: ${p.dir} (${p.title})`);
+        } catch (err) {
+          if (err && (err.code === 'EBUSY' || err.code === 'EPERM')) {
+            console.error(`❌ 卸载失败 (${p.dir}): 目录正在被占用 (${err.code})。请先完全退出 Antigravity 客户端（及任务管理器中残留的 python.exe）后重试。`);
+            process.exitCode = 1;
+          } else {
+            throw err;
+          }
+        }
+      } else {
+        console.log(`ℹ️  未安装，跳过: ${p.dir}`);
+      }
     }
+    console.log('\n卸载完成，请重启 Antigravity 客户端生效。');
+    process.exit(process.exitCode || 0);
   }
-  console.log('\n卸载完成，请重启 Antigravity 客户端生效。');
-  process.exit(0);
-}
 
 mkdirSync(targetRoot, { recursive: true });
 
@@ -108,7 +117,16 @@ for (const p of PLUGINS) {
   }
 
   if (entryExists(dest)) {
-    safeRemoveEntry(dest);
+    try {
+      safeRemoveEntry(dest);
+    } catch (err) {
+      if (err && (err.code === 'EBUSY' || err.code === 'EPERM')) {
+        console.error(`❌ 更新/覆盖失败 (${p.dir}): 旧目录正在被占用 (${err.code})。请先完全退出 Antigravity 客户端（及任务管理器中残留的 python.exe）后重试。`);
+        process.exitCode = 1;
+        continue;
+      }
+      throw err;
+    }
   }
 
   let installedMode = '';
