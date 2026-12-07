@@ -2859,6 +2859,24 @@
       $('mrFallbackBanner')?.classList.add('hidden');
     });
 
+    function handleWorkspaceSwitchedAfterClean(res) {
+      if (!res?.switchedTo) return;
+      const fallbackRoot = res.mainRepoRoot || res.switchedTo;
+      if (fallbackRoot && normalizeWsPath(fallbackRoot) !== normalizeWsPath(state.activeWorkspace)) {
+        state.activeWorkspace = fallbackRoot;
+        state.diffCache = {};
+        state.expandedDiffKey = null;
+      }
+      if (res.state) {
+        state.repo = res.state;
+        state.etag = res.state.etag || '';
+        render();
+      }
+      if (fallbackRoot) {
+        openWorktreeSession(fallbackRoot, '', false);
+      }
+    }
+
     async function doCommit(andPush, triggerBtn = null) {
       const isMerging = Boolean(state.repo?.isMerging);
       const message = $('commitMsg').value.trim();
@@ -2877,7 +2895,7 @@
           stageAll,
           push: andPush,
         });
-        if (res.state) {
+        if (res.state && !res.switchedTo) {
           state.repo = res.state;
           state.etag = res.state.etag || '';
           state.expandedDiffKey = null;
@@ -2886,6 +2904,7 @@
         if (!res.ok) return showToast(res.error || '提交失败', 'err');
         $('commitMsg').value = '';
         autoResizeCommitMsg();
+        handleWorkspaceSwitchedAfterClean(res);
         showMrFallbackBanner(res);
         showToast(res.message, 'ok');
       } finally {
@@ -2983,9 +3002,13 @@
       try {
         const res = await apiPost('/api/push', { workspace: state.activeWorkspace });
         if (!res.ok) return showToast(res.error || 'Push 失败', 'err');
-        state.repo = res.state;
-        state.etag = res.state?.etag || '';
-        render();
+        if (res.switchedTo) {
+          handleWorkspaceSwitchedAfterClean(res);
+        } else {
+          state.repo = res.state;
+          state.etag = res.state?.etag || '';
+          render();
+        }
         showMrFallbackBanner(res);
         showToast(res.message, 'ok');
       } finally {
