@@ -2323,9 +2323,11 @@ app.api('/api/push', async (data) => {
               state,
             };
           }
-          const cleaned = isCleanForCleanup ? await cleanupConflictWorktreeAfterMerge(repoRoot) : null;
+          const cleaned = isCleanForCleanup
+            ? await cleanupConflictWorktreeAfterMerge(repoRoot, { tempBranch: pushRes.tempBranch || '', deleteRemoteTemp: true })
+            : null;
           const state = cleaned ? cleaned.state : await getRepoState(repoRoot);
-          const cleanTip = cleaned ? '并销毁工作树' : (isCleanForCleanup ? '' : '（工作区存在未提交改动，已保留工作树）');
+          const cleanTip = cleaned ? '并销毁工作树及临时分支' : (isCleanForCleanup ? '' : '（工作区存在未提交改动，已保留工作树）');
           const msg = pushRes.usedMrFallback
             ? `${targetEnv} 为受保护分支，已通过临时分支 ${pushRes.tempBranch} 自动建 MR 合入 ${targetEnv}${cleanTip}`
             : `已推送到 origin/${targetEnv}${cleanTip}`;
@@ -2353,13 +2355,13 @@ app.api('/api/push', async (data) => {
               .then(() => true)
               .catch(() => false);
             if (alreadyMerged && isCleanForCleanup) {
-              const cleaned = await cleanupConflictWorktreeAfterMerge(repoRoot);
+              const cleaned = await cleanupConflictWorktreeAfterMerge(repoRoot, { deleteRemoteTemp: true });
               if (cleaned) {
                 return {
                   ok: true,
                   targetEnv,
                   alreadyMerged: true,
-                  message: `检测到当前提交已合入 origin/${targetEnv}，已自动销毁临时解冲突工作树`,
+                  message: `检测到当前提交已合入 origin/${targetEnv}，已自动销毁临时解冲突工作树及临时分支`,
                   switchedTo: cleaned.switchedTo,
                   mainRepoRoot: cleaned.mainRepoRoot,
                   deletedConversationIds: cleaned.deletedConversationIds,
@@ -2497,10 +2499,13 @@ app.api('/api/commit', async (data) => {
                 targetEnv,
               };
             } else {
-              const cleaned = await cleanupConflictWorktreeAfterMerge(repoRoot);
+              const cleaned = await cleanupConflictWorktreeAfterMerge(repoRoot, {
+                tempBranch: pushRes.tempBranch || '',
+                deleteRemoteTemp: true,
+              });
               msg = pushRes.usedMrFallback
-                ? `${targetEnv} 为受保护分支，已完成提交并通过临时分支 ${pushRes.tempBranch} 自动建 MR 合入 ${targetEnv}${cleaned ? '并销毁工作树' : ''}`
-                : `${isMerging ? '合并提交' : '提交'}成功并推送到 origin/${targetEnv}${cleaned ? '（已销毁临时解冲突工作树）' : ''}`;
+                ? `${targetEnv} 为受保护分支，已完成提交并通过临时分支 ${pushRes.tempBranch} 自动建 MR 合入 ${targetEnv}${cleaned ? '并销毁工作树及临时分支' : ''}`
+                : `${isMerging ? '合并提交' : '提交'}成功并推送到 origin/${targetEnv}${cleaned ? '（已销毁临时解冲突工作树及分支）' : ''}`;
               extraResult = {
                 usedMrFallback: Boolean(pushRes.usedMrFallback),
                 mrCreated: Boolean(pushRes.mrCreated),
@@ -3564,13 +3569,17 @@ app.api('/api/worktree/conflict-resolve', async (data) => {
   }
 }, 'POST');
 
-async function cleanupConflictWorktreeAfterMerge(wtPath) {
+async function cleanupConflictWorktreeAfterMerge(wtPath, options = {}) {
   const worktrees = await getWorktreesState(wtPath);
   const mainRepoRoot = worktrees[0]?.path || inferMainRepoFromWorktreePath(wtPath);
   if (!mainRepoRoot || samePath(wtPath, mainRepoRoot)) return null;
   const meta = await readWorktreeConflictMeta(wtPath).catch(() => null);
   const sourceWs = meta?.sourceWorkspace && existsSync(meta.sourceWorkspace) ? meta.sourceWorkspace : '';
   const returnWs = (sourceWs && !samePath(sourceWs, wtPath)) ? sourceWs : mainRepoRoot;
+  const wtBase = basename(wtPath);
+  const wtInfo = worktrees.find((w) => samePath(w.path, wtPath));
+  const tempBranch = String(options.tempBranch || wtInfo?.branch || (/^resolve-/.test(wtBase) ? wtBase : '')).trim();
+
   const modsName = detectMrModsName(mainRepoRoot, []);
   unlinkWorktreeNodeModulesSymlinks(wtPath, modsName);
   const subPaths = await getSubmodulePaths(mainRepoRoot);
@@ -3578,6 +3587,21 @@ async function cleanupConflictWorktreeAfterMerge(wtPath) {
     await runGit(wtPath, ['submodule', 'deinit', '--all', '-f'], 30000).catch(() => {});
   }
   await runGit(mainRepoRoot, ['worktree', 'remove', '--force', '--force', wtPath], 60000).catch(() => {});
+
+  // 清理本地及远端临时解冲突分支（严禁触碰受保护环境/主干分支及原业务分支）
+  if (tempBranch && !PROTECTED_REMOTE_BRANCHES.has(tempBranch) && tempBranch !== meta?.sourceBranch) {
+    const hasLocalTemp = await runGit(mainRepoRoot, ['show-ref', '--verify', '--quiet', `refs/heads/${tempBranch}`])
+      .then(() => true)
+      .catch(() => false);
+    if (hasLocalTemp) {
+      await runGit(mainRepoRoot, ['branch', '-D', tempBranch]).catch(() => {});
+    }
+    if (options.deleteRemoteTemp) {
+      await runGit(mainRepoRoot, ['push', 'origin', '--delete', tempBranch], 30000).catch(() => {});
+      await runGit(mainRepoRoot, ['fetch', 'origin', '--prune'], 30000).catch(() => {});
+    }
+  }
+
   const cleanup = await deleteWorkspaceProjectAndConversations(wtPath, returnWs).catch(() => ({
     deletedProjectIds: [],
     deletedConversationIds: [],
@@ -3613,7 +3637,10 @@ app.api('/api/worktree/conflict-finish', async (data) => {
     }
 
     const pushRes = await pushConflictWorktreeWithMrFallback(wtPath, targetEnv);
-    const cleaned = await cleanupConflictWorktreeAfterMerge(wtPath);
+    const cleaned = await cleanupConflictWorktreeAfterMerge(wtPath, {
+      tempBranch: pushRes.tempBranch || '',
+      deleteRemoteTemp: Boolean(!pushRes.usedMrFallback || pushRes.mrMerged),
+    });
     if (cleaned) {
       return {
         ok: true,
