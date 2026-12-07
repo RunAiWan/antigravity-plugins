@@ -1,5 +1,9 @@
 # 更新日志 (Changelog)
 
+## v1.2.2 (2026-12-07)
+- **浅色模式全量配色补齐**：修复 `git-branches` 建 MR 目标分支勾选标签（`uat` / `test` / `demo` / `stage` / `pre_prod`）、紫色按钮、MR 执行日志框及 AI 报告代码块在浅色模式下文字发白看不清的问题。
+- **安装脚本交互优化**：`install.mjs` 检测不到 Python 3 时先说明用途并询问用户是否安装，不再直接静默安装。
+
 ## v1.2.1 (2026-12-07)
 - **浅色/深色主题全适配**：修复 `git-branches` 合并横幅（`.merge-banner`）、模型下拉框（`.ai-model-select`）、状态提示、Diff 高亮及冲突对比等区域在浅色模式下文字发白看不清的问题，统一采用基于 `--gb-fg` 的 `color-mix` 自适应配色。
 - **Windows 中文乱码修复**：`runClaudePrompt` 增加 `chcp 65001` 与 GBK 自动回退解码，并针对未安装 `claude` CLI 的情况给出清晰中文提示，消除 `'claude' 不是内部或外部命令` 在 Windows 下的 `` 乱码。

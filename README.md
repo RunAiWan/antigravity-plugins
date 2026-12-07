@@ -1,6 +1,6 @@
 # Antigravity 效率插件包（Git 分支 & Worktree + 内置终端）
 
-> 当前版本：**`v1.2.1`** · 查看完整 [更新日志 (CHANGELOG.md)](./CHANGELOG.md) · [GitHub Releases](https://github.com/RunAiWan/antigravity-plugins/releases)
+> 当前版本：**`v1.2.2`** · 查看完整 [更新日志 (CHANGELOG.md)](./CHANGELOG.md) · [GitHub Releases](https://github.com/RunAiWan/antigravity-plugins/releases)
 
 一套面向 **Antigravity Desktop** 的零依赖侧边栏扩展插件，原生兼容 **macOS / Windows**：
 
