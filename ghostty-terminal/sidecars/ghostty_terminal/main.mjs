@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -677,15 +677,22 @@ app.api('/api/plugin/apply-update', async () => {
   const winCmd = '$d="$HOME\\.antigravity-plugins"; if(Test-Path "$d\\.git"){git -C $d pull}else{git clone https://github.com/RunAiWan/antigravity-plugins.git $d}; node "$d\\install.mjs"';
   const unixCmd = 'd="$HOME/.antigravity-plugins"; if [ -d "$d/.git" ]; then git -C "$d" pull; else rm -rf "$d" && git clone https://github.com/RunAiWan/antigravity-plugins.git "$d"; fi && node "$d/install.mjs"';
   const fallbackCmd = process.platform === 'win32' ? winCmd : unixCmd;
-  if (!existsSync(join(repoDir, '.git'))) {
-    return { ok: false, needExternalCmd: true, command: fallbackCmd, error: '未检测到 ~/.antigravity-plugins 仓库，已复制一键更新命令' };
-  }
   try {
     await new Promise((resolvePromise, rejectPromise) => {
-      execFile('git', ['-C', repoDir, 'pull', '--ff-only'], { timeout: 30000, windowsHide: true }, (err) => {
-        if (err) rejectPromise(err);
-        else resolvePromise();
-      });
+      if (existsSync(join(repoDir, '.git'))) {
+        execFile('git', ['-C', repoDir, 'pull', '--ff-only'], { timeout: 30000, windowsHide: true }, (err) => {
+          if (err) rejectPromise(err);
+          else resolvePromise();
+        });
+      } else {
+        if (existsSync(repoDir)) {
+          try { rmSync(repoDir, { recursive: true, force: true }); } catch {}
+        }
+        execFile('git', ['clone', '--depth', '1', 'https://github.com/RunAiWan/antigravity-plugins.git', repoDir], { timeout: 45000, windowsHide: true }, (err) => {
+          if (err) rejectPromise(err);
+          else resolvePromise();
+        });
+      }
     });
     const destRoot = join(homedir(), '.gemini', 'config', 'plugins');
     for (const dirName of ['git-branches', 'ghostty-terminal']) {
@@ -699,7 +706,7 @@ app.api('/api/plugin/apply-update', async () => {
     const newVer = readLocalPluginVersion();
     return { ok: true, updated: true, version: newVer, message: `已更新至 v${newVer}，请重启 Antigravity 客户端生效` };
   } catch (err) {
-    return { ok: false, needExternalCmd: true, command: fallbackCmd, error: err?.message || '自动覆盖失败，请使用已复制的命令在外部终端更新' };
+    return { ok: false, needExternalCmd: true, command: fallbackCmd, error: err?.message || '自动更新失败，已复制更新命令到剪贴板，请在外部终端执行' };
   }
 }, 'POST');
 
