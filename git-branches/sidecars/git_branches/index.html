@@ -66,16 +66,25 @@
       text-overflow: ellipsis;
     }
     .repo-select {
-      background: var(--gb-card);
+      appearance: none;
+      -webkit-appearance: none;
+      background-color: var(--gb-card);
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239ca3af' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 8px center;
       color: var(--gb-fg);
       border: 1px solid var(--gb-border);
       border-radius: 6px;
-      padding: 4px 8px;
+      padding: 4px 26px 4px 9px;
       font-size: 12.5px;
       font-weight: 600;
       max-width: 100%;
       outline: none;
+      cursor: pointer;
+      transition: border-color 0.14s, background-color 0.14s, box-shadow 0.14s;
     }
+    .repo-select:hover { border-color: color-mix(in srgb, var(--gb-fg) 28%, transparent); background-color: var(--gb-card-hover); }
+    .repo-select:focus { border-color: var(--gb-primary); box-shadow: 0 0 0 2px color-mix(in srgb, var(--gb-primary) 22%, transparent); }
     .icon-actions {
       display: flex;
       gap: 4px;
@@ -230,17 +239,24 @@
     .ai-model-dot.err { background: #f87171; box-shadow: 0 0 6px rgba(248, 113, 113, 0.55); }
     .ai-model-dot.testing { background: #60a5fa; animation: gb-pulse 1s ease-in-out infinite; }
     .ai-model-select {
-      background: var(--gb-card);
+      appearance: none;
+      -webkit-appearance: none;
+      background-color: var(--gb-card);
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='11' height='11' viewBox='0 0 24 24' fill='none' stroke='%239ca3af' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 6px center;
       color: var(--gb-fg);
       border: 1px solid var(--gb-border);
-      border-radius: 4px;
-      padding: 2px 6px;
+      border-radius: 5px;
+      padding: 2px 22px 2px 7px;
       font-size: 11px;
       max-width: 195px;
       outline: none;
       cursor: pointer;
+      transition: border-color 0.14s, background-color 0.14s, box-shadow 0.14s;
     }
-    .ai-model-select:focus { border-color: #60a5fa; }
+    .ai-model-select:hover { border-color: color-mix(in srgb, var(--gb-fg) 28%, transparent); background-color: var(--gb-card-hover); }
+    .ai-model-select:focus { border-color: var(--gb-primary); box-shadow: 0 0 0 2px color-mix(in srgb, var(--gb-primary) 22%, transparent); }
     .ai-model-status {
       font-size: 11px;
       color: var(--gb-muted);
@@ -494,7 +510,79 @@
       font-size: 12.5px;
       font-family: inherit;
       outline: none;
+      transition: border-color 0.14s, box-shadow 0.14s;
     }
+    .select {
+      appearance: none;
+      -webkit-appearance: none;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239ca3af' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 8px center;
+      padding-right: 26px;
+      cursor: pointer;
+    }
+    select option {
+      background: var(--gb-bg);
+      color: var(--gb-fg);
+    }
+    .gb-cselect-pop {
+      position: fixed;
+      z-index: 9999;
+      min-width: 150px;
+      max-width: min(340px, calc(100vw - 16px));
+      background: color-mix(in srgb, var(--gb-bg) 96%, var(--gb-fg));
+      color: var(--gb-fg);
+      border: 1px solid color-mix(in srgb, var(--gb-fg) 20%, transparent);
+      border-radius: 8px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);
+      padding: 4px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      backdrop-filter: blur(10px);
+    }
+    .gb-cselect-search {
+      width: 100%;
+      background: var(--gb-bg);
+      color: var(--gb-fg);
+      border: 1px solid var(--gb-border);
+      border-radius: 5px;
+      padding: 4px 7px;
+      font-size: 11.5px;
+      outline: none;
+      margin-bottom: 3px;
+    }
+    .gb-cselect-search:focus { border-color: var(--gb-primary); }
+    .gb-cselect-list {
+      max-height: 220px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+    .gb-cselect-opt {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 5px 8px;
+      border-radius: 5px;
+      font-size: 12px;
+      cursor: pointer;
+      color: var(--gb-fg);
+      background: transparent;
+      border: none;
+      text-align: left;
+      width: 100%;
+      font-family: inherit;
+    }
+    .gb-cselect-opt:hover { background: var(--gb-card-hover); }
+    .gb-cselect-opt.active {
+      background: color-mix(in srgb, var(--gb-primary) 16%, transparent);
+      color: var(--gb-primary);
+      font-weight: 600;
+    }
+    .gb-cselect-opt span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .commit-input-wrap {
       position: relative;
       display: flex;
@@ -4732,6 +4820,79 @@
           btn.disabled = false;
         }
       });
+    })();
+
+    (function initCustomSelectPopups() {
+      let pop = null;
+      let activeSel = null;
+      const closePop = () => {
+        if (pop) { pop.remove(); pop = null; }
+        activeSel = null;
+      };
+      document.addEventListener('mousedown', (e) => {
+        if (pop && !pop.contains(e.target) && e.target !== activeSel) closePop();
+        const sel = e.target.closest?.('select');
+        if (!sel || sel.disabled || sel.multiple) return;
+        e.preventDefault();
+        if (activeSel === sel) { closePop(); return; }
+        closePop();
+        activeSel = sel;
+        sel.focus();
+        pop = document.createElement('div');
+        pop.className = 'gb-cselect-pop';
+        const opts = Array.from(sel.options).map((o) => ({ value: o.value, label: o.textContent || o.value, disabled: o.disabled, selected: o.value === sel.value }));
+        const listEl = document.createElement('div');
+        listEl.className = 'gb-cselect-list';
+        const renderOpts = (kw = '') => {
+          listEl.innerHTML = '';
+          const q = kw.trim().toLowerCase();
+          for (const opt of opts) {
+            if (q && !opt.label.toLowerCase().includes(q)) continue;
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'gb-cselect-opt' + (opt.selected ? ' active' : '');
+            btn.disabled = opt.disabled;
+            btn.innerHTML = `<span>${escapeHtml(opt.label)}</span>${opt.selected ? '<span>✓</span>' : ''}`;
+            btn.addEventListener('click', () => {
+              if (sel.value !== opt.value) {
+                sel.value = opt.value;
+                sel.dispatchEvent(new Event('change', { bubbles: true }));
+              }
+              closePop();
+            });
+            listEl.appendChild(btn);
+          }
+          if (!listEl.children.length) {
+            const emp = document.createElement('div');
+            emp.style.cssText = 'padding:8px;text-align:center;font-size:11.5px;color:var(--gb-muted)';
+            emp.textContent = '无匹配项';
+            listEl.appendChild(emp);
+          }
+        };
+        if (opts.length > 10) {
+          const search = document.createElement('input');
+          search.className = 'gb-cselect-search';
+          search.placeholder = '筛选选项…';
+          search.addEventListener('input', () => renderOpts(search.value));
+          pop.appendChild(search);
+          setTimeout(() => search.focus(), 10);
+        }
+        renderOpts();
+        pop.appendChild(listEl);
+        document.body.appendChild(pop);
+        const r = sel.getBoundingClientRect();
+        pop.style.width = `${Math.max(r.width, 150)}px`;
+        const pr = pop.getBoundingClientRect();
+        const left = Math.max(8, Math.min(r.left, window.innerWidth - pr.width - 8));
+        const spaceBelow = window.innerHeight - r.bottom - 8;
+        const top = spaceBelow >= pr.height || spaceBelow >= r.top ? r.bottom + 4 : Math.max(8, r.top - pr.height - 4);
+        pop.style.left = `${left}px`;
+        pop.style.top = `${top}px`;
+        const activeItem = listEl.querySelector('.active');
+        if (activeItem) activeItem.scrollIntoView({ block: 'nearest' });
+      });
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePop(); });
+      window.addEventListener('blur', closePop);
     })();
   </script>
 </body>
