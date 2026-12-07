@@ -48,7 +48,7 @@ $d="$HOME\.antigravity-plugins"; if(Test-Path "$d\.git"){git -C $d pull}else{git
   # macOS / Linux
   git -C ~/.antigravity-plugins pull && node ~/.antigravity-plugins/install.mjs
 
-  # Windows (PowerShell，请先完全退出 Antigravity 客户端)
+  # Windows (在外部 PowerShell 执行时，会自动关闭并重启 Antigravity 客户端)
   git -C "$HOME\.antigravity-plugins" pull; node "$HOME\.antigravity-plugins\install.mjs"
   ```
   更新后重启 Antigravity 客户端（或刷新侧边栏）即可生效。
@@ -61,7 +61,7 @@ $d="$HOME\.antigravity-plugins"; if(Test-Path "$d\.git"){git -C $d pull}else{git
   node install.mjs --uninstall
   ```
 
-> **Windows 覆盖安装 / 卸载提示**：若此前使用过压缩包或 `--copy` 复制模式安装，执行覆盖安装或 `--uninstall` 前请先**完全退出 Antigravity 客户端**，避免后台终端进程占用目录导致 `EBUSY` 锁定报错。
+> **Windows 覆盖安装 / 卸载提示**：在**外部 PowerShell** 执行 `node install.mjs` 时会自动关闭并重启 Antigravity，无需手动退出；若在 Antigravity 内置终端执行遇到 `EBUSY` 占用提示，请先手动关闭客户端或改用外部 PowerShell 重试。
 
 ---
 
