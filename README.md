@@ -1,5 +1,7 @@
 # Antigravity 效率插件包（Git 分支 & Worktree + 内置终端）
 
+> 当前版本：**`v1.1.0`** · 查看完整 [更新日志 (CHANGELOG.md)](./CHANGELOG.md) · [GitHub Releases](https://github.com/RunAiWan/antigravity-plugins/releases)
+
 一套面向 **Antigravity Desktop** 的零依赖侧边栏扩展插件，原生兼容 **macOS / Windows**：
 
 1. **`git-branches`（Git 分支）**：右侧面板可视化管理 Git 分支、**Git Worktree（工作树）**、代码 Diff、AI 生成提交说明、暂存（Stash）、提交历史、冲突一键解决与 MR 流程。

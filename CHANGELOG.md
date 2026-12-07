@@ -1,0 +1,23 @@
+# 更新日志 (Changelog)
+
+## v1.1.0 (2026-12-07)
+
+### 安装与跨平台体验
+- **一步到位安装/更新命令**：[README.md](./README.md) 新增新装与更新通用的一行命令（兼容 Win10/11 默认 PowerShell 5.1+）。
+- **默认复制模式安装**：`install.mjs` 默认改为复制模式，修复 Windows Junction（目录联接）不被 Antigravity 客户端扫描导致插件消失的问题（保留 `--symlink` 可选参数）。
+- **Windows 自动关闭并重启客户端**：在外部 PowerShell 执行 `install.mjs` 时，自动结束 `Antigravity.exe` 与占用目录的 `ghostty_terminal` 进程，避免 `EBUSY` 锁定报错，安装完成后自动拉起重启客户端。
+- **自动检测并安装 Python 3**：检测不到真实可用的 Python 3 时，Windows 自动通过 `winget` 安装用户级 Python 3.12 并刷新 `PATH`（macOS 支持通过 Homebrew 安装）。
+
+### `git-branches` (v1.1.0)
+- **Windows 跨平台兼容加固**：补全后台 `git` 执行 `windowsHide: true`（无黑框闪烁）、CRLF 行尾与反斜杠路径兼容，增强建 MR 脚本检测。
+- **冲突处理与工作树增强**：支持冲突恢复重解、单文件 AI 解决、AI 解冲突后保留在未暂存区待确认并支持完成合并时自动全部暂存；解冲突工作树合入后自动销毁工作树并清理本地/远端临时分支。
+- **AI 模型连通性**：面板加载后自动静默检测默认 AI 模型可用性，并在模型选择旁新增连通性测试按钮与状态指示。
+- **文案统一**：将 Stash 相关「暂存」文案统一改为「贮藏」，避免与 `git add` 暂存区混淆。
+
+### `ghostty-terminal` (v1.1.0)
+- **Windows Python 探测修复**：跳过 `Microsoft\WindowsApps` 商店假占位符 `python3.exe`，并在未生效到 `PATH` 时自动回退扫描本地已安装的 `Python3*` 目录。
+
+---
+
+## v1.0.0 (2026-12-02)
+- 初始发布 `git-branches`（Git 分支 / Worktree / Diff / Stash / 冲突解决 / MR）与 `ghostty-terminal`（macOS PTY / Windows ConPTY 侧边栏交互终端）。
