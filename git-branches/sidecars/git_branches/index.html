@@ -2530,16 +2530,24 @@
               <button class="btn btn-sm btn-danger" data-act="wt-confirm-remove" data-wt-path="${escapeHtml(wt.path)}" data-force="1" ${(isRemoveForceDelBranch || isRemoveForceDelRemote) ? 'data-del-branch="1"' : ''} ${isRemoveForceDelRemote ? 'data-del-remote="1"' : ''} data-branch="${escapeHtml(wt.branch || '')}" data-tip="确认强制删除（可能丢失未提交或未推送代码）">${forceLabel}</button>
               <button class="btn btn-sm" data-act="cancel-pending">取消</button>`;
           } else if (isRemoveAsk) {
+            const isConflictWt = Boolean(wt.conflictTarget?.targetEnv || /^resolve-/.test(wt.name || ''));
             const canDelBranch = Boolean(wt.branch && !['master', 'main', 'uat', 'test', 'demo', 'stage', 'pre_prod'].includes(wt.branch));
             const canDelRemote = Boolean(canDelBranch && wt.hasRemote);
-            const remoteTempBranch = wt.remoteTempBranch || '';
+            const remoteTempBranch = wt.remoteTempBranch || (isConflictWt ? wt.name : '');
             const warnTip = wt.unpushedCount > 0 ? `⚠️ 含 ${wt.unpushedCount} 个未推送提交！` : '';
-            actionsHtml = `
-              <button class="btn btn-sm" data-act="wt-confirm-remove" data-wt-path="${escapeHtml(wt.path)}" data-branch="${escapeHtml(wt.branch || '')}" data-tip="仅移除工作树目录和会话，保留本地及远程分支">仅移目录</button>
-              ${canDelBranch ? `<button class="btn btn-sm btn-danger" data-act="wt-confirm-remove" data-wt-path="${escapeHtml(wt.path)}" data-del-branch="1" data-branch="${escapeHtml(wt.branch || '')}" data-tip="${warnTip}移除工作树并删除本地分支 ${escapeHtml(wt.branch)}">${wt.unpushedCount > 0 ? '⚠️移+删本地' : '移+删本地'}</button>` : ''}
-              ${canDelRemote ? `<button class="btn btn-sm btn-danger" data-act="wt-confirm-remove" data-wt-path="${escapeHtml(wt.path)}" data-del-branch="1" data-del-remote="1" data-branch="${escapeHtml(wt.branch || '')}" data-tip="${warnTip}移除工作树并删除本地及远端分支 origin/${escapeHtml(wt.branch)}">移+删本地与远程</button>` : ''}
-              ${!canDelRemote && remoteTempBranch ? `<button class="btn btn-sm btn-danger" data-act="wt-confirm-remove" data-wt-path="${escapeHtml(wt.path)}" data-del-remote-only="1" data-branch="${escapeHtml(remoteTempBranch)}" data-tip="移除工作树并删除远端临时分支 origin/${escapeHtml(remoteTempBranch)}">移+删远程临时分支</button>` : ''}
-              <button class="btn btn-sm" data-act="cancel-pending">取消</button>`;
+            if (isConflictWt) {
+              actionsHtml = `
+                <button class="btn btn-sm btn-danger" data-act="wt-confirm-remove" data-wt-path="${escapeHtml(wt.path)}" data-del-branch="1" data-branch="${escapeHtml(wt.branch || remoteTempBranch)}" data-tip="仅移除本地解冲突工作树目录、会话及本地临时分支（保留远端分支）">删除本地</button>
+                <button class="btn btn-sm btn-danger" data-act="wt-confirm-remove" data-wt-path="${escapeHtml(wt.path)}" data-del-branch="1" data-del-remote="1" data-branch="${escapeHtml(wt.branch || remoteTempBranch)}" data-tip="移除本地工作树目录、会话，并同步删除远端临时分支 origin/${escapeHtml(wt.branch || remoteTempBranch)}">删除本地及远程</button>
+                <button class="btn btn-sm" data-act="cancel-pending">取消</button>`;
+            } else {
+              actionsHtml = `
+                <button class="btn btn-sm" data-act="wt-confirm-remove" data-wt-path="${escapeHtml(wt.path)}" data-branch="${escapeHtml(wt.branch || '')}" data-tip="仅移除工作树目录和会话，保留本地及远程分支">仅移目录</button>
+                ${canDelBranch ? `<button class="btn btn-sm btn-danger" data-act="wt-confirm-remove" data-wt-path="${escapeHtml(wt.path)}" data-del-branch="1" data-branch="${escapeHtml(wt.branch || '')}" data-tip="${warnTip}移除工作树并删除本地分支 ${escapeHtml(wt.branch)}">${wt.unpushedCount > 0 ? '⚠️删除本地' : '删除本地'}</button>` : ''}
+                ${canDelRemote ? `<button class="btn btn-sm btn-danger" data-act="wt-confirm-remove" data-wt-path="${escapeHtml(wt.path)}" data-del-branch="1" data-del-remote="1" data-branch="${escapeHtml(wt.branch || '')}" data-tip="${warnTip}移除工作树并删除本地及远端分支 origin/${escapeHtml(wt.branch)}">删除本地及远程</button>` : ''}
+                ${!canDelRemote && remoteTempBranch ? `<button class="btn btn-sm btn-danger" data-act="wt-confirm-remove" data-wt-path="${escapeHtml(wt.path)}" data-del-branch="1" data-del-remote="1" data-branch="${escapeHtml(remoteTempBranch)}" data-tip="移除工作树并删除远端临时分支 origin/${escapeHtml(remoteTempBranch)}">删除本地及远程</button>` : ''}
+                <button class="btn btn-sm" data-act="cancel-pending">取消</button>`;
+            }
           } else {
             const folderBtnLabel = isMacPlatform() ? '访达' : '目录';
             const folderBtnTip = isMacPlatform()

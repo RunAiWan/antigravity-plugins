@@ -3147,14 +3147,19 @@ app.api('/api/worktree/remove', async (data) => {
 
     let branchMsg = '';
     if ((deleteBranch || deleteRemote) && effectiveBranch && !PROTECTED_REMOTE_BRANCHES.has(effectiveBranch)) {
-      try {
-        await runGit(mainRepoRoot, ['branch', (force || isMergedToMainOrHead) ? '-D' : '-d', effectiveBranch]);
-        branchMsg = `并删除本地分支 ${effectiveBranch}`;
-      } catch (bErr) {
-        if (!force && /not fully merged/i.test(bErr.message || '')) {
-          branchMsg = `（注意：本地分支 ${effectiveBranch} 尚未合入主干，已安全保留）`;
-        } else {
-          branchMsg = `（删除本地分支 ${effectiveBranch} 失败：${bErr.message || '未知错误'}）`;
+      const hasLocalBranch = await runGit(mainRepoRoot, ['show-ref', '--verify', '--quiet', `refs/heads/${effectiveBranch}`])
+        .then(() => true)
+        .catch(() => false);
+      if (hasLocalBranch) {
+        try {
+          await runGit(mainRepoRoot, ['branch', (force || isMergedToMainOrHead) ? '-D' : '-d', effectiveBranch]);
+          branchMsg = `并删除本地分支 ${effectiveBranch}`;
+        } catch (bErr) {
+          if (!force && /not fully merged/i.test(bErr.message || '')) {
+            branchMsg = `（注意：本地分支 ${effectiveBranch} 尚未合入主干，已安全保留）`;
+          } else {
+            branchMsg = `（删除本地分支 ${effectiveBranch} 失败：${bErr.message || '未知错误'}）`;
+          }
         }
       }
       if (deleteRemote) {
@@ -3162,7 +3167,7 @@ app.api('/api/worktree/remove', async (data) => {
           await runGit(mainRepoRoot, ['push', 'origin', '--delete', effectiveBranch], 30000);
           branchMsg = branchMsg.includes('并删除本地分支')
             ? `并删除本地及远端分支 ${effectiveBranch}`
-            : `${branchMsg}，已删除远端分支 origin/${effectiveBranch}`;
+            : `${branchMsg}，并已删除远端分支 origin/${effectiveBranch}`;
         } catch (remoteErr) {
           if (/remote ref does not exist/i.test(remoteErr.message || '')) {
             branchMsg = `${branchMsg}（远端无同名分支）`;
