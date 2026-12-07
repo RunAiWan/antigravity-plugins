@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## v1.2.3 (2026-12-07)
+- **修复 `ghostty-terminal` 更新按钮默认显示问题**：修正 `.gt-btn.gt-btn-update` CSS 优先级被 `.gt-btn` 覆盖的 Bug，确保无新版本时按钮保持隐藏，仅在检测到更高版本时显示 `🆕 vX.X.X`。
+
 ## v1.2.2 (2026-12-07)
 - **浅色模式全量配色补齐**：修复 `git-branches` 建 MR 目标分支勾选标签（`uat` / `test` / `demo` / `stage` / `pre_prod`）、紫色按钮、MR 执行日志框及 AI 报告代码块在浅色模式下文字发白看不清的问题。
 - **安装脚本交互优化**：`install.mjs` 检测不到 Python 3 时先说明用途并询问用户是否安装，不再直接静默安装。
