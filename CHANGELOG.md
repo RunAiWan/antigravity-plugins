@@ -1,6 +1,9 @@
 # 更新日志 (Changelog)
 
-## v1.3.0 (2026-12-07)
+## v1.3.1 (2026-12-07)
+- **还原 `git-branches` 为原生 HTML/JS 极速架构**：回退 `v1.3.0` 的 Vue 3 + Naive UI 前端至 `v1.2.4` 原生轻量实现，恢复毫秒级加载与零框架开销（保留 `v1.2.0`~`v1.2.4` 的自动更新、浅色/深色主题自适应、Windows 乱码修复与 Stash「贮藏」文案）。
+
+## v1.2.4 (2026-12-07)
 - **`git-branches` 前端全面重构为 Vue 3 + Vite + Naive UI**：
   - 采用组件化架构拆分顶栏、当前分支卡、合并冲突/AI 解冲突区、MR 面板、Worktree 表单、提交区、6 大页签列表与子模块面板；
   - 使用 `vite-plugin-singlefile` 编译为单文件产物 `sidecars/git_branches/index.html`，**用户安装与更新依然零依赖免构建**；
