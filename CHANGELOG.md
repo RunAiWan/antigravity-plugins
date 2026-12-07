@@ -1,5 +1,12 @@
 # 更新日志 (Changelog)
 
+## v1.3.0 (2026-12-07)
+- **`git-branches` 前端全面重构为 Vue 3 + Vite + Naive UI**：
+  - 采用组件化架构拆分顶栏、当前分支卡、合并冲突/AI 解冲突区、MR 面板、Worktree 表单、提交区、6 大页签列表与子模块面板；
+  - 使用 `vite-plugin-singlefile` 编译为单文件产物 `sidecars/git_branches/index.html`，**用户安装与更新依然零依赖免构建**；
+  - 原生接入 Naive UI `darkTheme` / 浅色主题动态切换与组件库级对比度适配，支持右键菜单 `NDropdown`、二次确认 `NPopconfirm` 与 `NMessage` 提示。
+- **安装脚本排除 `node_modules`**：`install.mjs` 复制插件时自动跳过 `node_modules` 与 `.DS_Store`，保持秒级安装体积。
+
 ## v1.2.4 (2026-12-07)
 - **一键自动更新增强**：点击面板右上角更新按钮时，即使本地尚未存在 `~/.antigravity-plugins` 仓库，也会自动执行浅克隆拉取并覆盖更新；仅当自动更新失败（如网络异常或 Windows 文件被占用）时才回退复制命令行提示手动更新。
 

@@ -28,6 +28,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const isWin = process.platform === 'win32';
 const args = new Set(process.argv.slice(2));
+const COPY_FILTER = (src) => !/(^|[\\/])(\.DS_Store|node_modules)(\/|$)|\.log$/i.test(src);
 const useSymlink = args.has('--symlink');
 const isUninstall = args.has('--uninstall');
 
@@ -207,11 +208,11 @@ for (const p of PLUGINS) {
       symlinkSync(src, dest, isWin ? 'junction' : 'dir');
       installedMode = isWin ? '目录联接 (Junction)' : '软链接 (Symlink)';
     } catch {
-      cpSync(src, dest, { recursive: true });
+      cpSync(src, dest, { recursive: true, filter: COPY_FILTER });
       installedMode = '复制模式 (降级)';
     }
   } else {
-    cpSync(src, dest, { recursive: true });
+    cpSync(src, dest, { recursive: true, filter: COPY_FILTER });
     installedMode = '复制模式';
   }
   console.log(`✅ 已安装: ${p.dir} (${p.title}) [${installedMode}]`);
