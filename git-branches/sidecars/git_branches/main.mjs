@@ -49,6 +49,7 @@ function runGitOnce(cwd, args, timeoutMs = 30000) {
         cwd,
         timeout: timeoutMs,
         maxBuffer: 8 * 1024 * 1024,
+        windowsHide: true,
         env: gitEnv,
       },
       (err, stdout, stderr) => {
@@ -1855,8 +1856,9 @@ app.api('/api/discard', async (data) => {
       await runGit(repoRoot, ['clean', '-fd', '--', file]);
     } else {
       const { stdout: unmergedOut } = await runGit(repoRoot, ['diff', '--name-only', '--diff-filter=U']).catch(() => ({ stdout: '' }));
-      const unmergedSet = new Set(unmergedOut.split('\n').map((s) => s.trim()).filter(Boolean));
-      if (unmergedSet.has(file)) {
+      const unmergedSet = new Set(unmergedOut.split(/\r?\n/).map((s) => s.trim().replace(/\\/g, '/')).filter(Boolean));
+      const normFile = file.replace(/\\/g, '/');
+      if (unmergedSet.has(normFile)) {
         await runGit(repoRoot, ['checkout', '-m', '--', file]);
         msg = `已将 ${basename(file)} 恢复至合并冲突状态，可重新解决`;
       } else {
@@ -2465,7 +2467,7 @@ app.api('/api/commit', async (data) => {
   try {
     if (isMerging) {
       const { stdout: unmergedOut } = await runGit(repoRoot, ['diff', '--name-only', '--diff-filter=U']).catch(() => ({ stdout: '' }));
-      const unmergedList = unmergedOut.split('\n').map((s) => s.trim()).filter(Boolean);
+      const unmergedList = unmergedOut.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
       const stillConflicted = unmergedList.filter((rel) => fileHasConflictMarkers(join(repoRoot, rel)));
       if (stillConflicted.length) {
         return {
@@ -2952,7 +2954,7 @@ app.api('/api/conflicts', async (data) => {
   try {
     const repoRoot = await resolveRepoRoot(data.workspace);
     const { stdout } = await runGit(repoRoot, ['diff', '--name-only', '--diff-filter=U']).catch(() => ({ stdout: '' }));
-    const rawFiles = stdout.split('\n').map((s) => s.trim()).filter(Boolean);
+    const rawFiles = stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
     const files = rawFiles.filter((rel) => fileHasConflictMarkers(join(repoRoot, rel)));
 
     const gitDirRes = await runGit(repoRoot, ['rev-parse', '--git-dir']).catch(() => ({ stdout: '.git' }));
@@ -3799,7 +3801,7 @@ function applyConflictResolutions(lines, blocks, resolvedMap, eol = '\n') {
     if (typeof replacement !== 'string') {
       throw new Error(`缺少冲突块 #${b.id} 的解决结果`);
     }
-    if (/^<{7}(?:\s|$)|^={7}$|^>{7}(?:\s|$)/m.test(replacement)) {
+    if (/^<{7}(?:\s|$)|^={7}\r?$|^>{7}(?:\s|$)/m.test(replacement)) {
       throw new Error(`冲突块 #${b.id} 解决结果仍包含冲突标记`);
     }
     if (replacement.length > 0) {
@@ -3825,7 +3827,8 @@ async function resolveSingleFileWithAi(repoRoot, relFile, model, onSpawn) {
     return { skipped: true };
   }
 
-  const isMemoryDoc = relFile.startsWith('ai/memory/') && relFile.endsWith('.md');
+  const normRelFile = String(relFile || '').replace(/\\/g, '/');
+  const isMemoryDoc = normRelFile.startsWith('ai/memory/') && normRelFile.endsWith('.md');
   const conflictDesc = blocks.map((b) => [
     `[CONFLICT ${b.id}]`,
     b.beforeContext ? `--- 上文参考 ---\n${b.beforeContext}` : '',
@@ -4094,7 +4097,7 @@ app.api('/api/restore-conflicts', async (data) => {
     let targets = requested;
     if (!targets.length) {
       const { stdout } = await runGit(repoRoot, ['diff', '--name-only', '--diff-filter=U']).catch(() => ({ stdout: '' }));
-      targets = stdout.split('\n').map((s) => s.trim()).filter(Boolean);
+      targets = stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
     }
     if (!targets.length) {
       return { ok: false, error: '未找到可恢复冲突的文件' };
