@@ -251,6 +251,57 @@
     }
     .ai-model-status.ok { color: #86efac; }
     .ai-model-status.err { color: #fca5a5; }
+    .ai-report-panel {
+      border-color: rgba(34, 197, 94, 0.45);
+    }
+    .ai-report-summary {
+      font-size: 11.5px;
+      color: #86efac;
+      padding: 4px 8px;
+      background: rgba(34, 197, 94, 0.08);
+      border-radius: 4px;
+      margin-bottom: 6px;
+    }
+    .ai-report-code {
+      margin: 0;
+      padding: 7px 9px;
+      border-radius: 4px;
+      background: rgba(5, 46, 22, 0.42);
+      border: 1px solid rgba(34, 197, 94, 0.28);
+      color: #dcfce7;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-all;
+      max-height: 220px;
+      overflow: auto;
+    }
+    .ai-report-orig {
+      margin-top: 5px;
+      font-size: 11px;
+      color: var(--gb-muted);
+    }
+    .ai-report-orig summary {
+      cursor: pointer;
+      user-select: none;
+      color: #fca5a5;
+    }
+    .ai-report-orig pre {
+      margin: 4px 0 0;
+      padding: 6px 8px;
+      border-radius: 4px;
+      background: rgba(69, 10, 10, 0.35);
+      border: 1px solid rgba(239, 68, 68, 0.25);
+      color: #fecaca;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 10.5px;
+      line-height: 1.4;
+      white-space: pre-wrap;
+      word-break: break-all;
+      max-height: 180px;
+      overflow: auto;
+    }
 
     /* Conflict preview panel */
     .conflict-panel {
@@ -1130,6 +1181,7 @@
         <button class="btn btn-sm" id="btnViewConflicts">查看冲突</button>
         <button class="btn btn-sm btn-primary" id="btnAiResolveConflicts">AI 解决冲突</button>
         <button class="btn btn-sm hidden" id="btnCancelAiWait" title="停止 AI 解决冲突">停止等待</button>
+        <button class="btn btn-sm hidden" id="btnViewAiReport">查看解决详情</button>
         <button class="btn btn-sm btn-primary hidden" id="btnFinishMerge">完成合并</button>
         <button class="btn btn-sm btn-green hidden" id="btnFinishMergePush">完成并 Push</button>
         <button class="btn btn-sm btn-danger" id="btnAbortMerge">中止合并</button>
@@ -1154,6 +1206,17 @@
         </div>
       </div>
       <div id="conflictList"></div>
+    </div>
+
+    <!-- AI 解决结果详情面板 -->
+    <div class="conflict-panel ai-report-panel hidden" id="aiReportPanel">
+      <div class="conflict-panel-head">
+        <span id="aiReportTitle">AI 解决详情</span>
+        <div class="merge-banner-actions">
+          <button class="btn btn-sm" id="btnCloseAiReport">收起</button>
+        </div>
+      </div>
+      <div id="aiReportList"></div>
     </div>
 
     <div class="merge-banner ai-resolving hidden" id="mrFallbackBanner">
@@ -1401,6 +1464,7 @@
       selectedAiModel: '',
       aiModelHealth: {},
       aiModelsLoaded: false,
+      aiResolveReportByWs: {},
     };
 
     const $ = (id) => document.getElementById(id);
@@ -1722,13 +1786,22 @@
                 latencyMs: Math.max(1, (job.finishedAt || Date.now()) - (job.startedAt || Date.now())),
               };
             }
+            if (job?.status === 'done' && Array.isArray(job.details) && job.details.length) {
+              const rKey = normalizeWsPath(ws);
+              state.aiResolveReportByWs[rKey] = {
+                shortName: job.shortName || entry.shortName || '',
+                details: job.details,
+                finishedAt: job.finishedAt || Date.now(),
+              };
+            }
             await stopAiResolveTracking(true, ws);
             render();
             if (!$('conflictPanel').classList.contains('hidden')) {
               loadConflicts(true);
             }
             if (nextState.isMerging && nextConflicts === 0) {
-              showToast(`AI${entry.shortName ? ` (${entry.shortName})` : ''} 已完成冲突解决！请确认后点击「完成合并」`, 'ok');
+              if (job?.details?.length) renderAiResolveReport(true);
+              showToast(`AI${entry.shortName ? ` (${entry.shortName})` : ''} 已完成冲突解决！请确认下方解决详情后点击「完成合并」`, 'ok');
             }
           } else {
             if (prevConflicts !== nextConflicts) {
@@ -1991,8 +2064,13 @@
       const remotesLen = (repo.remoteBranches || []).length;
 
       $('mergeBanner').classList.toggle('hidden', !repo.isMerging);
+      const wsReportKey = normalizeWsPath(state.activeWorkspace || '');
       if (!repo.isMerging) {
         $('conflictPanel').classList.add('hidden');
+        $('aiReportPanel')?.classList.add('hidden');
+        if (wsReportKey && state.aiResolveReportByWs[wsReportKey]) {
+          delete state.aiResolveReportByWs[wsReportKey];
+        }
       }
       const cCount = repo.changes?.conflicts || 0;
       const mergeReady = Boolean(repo.isMerging && cCount === 0);
@@ -2001,9 +2079,11 @@
       if (!repo.isMerging || mergeReady) {
         stopAiResolveTracking(true);
       }
+      const hasAiReport = Boolean(wsReportKey && state.aiResolveReportByWs[wsReportKey]?.details?.length);
       $('mergeBanner').classList.toggle('ready', mergeReady);
       $('btnViewConflicts').classList.toggle('hidden', mergeReady);
       $('btnAiResolveConflicts').classList.toggle('hidden', mergeReady);
+      $('btnViewAiReport')?.classList.toggle('hidden', !(mergeReady && hasAiReport));
       $('btnFinishMerge').classList.toggle('hidden', !mergeReady);
       $('btnFinishMergePush').classList.toggle('hidden', !mergeReady || isDetachedNoTarget);
       if (conflictTargetEnv) {
@@ -3286,9 +3366,57 @@
       }
     }
 
+    function renderAiResolveReport(openPanel = false) {
+      const key = normalizeWsPath(state.activeWorkspace || '');
+      const report = key ? state.aiResolveReportByWs[key] : null;
+      const panel = $('aiReportPanel');
+      const list = $('aiReportList');
+      const title = $('aiReportTitle');
+      if (!panel || !list || !report || !report.details?.length) {
+        if (panel) panel.classList.add('hidden');
+        return;
+      }
+      if (title) {
+        title.textContent = `AI 解决详情 (${report.details.length} 个文件 · ${report.shortName || 'AI'})`;
+      }
+      list.innerHTML = report.details.map((item) => {
+        const blocksHtml = (item.blocks || []).map((b) => `
+          <div class="conflict-hunk">
+            <div class="conflict-hunk-head">冲突 #${b.id} · 原第 ${b.startLine}–${b.endLine} 行 → 解决结果</div>
+            <pre class="ai-report-code">${escapeHtml(b.resolved || '（空 / 已删除该冲突块）')}</pre>
+            <details class="ai-report-orig">
+              <summary>对照原冲突标记 (<<<<<<< / ======= / >>>>>>>)</summary>
+              <pre>${escapeHtml(b.rawBlock || '')}</pre>
+            </details>
+          </div>
+        `).join('');
+        return `
+          <div class="conflict-file-card">
+            <div class="conflict-file-head">
+              <span class="conflict-file-name">${escapeHtml(item.file)}</span>
+              <span class="badge badge-blue">已解决 ${item.resolvedBlocks || 0} 处</span>
+            </div>
+            ${item.summary ? `<div class="ai-report-summary">策略：${escapeHtml(item.summary)}</div>` : ''}
+            ${blocksHtml}
+          </div>
+        `;
+      }).join('');
+      if (openPanel) panel.classList.remove('hidden');
+    }
+
     $('aiModelSelect')?.addEventListener('change', (e) => switchAiModel(e.target.value));
     $('commitAiModelSelect')?.addEventListener('change', (e) => switchAiModel(e.target.value));
     $('btnTestAiModel')?.addEventListener('click', (e) => testAiModel(e.currentTarget));
+    $('btnViewAiReport')?.addEventListener('click', () => {
+      const panel = $('aiReportPanel');
+      if (!panel) return;
+      if (panel.classList.contains('hidden')) {
+        renderAiResolveReport(true);
+      } else {
+        panel.classList.add('hidden');
+      }
+    });
+    $('btnCloseAiReport')?.addEventListener('click', () => $('aiReportPanel')?.classList.add('hidden'));
     $('btnViewConflicts').addEventListener('click', () => {
       const panel = $('conflictPanel');
       if (panel.classList.contains('hidden')) {

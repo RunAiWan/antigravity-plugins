@@ -3569,7 +3569,8 @@ async function resolveSingleFileWithAi(repoRoot, relFile, model, onSpawn) {
 
   const prompt = `你是资深软件工程师。当前无工具可用，请解决文件 \`${relFile}\` 中的 Git 合并冲突。
 ${isMemoryDoc ? '注意：这是团队记忆索引/文档，请做内容级并集保留两边新增条目，不要丢失任何一方条目。\n' : ''}请仔细对比每个冲突块（<<<<<<< 到 >>>>>>>）上下两边代码的语义与上下文，合并出正确的代码。
-严格按以下格式输出每一个冲突块的最终替换代码（不要输出额外解释、不要改动非冲突上下文）：
+严格按以下格式输出（先用一句简短中文在 <summary> 中说明解决策略，再输出每一个冲突块的最终替换代码，不要改动非冲突上下文）：
+<summary>一句话说明怎么合并/取舍的</summary>
 <resolved id="1">
 解决后的代码内容
 </resolved>
@@ -3578,10 +3579,20 @@ ${conflictDesc}`;
 
   const rawOut = await runClaudePrompt(prompt, repoRoot, 45000, model, onSpawn);
   const resolvedMap = extractResolvedBlocks(rawOut, blocks.length);
+  const summaryMatch = String(rawOut || '').match(/<summary>\s*([\s\S]*?)\s*<\/summary>/i);
+  const summary = summaryMatch ? summaryMatch[1].trim().slice(0, 200) : `已合并 ${blocks.length} 处冲突`;
   const finalContent = applyConflictResolutions(lines, blocks, resolvedMap, eol);
   writeFileSync(absFile, finalContent, 'utf-8');
   await runGit(repoRoot, ['add', '--', relFile]);
-  return { skipped: false, resolvedBlocks: blocks.length };
+  const clip = (s) => (s && s.length > 4000 ? `${s.slice(0, 4000)}\n...(已截断)` : String(s || ''));
+  const blockDetails = blocks.map((b) => ({
+    id: b.id,
+    startLine: b.startLine + 1,
+    endLine: b.endLine + 1,
+    rawBlock: clip(b.rawBlock),
+    resolved: clip(resolvedMap.get(b.id) ?? ''),
+  }));
+  return { skipped: false, resolvedBlocks: blocks.length, summary, blocks: blockDetails };
 }
 
 function serializeAiJob(job) {
@@ -3594,6 +3605,7 @@ function serializeAiJob(job) {
     doneFiles: job.doneFiles,
     currentFile: job.currentFile,
     resolvedFiles: job.resolvedFiles,
+    details: job.details || [],
     startedAt: job.startedAt,
     finishedAt: job.finishedAt,
     error: job.error || '',
@@ -3688,6 +3700,7 @@ app.api('/api/ai-resolve-conflicts', async (data) => {
       doneFiles: 0,
       currentFile: files[0],
       resolvedFiles: [],
+      details: [],
       startedAt: Date.now(),
       finishedAt: 0,
       error: '',
@@ -3705,12 +3718,20 @@ app.api('/api/ai-resolve-conflicts', async (data) => {
             return;
           }
           job.currentFile = f;
-          await resolveSingleFileWithAi(repoRoot, f, model, (child) => {
+          const fileRes = await resolveSingleFileWithAi(repoRoot, f, model, (child) => {
             job.child = child;
           });
           job.child = null;
           job.doneFiles += 1;
           job.resolvedFiles.push(f);
+          if (fileRes && !fileRes.skipped) {
+            job.details.push({
+              file: f,
+              summary: fileRes.summary || '',
+              resolvedBlocks: fileRes.resolvedBlocks || 0,
+              blocks: fileRes.blocks || [],
+            });
+          }
         }
         lastWorkingModel = model;
         job.status = 'done';
