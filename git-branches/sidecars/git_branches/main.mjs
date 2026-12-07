@@ -3667,7 +3667,10 @@ app.api('/api/ai-resolve-conflicts', async (data) => {
     }
 
     const st = await getRepoState(repoRoot);
-    const files = Array.isArray(st?.changes?.conflictFiles) ? st.changes.conflictFiles : [];
+    const rawFiles = Array.isArray(st?.changes?.conflictFiles) ? st.changes.conflictFiles : [];
+    const files = rawFiles
+      .map((f) => (typeof f === 'string' ? f : String(f?.file || f?.path || '').trim()))
+      .filter(Boolean);
     if (!files.length) {
       return { ok: false, error: '当前未检测到冲突文件' };
     }
