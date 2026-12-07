@@ -1951,10 +1951,91 @@ function openUrlInBrowser(url) {
   } catch {}
 }
 
+async function runGlab(cwd, args, timeoutMs = 30000) {
+  const bin = process.platform === 'win32' ? 'glab.exe' : (existsSync('/opt/homebrew/bin/glab') ? '/opt/homebrew/bin/glab' : 'glab');
+  return new Promise((resolve) => {
+    execFile(
+      bin,
+      args,
+      { cwd, timeout: timeoutMs, env: { ...process.env, PATH: buildExtraPath() }, windowsHide: true },
+      (err, stdout, stderr) => {
+        resolve({
+          ok: !err,
+          stdout: String(stdout || ''),
+          stderr: String(stderr || ''),
+          output: `${stdout || ''}\n${stderr || ''}`.trim(),
+        });
+      }
+    );
+  });
+}
+
+async function tryAutoCreateAndMergeGlabMr(wtPath, tempBranch, targetEnv, title) {
+  const createArgs = [
+    'mr', 'create',
+    '--source-branch', tempBranch,
+    '--target-branch', targetEnv,
+    '--title', title,
+    '--remove-source-branch',
+    '--yes',
+  ];
+  let createRes = await runGlab(wtPath, createArgs, 30000);
+  let mrUrl = '';
+  let mrIid = '';
+
+  if (createRes.ok) {
+    const urlMatch = createRes.output.match(/https?:\/\/[^\s]+/);
+    const iidMatch = createRes.output.match(/\/merge_requests\/(\d+)/);
+    mrUrl = urlMatch ? urlMatch[0] : '';
+    mrIid = iidMatch ? iidMatch[1] : '';
+  } else if (/(?:Another open[\s\S]*merge request already exists|already exists for this source branch)/i.test(createRes.output)) {
+    const iidMatch = createRes.output.match(/!(\d+)/);
+    mrIid = iidMatch ? iidMatch[1] : '';
+    const urlMatch = createRes.output.match(/https?:\/\/[^\s]+/);
+    mrUrl = urlMatch ? urlMatch[0] : '';
+  } else {
+    return { created: false, merged: false, mrUrl: '', mrIid: '' };
+  }
+
+  const mergeTarget = mrIid || tempBranch;
+  const delays = [0, 1500, 2500, 4000];
+  for (let i = 0; i < delays.length; i++) {
+    if (delays[i] > 0) {
+      await new Promise((r) => setTimeout(r, delays[i]));
+    }
+    let mergeRes = await runGlab(wtPath, ['mr', 'merge', mergeTarget, '--yes', '--auto-merge=false', '--remove-source-branch'], 30000);
+    if (!mergeRes.ok && /unknown flag|bad flag/i.test(mergeRes.output)) {
+      mergeRes = await runGlab(wtPath, ['mr', 'merge', mergeTarget, '--yes', '--remove-source-branch'], 30000);
+    }
+    if (mergeRes.ok) {
+      return { created: true, merged: true, mrUrl, mrIid };
+    }
+    if (mrIid) {
+      const detailRes = await runGlab(wtPath, ['api', `projects/:id/merge_requests/${mrIid}`], 15000);
+      if (detailRes.ok) {
+        try {
+          const info = JSON.parse(detailRes.stdout);
+          if (info.state === 'merged') {
+            return { created: true, merged: true, mrUrl: info.web_url || mrUrl, mrIid };
+          }
+          if (info.has_conflicts) {
+            return { created: true, merged: false, mrUrl: info.web_url || mrUrl, mrIid };
+          }
+          if (!mrUrl && info.web_url) mrUrl = info.web_url;
+        } catch {}
+      }
+    }
+    if (!/cannot be merged|checking|422/i.test(mergeRes.output)) {
+      break;
+    }
+  }
+  return { created: true, merged: false, mrUrl, mrIid };
+}
+
 async function pushConflictWorktreeWithMrFallback(wtPath, targetEnv) {
   try {
     await runGit(wtPath, ['push', 'origin', `HEAD:refs/heads/${targetEnv}`], 60000);
-    return { ok: true, usedMrFallback: false, targetEnv };
+    return { ok: true, usedMrFallback: false, mrMerged: false, targetEnv };
   } catch (pushErr) {
     const rawMsg = String(pushErr?.message || '');
     if (!/not allowed to push code to protected branches/i.test(rawMsg)) {
@@ -1962,11 +2043,40 @@ async function pushConflictWorktreeWithMrFallback(wtPath, targetEnv) {
     }
     const tempBranch = basename(wtPath) || `resolve-${targetEnv}-${Date.now()}`;
     await runGit(wtPath, ['push', 'origin', `HEAD:refs/heads/${tempBranch}`], 60000);
-    const mrUrl = await buildGitLabMrNewUrl(wtPath, tempBranch, targetEnv);
+    const meta = await readWorktreeConflictMeta(wtPath).catch(() => null);
+    const mrTitle = meta?.sourceBranch
+      ? `Merge branch '${meta.sourceBranch}' into ${targetEnv}`
+      : `Merge ${tempBranch} into ${targetEnv}`;
+
+    const glabRes = await tryAutoCreateAndMergeGlabMr(wtPath, tempBranch, targetEnv, mrTitle).catch(() => ({
+      created: false,
+      merged: false,
+      mrUrl: '',
+      mrIid: '',
+    }));
+
+    if (glabRes.merged) {
+      await runGit(wtPath, ['fetch', 'origin', '--prune'], 30000).catch(() => {});
+      return {
+        ok: true,
+        usedMrFallback: true,
+        mrCreated: true,
+        mrMerged: true,
+        mrIid: glabRes.mrIid,
+        mrUrl: glabRes.mrUrl,
+        tempBranch,
+        targetEnv,
+      };
+    }
+
+    const mrUrl = glabRes.mrUrl || await buildGitLabMrNewUrl(wtPath, tempBranch, targetEnv);
     if (mrUrl) openUrlInBrowser(mrUrl);
     return {
       ok: true,
       usedMrFallback: true,
+      mrCreated: glabRes.created,
+      mrMerged: false,
+      mrIid: glabRes.mrIid,
       tempBranch,
       targetEnv,
       mrUrl,
@@ -2029,10 +2139,14 @@ app.api('/api/push', async (data) => {
             return {
               ok: true,
               usedMrFallback: true,
-              mrUrl: pushRes.mrUrl,
+              mrCreated: Boolean(pushRes.mrCreated),
+              mrMerged: Boolean(pushRes.mrMerged),
+              mrUrl: pushRes.mrUrl || '',
               tempBranch: pushRes.tempBranch,
               targetEnv,
-              message: `${targetEnv} 为受保护分支，已推送至临时分支 ${pushRes.tempBranch} 并打开 MR（目标分支 ${targetEnv}）`,
+              message: pushRes.mrMerged
+                ? `${targetEnv} 为受保护分支，已通过临时分支 ${pushRes.tempBranch} 自动建 MR 并合入 ${targetEnv}`
+                : `${targetEnv} 为受保护分支，已推送至临时分支 ${pushRes.tempBranch} 并打开 MR（目标分支 ${targetEnv}）`,
               state,
             };
           }
@@ -2146,10 +2260,14 @@ app.api('/api/commit', async (data) => {
           try {
             const pushRes = await pushConflictWorktreeWithMrFallback(repoRoot, targetEnv);
             if (pushRes.usedMrFallback) {
-              msg = `${targetEnv} 为受保护分支，已完成提交并推送至临时分支 ${pushRes.tempBranch}，已打开 MR（目标分支 ${targetEnv}）`;
+              msg = pushRes.mrMerged
+                ? `${targetEnv} 为受保护分支，已完成提交并通过临时分支 ${pushRes.tempBranch} 自动建 MR 合入 ${targetEnv}`
+                : `${targetEnv} 为受保护分支，已完成提交并推送至临时分支 ${pushRes.tempBranch}，已打开 MR（目标分支 ${targetEnv}）`;
               extraResult = {
                 usedMrFallback: true,
-                mrUrl: pushRes.mrUrl,
+                mrCreated: Boolean(pushRes.mrCreated),
+                mrMerged: Boolean(pushRes.mrMerged),
+                mrUrl: pushRes.mrUrl || '',
                 tempBranch: pushRes.tempBranch,
                 targetEnv,
               };
@@ -3237,11 +3355,15 @@ app.api('/api/worktree/conflict-finish', async (data) => {
       return {
         ok: true,
         usedMrFallback: pushRes.usedMrFallback,
+        mrCreated: Boolean(pushRes.mrCreated),
+        mrMerged: Boolean(pushRes.mrMerged),
         mrUrl: pushRes.mrUrl || '',
         tempBranch: pushRes.tempBranch || '',
         targetEnv,
         message: pushRes.usedMrFallback
-          ? `${targetEnv} 为受保护分支，已推送至临时分支 ${pushRes.tempBranch}、销毁工作树并打开 MR（目标分支 ${targetEnv}）`
+          ? (pushRes.mrMerged
+              ? `${targetEnv} 为受保护分支，已通过临时分支 ${pushRes.tempBranch} 自动建 MR 合入 ${targetEnv} 并销毁工作树`
+              : `${targetEnv} 为受保护分支，已推送至临时分支 ${pushRes.tempBranch}、销毁工作树并打开 MR（目标分支 ${targetEnv}）`)
           : `已推送至 origin/${targetEnv} 并销毁临时解冲突工作树`,
         switchedTo: mainRepoRoot,
         mainRepoRoot,
@@ -3253,11 +3375,15 @@ app.api('/api/worktree/conflict-finish', async (data) => {
     return {
       ok: true,
       usedMrFallback: pushRes.usedMrFallback,
+      mrCreated: Boolean(pushRes.mrCreated),
+      mrMerged: Boolean(pushRes.mrMerged),
       mrUrl: pushRes.mrUrl || '',
       tempBranch: pushRes.tempBranch || '',
       targetEnv,
       message: pushRes.usedMrFallback
-        ? `${targetEnv} 为受保护分支，已推送至临时分支 ${pushRes.tempBranch} 并打开 MR（目标分支 ${targetEnv}）`
+        ? (pushRes.mrMerged
+            ? `${targetEnv} 为受保护分支，已通过临时分支 ${pushRes.tempBranch} 自动建 MR 并合入 ${targetEnv}`
+            : `${targetEnv} 为受保护分支，已推送至临时分支 ${pushRes.tempBranch} 并打开 MR（目标分支 ${targetEnv}）`)
         : `已推送至 origin/${targetEnv}`,
     };
   } catch (err) {

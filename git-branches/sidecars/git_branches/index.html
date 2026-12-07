@@ -2552,12 +2552,15 @@
     }
 
     function showMrFallbackBanner(res) {
-      if (!res?.usedMrFallback || !res.mrUrl) return;
+      if (!res?.usedMrFallback || res.mrMerged || !res.mrUrl) return;
       const banner = $('mrFallbackBanner');
       const textEl = $('mrFallbackText');
       const linkEl = $('mrFallbackLink');
       if (!banner || !textEl || !linkEl) return;
-      textEl.textContent = `⚡ ${res.targetEnv} 为受保护分支，已推送至临时分支 ${res.tempBranch}，目标分支已锁定为 ${res.targetEnv}`;
+      textEl.textContent = res.mrCreated
+        ? `⚡ ${res.targetEnv} 为受保护分支，已创建 MR（${res.tempBranch} → ${res.targetEnv}），请点击合并`
+        : `⚡ ${res.targetEnv} 为受保护分支，已推送至临时分支 ${res.tempBranch}，目标分支已锁定为 ${res.targetEnv}`;
+      linkEl.textContent = res.mrCreated ? '打开 GitLab 合并 MR' : '打开 GitLab 建 MR';
       linkEl.href = res.mrUrl;
       banner.classList.remove('hidden');
     }
