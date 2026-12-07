@@ -25,7 +25,7 @@ git clone https://github.com/RunAiWan/antigravity-plugins.git ~/.antigravity-plu
 git clone https://github.com/RunAiWan/antigravity-plugins.git "$HOME\.antigravity-plugins"; node "$HOME\.antigravity-plugins\install.mjs"
 ```
 
-> 默认采用**软链接（Windows 自动用 Junction，无需管理员权限）**安装到 `~/.gemini/config/plugins/`，后续只需在 `~/.antigravity-plugins` 中执行 `git pull` 即可同步最新插件代码。
+> 默认采用**复制模式**将插件安装到 `~/.gemini/config/plugins/`（确保 Antigravity 客户端稳定识别插件目录，避免 Windows Junction / 软链接不被扫描的问题）。
 
 ### 方式 B：下载仓库压缩包双击安装（零命令行）
 1. 下载并解压本仓库（注意保留解压目录，或使用 `node install.mjs --copy` 复制安装）。
@@ -39,18 +39,18 @@ git clone https://github.com/RunAiWan/antigravity-plugins.git "$HOME\.antigravit
 
 ## 二、更新与卸载
 
-- **更新插件（软链安装模式）**：
+- **更新插件**：
   ```bash
   # macOS / Linux
-  git -C ~/.antigravity-plugins pull
+  git -C ~/.antigravity-plugins pull && node ~/.antigravity-plugins/install.mjs
 
-  # Windows (PowerShell)
-  git -C "$HOME\.antigravity-plugins" pull
+  # Windows (PowerShell，请先完全退出 Antigravity 客户端)
+  git -C "$HOME\.antigravity-plugins" pull; node "$HOME\.antigravity-plugins\install.mjs"
   ```
-  拉取后重启 Antigravity 客户端（或刷新侧边栏）即可生效。
-- **复制模式安装**（解压后想删除原目录时）：
+  更新后重启 Antigravity 客户端（或刷新侧边栏）即可生效。
+- **软链接安装模式**（仅调试用，部分客户端版本可能不识别软链/Junction）：
   ```bash
-  node install.mjs --copy
+  node install.mjs --symlink
   ```
 - **卸载插件**：
   ```bash

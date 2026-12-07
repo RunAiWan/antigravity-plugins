@@ -3,8 +3,8 @@
  * Antigravity 插件一键安装 / 更新 / 卸载脚本（支持 macOS / Windows / Linux）
  *
  * 用法：
- *   node install.mjs              # 默认软链接安装（推荐，后续 git pull 即自动更新）
- *   node install.mjs --copy       # 复制模式安装（适合发压缩包后删除原目录）
+ *   node install.mjs              # 默认复制安装（兼容 Antigravity 客户端插件扫描）
+ *   node install.mjs --symlink    # 软链接/目录联接模式（部分客户端版本可能不识别软链）
  *   node install.mjs --uninstall  # 卸载这两款插件
  */
 
@@ -26,7 +26,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const isWin = process.platform === 'win32';
 const args = new Set(process.argv.slice(2));
-const useCopy = args.has('--copy');
+const useSymlink = args.has('--symlink');
 const isUninstall = args.has('--uninstall');
 
 const PLUGINS = [
@@ -130,7 +130,7 @@ for (const p of PLUGINS) {
   }
 
   let installedMode = '';
-  if (!useCopy) {
+  if (useSymlink) {
     try {
       symlinkSync(src, dest, isWin ? 'junction' : 'dir');
       installedMode = isWin ? '目录联接 (Junction)' : '软链接 (Symlink)';
