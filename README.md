@@ -15,7 +15,7 @@
 
 ### 方式 A：一行命令安装 / 更新（推荐，新装和更新通用）
 
-> 安装或更新前，**Windows 用户请先完全退出 Antigravity 客户端**。
+> Windows 在外部 PowerShell 中执行时，脚本会自动关闭并重启 Antigravity 以释放文件占用；若在 Antigravity 内置终端中执行遇到占用提示，请先手动关闭客户端后重试。
 
 **macOS / Linux：**
 ```bash

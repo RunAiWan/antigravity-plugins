@@ -8,7 +8,7 @@
  *   node install.mjs --uninstall  # 卸载这两款插件
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import {
   cpSync,
   existsSync,
@@ -76,10 +76,80 @@ function checkCmd(cmd) {
   }
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function getWinAntigravityState() {
+  if (!isWin) return { running: false, exePath: '', isAncestor: false };
+  try {
+    const ps = [
+      '$procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue;',
+      '$byPid = @{}; foreach ($p in $procs) { $byPid[[int]$p.ProcessId] = $p };',
+      '$ag = $procs | Where-Object { $_.Name -eq "Antigravity.exe" } | Select-Object -First 1;',
+      '$exe = if ($ag) { $ag.ExecutablePath } else { "" };',
+      '$cur = ' + process.pid + '; $anc = $false;',
+      'for ($i = 0; $i -lt 16 -and $cur -gt 0; $i++) { $p = $byPid[$cur]; if (-not $p) { break }; if ($p.Name -eq "Antigravity.exe") { $anc = $true; break }; $cur = [int]$p.ParentProcessId };',
+      'Write-Output ("RUNNING=" + [bool]$ag);',
+      'Write-Output ("ANCESTOR=" + $anc);',
+      'Write-Output ("EXE=" + $exe);',
+    ].join(' ');
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-Command', ps], {
+      encoding: 'utf8',
+      timeout: 5000,
+      windowsHide: true,
+    });
+    const running = /RUNNING=True/i.test(out);
+    const isAncestor = /ANCESTOR=True/i.test(out);
+    const exeMatch = out.match(/EXE=(.+)/);
+    const exePath = exeMatch ? exeMatch[1].trim() : '';
+    return { running, exePath, isAncestor };
+  } catch {
+    return { running: false, exePath: '', isAncestor: false };
+  }
+}
+
+function stopWinAntigravityAndSidecars() {
+  if (!isWin) return;
+  try {
+    const ps = [
+      'Get-CimInstance Win32_Process -Filter "Name=\'python.exe\' OR Name=\'pythonw.exe\'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match "ghostty[_-]terminal" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue };',
+      'Get-Process -Name "Antigravity" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue;',
+    ].join(' ');
+    execFileSync('powershell.exe', ['-NoProfile', '-Command', ps], {
+      stdio: 'ignore',
+      timeout: 5000,
+      windowsHide: true,
+    });
+  } catch {}
+}
+
+function relaunchWinAntigravity(exePath) {
+  if (!isWin || !exePath || !existsSync(exePath)) return false;
+  try {
+    const child = spawn(exePath, [], { detached: true, stdio: 'ignore' });
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 console.log('========================================');
 console.log(' Antigravity 插件管理工具 (Mac / Windows)');
 console.log('========================================');
 console.log(`目标插件目录: ${targetRoot}\n`);
+
+let winRestartExe = '';
+if (isWin) {
+  const winState = getWinAntigravityState();
+  if (winState.running && !winState.isAncestor) {
+    console.log('🔄 检测到 Antigravity 正在运行，正在自动关闭以释放文件占用...');
+    stopWinAntigravityAndSidecars();
+    await sleep(900);
+    winRestartExe = winState.exePath;
+  }
+}
 
   if (isUninstall) {
     for (const p of PLUGINS) {
@@ -157,4 +227,9 @@ console.log(
   }`
 );
 
-console.log('\n🎉 安装完成！请重启 Antigravity 客户端（或在「自定义/插件」设置中启用）即可在右侧面板使用。');
+const relaunched = winRestartExe ? relaunchWinAntigravity(winRestartExe) : false;
+if (relaunched) {
+  console.log('\n🎉 安装完成！已为你自动重启 Antigravity 客户端，在右侧面板即可使用。');
+} else {
+  console.log('\n🎉 安装完成！请重启 Antigravity 客户端（或在「自定义/插件」设置中启用）即可在右侧面板使用。');
+}
