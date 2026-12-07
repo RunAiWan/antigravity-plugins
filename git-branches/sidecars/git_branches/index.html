@@ -1278,9 +1278,13 @@
       </div>
       <div class="mr-result hidden" id="mrResult">
         <div class="mr-links" id="mrLinks"></div>
+        <div class="mr-prompt-bar hidden" id="mrMergedBanner" style="background:rgba(34,197,94,0.12);border-color:rgba(34,197,94,0.45);color:#bbf7d0"></div>
         <div class="mr-prompt-bar hidden" id="mrResolveBar" style="background:rgba(139,92,246,0.14);border-color:rgba(139,92,246,0.45);color:#ddd6fe">
-          <span>⚡ 检测到合并冲突，可拉起隔离工作树解决：</span>
-          <div class="merge-banner-actions" id="mrResolveBtns"></div>
+          <span id="mrResolveText">⚡ 检测到合并冲突，可拉起隔离工作树解决：</span>
+          <div class="merge-banner-actions">
+            <div class="merge-banner-actions" id="mrResolveBtns"></div>
+            <button class="btn btn-xs" id="btnCheckMrStatus" title="检测目标分支是否已合入或消除冲突">刷新状态</button>
+          </div>
         </div>
         <div class="mr-prompt-bar hidden" id="mrPromptBar">
           <span id="mrPromptText">⚠️ 检测到需要确认的交互提示：</span>
@@ -2875,6 +2879,9 @@
       if (fallbackRoot) {
         openWorktreeSession(fallbackRoot, '', false);
       }
+      if (state.mrConflictEnvs?.length) {
+        checkMrConflictStatus(true);
+      }
     }
 
     async function doCommit(andPush, triggerBtn = null) {
@@ -3030,7 +3037,10 @@
       }
       return doCommit(true, $('btnCommitPush'));
     });
-    $('btnRefresh').addEventListener('click', () => loadState(false, $('btnRefresh')));
+    $('btnRefresh').addEventListener('click', () => {
+      loadState(false, $('btnRefresh'));
+      if (state.mrConflictEnvs?.length) checkMrConflictStatus(true);
+    });
 
     $('btnFetch').addEventListener('click', async () => {
       setBusy(true, $('btnFetch'));
@@ -3041,8 +3051,20 @@
         state.etag = res.state?.etag || '';
         render();
         showToast(res.message, 'ok');
+        if (state.mrConflictEnvs?.length) checkMrConflictStatus(true);
       } finally {
         setBusy(false);
+      }
+    });
+
+    let lastMrAutoCheckAt = 0;
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && state.mrConflictEnvs?.length) {
+        const now = Date.now();
+        if (now - lastMrAutoCheckAt > 5000) {
+          lastMrAutoCheckAt = now;
+          checkMrConflictStatus(true);
+        }
       }
     });
 
@@ -3076,8 +3098,70 @@
       }
     });
 
+    async function checkMrConflictStatus(silent = false) {
+      const targets = Array.isArray(state.mrConflictEnvs) ? [...state.mrConflictEnvs] : [];
+      if (!targets.length || !state.activeWorkspace) return;
+      const btn = $('btnCheckMrStatus');
+      if (btn && !silent) btn.disabled = true;
+      try {
+        const res = await apiPost('/api/mr/check-status', {
+          workspace: state.activeWorkspace,
+          targets,
+        });
+        if (!res?.ok || !res.envs) return;
+        const mergedEnvs = [];
+        const cleanEnvs = [];
+        const remaining = [];
+        for (const env of targets) {
+          const info = res.envs[env];
+          if (info?.merged) {
+            mergedEnvs.push(env);
+          } else {
+            remaining.push(env);
+            if (info && !info.hasConflict) cleanEnvs.push(env);
+          }
+        }
+        state.mrConflictEnvs = remaining;
+        if (remaining.length) {
+          $('mrResolveBtns').innerHTML = remaining
+            .map((env) => `<button class="btn btn-sm btn-purple" data-mr-resolve-env="${escapeHtml(env)}">⚡ 工作树解冲突 (${escapeHtml(env)})</button>`)
+            .join('');
+          $('mrResolveBar').classList.remove('hidden');
+        } else {
+          $('mrResolveBar').classList.add('hidden');
+          $('mrResolveBtns').innerHTML = '';
+          $('mrPromptBar').classList.add('hidden');
+        }
+        const mergedBanner = $('mrMergedBanner');
+        if (mergedEnvs.length || cleanEnvs.length) {
+          const parts = [];
+          if (mergedEnvs.length) parts.push(`✅ 已检测到当前分支合入 origin/${mergedEnvs.join(', ')}，冲突已解决并完成合并`);
+          if (cleanEnvs.length) parts.push(`✅ origin/${cleanEnvs.join(', ')} 冲突已消除，可直接点「开始建 MR」`);
+          if (mergedBanner) {
+            mergedBanner.textContent = parts.join('；');
+            mergedBanner.classList.remove('hidden');
+          }
+          const logEl = $('mrLog');
+          if (logEl) {
+            logEl.innerHTML += `\n${formatMrLogHtml(parts.join('\n'))}`;
+            logEl.scrollTop = logEl.scrollHeight;
+          }
+          renderList();
+          if (!silent) showToast(parts[0], 'ok');
+        } else if (!silent) {
+          showToast(`目标分支 (${remaining.join(', ')}) 仍存在冲突或尚未合入`, 'ok');
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    $('btnCheckMrStatus')?.addEventListener('click', () => checkMrConflictStatus(false));
+
     function resetMrResultPanel() {
       $('mrResult').classList.add('hidden');
+      $('mrMergedBanner')?.classList.add('hidden');
+      if ($('mrMergedBanner')) $('mrMergedBanner').textContent = '';
       $('mrResolveBar').classList.add('hidden');
       $('mrResolveBtns').innerHTML = '';
       state.mrConflictEnvs = [];
@@ -3178,6 +3262,7 @@
       btn.disabled = true;
       btn.classList.add('is-loading');
       $('btnStopMr').classList.remove('hidden');
+      $('mrMergedBanner')?.classList.add('hidden');
       $('mrResolveBar').classList.add('hidden');
       $('mrResolveBtns').innerHTML = '';
       state.mrConflictEnvs = [];

@@ -3850,4 +3850,33 @@ app.api('/api/ai-resolve-cancel', async (data) => {
   }
 }, 'POST');
 
+app.api('/api/mr/check-status', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    const targets = Array.isArray(data.targets)
+      ? data.targets.map((t) => String(t || '').trim()).filter(Boolean)
+      : [];
+    if (!targets.length) return { ok: true, envs: {} };
+
+    await runGit(repoRoot, ['fetch', 'origin', ...targets], 30000).catch(() => {});
+    const envs = {};
+    for (const env of targets) {
+      const remoteRef = `origin/${env}`;
+      const merged = await runGit(repoRoot, ['merge-base', '--is-ancestor', 'HEAD', remoteRef])
+        .then(() => true)
+        .catch(() => false);
+      let hasConflict = !merged;
+      if (!merged) {
+        hasConflict = await runGit(repoRoot, ['merge-tree', '--write-tree', 'HEAD', remoteRef])
+          .then(() => false)
+          .catch(() => true);
+      }
+      envs[env] = { merged, hasConflict };
+    }
+    return { ok: true, envs };
+  } catch (err) {
+    return { ok: false, error: err?.message || '检测 MR 状态失败' };
+  }
+}, 'POST');
+
 app.run();
