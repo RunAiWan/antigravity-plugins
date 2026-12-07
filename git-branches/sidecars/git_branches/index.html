@@ -1597,6 +1597,9 @@
           state.selectedAiModel = res.selectedModel || state.aiModels[0]?.id || '';
           state.aiModelsLoaded = true;
           renderAiModelControls();
+          if (state.selectedAiModel && !state.aiModelHealth[state.selectedAiModel]) {
+            testAiModel(null, true);
+          }
         }
       } catch {}
     }
@@ -1621,9 +1624,12 @@
       }
     }
 
-    async function testAiModel(triggerBtn = null) {
+    async function testAiModel(triggerBtn = null, silent = false) {
       const model = state.selectedAiModel;
-      if (!model) return showToast('未检测到可用模型配置', 'err');
+      if (!model) {
+        if (!silent) showToast('未检测到可用模型配置', 'err');
+        return;
+      }
       state.aiModelHealth[model] = { testing: true };
       renderAiModelControls();
       if (triggerBtn) triggerBtn.disabled = true;
@@ -1635,15 +1641,17 @@
           error: res?.error || '',
         };
         renderAiModelControls();
-        if (res?.ok) {
-          showToast(`模型 ${getShortModelLabel(model)} 可用（耗时 ${res.latencyMs}ms）`, 'ok');
-        } else {
-          showToast(`模型 ${getShortModelLabel(model)} 不可用：${res?.error || '无响应'}`, 'err');
+        if (!silent) {
+          if (res?.ok) {
+            showToast(`模型 ${getShortModelLabel(model)} 可用（耗时 ${res.latencyMs}ms）`, 'ok');
+          } else {
+            showToast(`模型 ${getShortModelLabel(model)} 不可用：${res?.error || '无响应'}`, 'err');
+          }
         }
       } catch (err) {
         state.aiModelHealth[model] = { ok: false, error: err?.message || '测试失败' };
         renderAiModelControls();
-        showToast(err?.message || '测试模型失败', 'err');
+        if (!silent) showToast(err?.message || '测试模型失败', 'err');
       } finally {
         if (triggerBtn) triggerBtn.disabled = false;
       }
