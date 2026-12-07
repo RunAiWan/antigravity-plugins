@@ -107,6 +107,17 @@
       background: #6b7280;
     }
 
+    .gt-btn-update {
+      display: none;
+      background: rgba(245, 158, 11, 0.16) !important;
+      color: #f59e0b !important;
+      border-color: rgba(245, 158, 11, 0.35) !important;
+    }
+
+    .gt-btn-update.show {
+      display: inline-flex;
+    }
+
     .gt-tab-close {
       display: inline-flex;
       align-items: center;
@@ -265,6 +276,7 @@
     <div class="gt-topbar">
       <div class="gt-tabs" id="tabList"></div>
       <div class="gt-actions">
+        <button class="gt-btn gt-btn-update" id="btnPluginUpdate" title="发现插件新版本，点击一键更新">新版本</button>
         <button class="gt-btn gt-btn-icon" id="btnNewTab" title="新建终端">+</button>
         <button class="gt-btn" id="btnClear" title="清空当前终端屏幕">清屏</button>
         <button class="gt-btn gt-btn-danger" id="btnStop" title="终止当前标签页运行中的进程 (Ctrl+C)">终止</button>
@@ -816,6 +828,50 @@
         bootstrap();
       }
     }, 1500);
+
+    (function initPluginUpdater() {
+      const btn = document.getElementById('btnPluginUpdate');
+      if (!btn) return;
+      let latestVer = '';
+      setTimeout(async () => {
+        try {
+          const res = await apiPost('/api/plugin/check-update', {});
+          if (res?.hasUpdate && res.remoteVersion) {
+            latestVer = res.remoteVersion;
+            btn.textContent = `🆕 v${latestVer}`;
+            btn.title = `当前 v${res.localVersion} → 最新 v${latestVer}，点击一键更新`;
+            btn.classList.add('show');
+          }
+        } catch {}
+      }, 1500);
+
+      btn.addEventListener('click', async () => {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        const oldText = btn.textContent;
+        btn.textContent = '更新中…';
+        try {
+          const res = await apiPost('/api/plugin/apply-update', {});
+          if (res?.ok && res.updated) {
+            showToast(res.message || `已更新至 v${latestVer}，请重启 Antigravity 生效`);
+            btn.classList.remove('show');
+          } else if (res?.command) {
+            try { await navigator.clipboard?.writeText(res.command); } catch {}
+            showToast('已复制更新命令，请在外部终端粘贴运行');
+            btn.textContent = oldText;
+            btn.disabled = false;
+          } else {
+            showToast(res?.error || '更新失败');
+            btn.textContent = oldText;
+            btn.disabled = false;
+          }
+        } catch {
+          showToast('更新请求失败，请检查网络');
+          btn.textContent = oldText;
+          btn.disabled = false;
+        }
+      });
+    })();
   </script>
 </body>
 </html>

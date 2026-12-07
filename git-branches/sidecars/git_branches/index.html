@@ -1171,6 +1171,7 @@
         <button class="btn btn-sm" id="btnPull" data-tip="拉取更新 (git pull --ff-only)">Pull</button>
         <button class="btn btn-sm btn-green" id="btnPush" data-tip="推送当前分支到远端">Push</button>
         <button class="btn btn-sm btn-purple hidden" id="btnToggleMr" data-tip="调用项目 npm run mr 快捷建 MR 并合并">建 MR</button>
+        <button class="btn btn-sm btn-amber hidden" id="btnPluginUpdate" data-tip="发现插件新版本，点击一键更新">新版本</button>
         <button class="btn btn-sm" id="btnRefresh" data-tip="立即刷新状态">刷新</button>
       </div>
     </div>
@@ -4686,6 +4687,50 @@
         if (e.key === 'Escape') hideMenu();
       });
       $('listContainer').addEventListener('scroll', hideMenu);
+    })();
+
+    (function initPluginUpdater() {
+      const btn = $('btnPluginUpdate');
+      if (!btn) return;
+      let latestVer = '';
+      setTimeout(async () => {
+        try {
+          const res = await api('/api/plugin/check-update', {});
+          if (res?.hasUpdate && res.remoteVersion) {
+            latestVer = res.remoteVersion;
+            btn.textContent = `🆕 v${latestVer}`;
+            btn.dataset.tip = `当前 v${res.localVersion} → 最新 v${latestVer}，点击一键更新`;
+            btn.classList.remove('hidden');
+          }
+        } catch {}
+      }, 1500);
+
+      btn.addEventListener('click', async () => {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        const oldText = btn.textContent;
+        btn.textContent = '更新中…';
+        try {
+          const res = await apiPost('/api/plugin/apply-update', {});
+          if (res?.ok && res.updated) {
+            showToast(res.message || `已更新至 v${latestVer}，请重启 Antigravity 生效`, 'ok');
+            btn.classList.add('hidden');
+          } else if (res?.command) {
+            try { await navigator.clipboard?.writeText(res.command); } catch {}
+            showToast('已复制更新命令，请在外部终端粘贴运行', 'info');
+            btn.textContent = oldText;
+            btn.disabled = false;
+          } else {
+            showToast(res?.error || '检查更新失败', 'err');
+            btn.textContent = oldText;
+            btn.disabled = false;
+          }
+        } catch {
+          showToast('更新请求失败，请检查网络', 'err');
+          btn.textContent = oldText;
+          btn.disabled = false;
+        }
+      });
     })();
   </script>
 </body>
