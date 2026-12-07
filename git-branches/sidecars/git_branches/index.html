@@ -1214,6 +1214,7 @@
         <span id="aiReportTitle">AI 解决详情</span>
         <div class="merge-banner-actions">
           <button class="btn btn-sm btn-primary" id="btnStageAiResolved" title="确认无误后将已解决的文件放入暂存区">确认暂存全部</button>
+          <button class="btn btn-sm btn-danger" id="btnRestoreAiConflicts" title="不满意时一键恢复原始冲突标记，方便换模型重解或手动选择">恢复冲突重解</button>
           <button class="btn btn-sm" id="btnCloseAiReport">收起</button>
         </div>
       </div>
@@ -1807,20 +1808,29 @@
             }
             if (job?.status === 'done' && Array.isArray(job.details) && job.details.length) {
               const rKey = normalizeWsPath(ws);
+              const prevDetails = state.aiResolveReportByWs[rKey]?.details || [];
+              const detailMap = new Map(prevDetails.map((d) => [d.file, d]));
+              for (const d of job.details) detailMap.set(d.file, d);
               state.aiResolveReportByWs[rKey] = {
                 shortName: job.shortName || entry.shortName || '',
-                details: job.details,
+                details: Array.from(detailMap.values()),
                 finishedAt: job.finishedAt || Date.now(),
               };
             }
             await stopAiResolveTracking(true, ws);
             render();
             if (!$('conflictPanel').classList.contains('hidden')) {
-              loadConflicts(true);
+              if (nextConflicts === 0) {
+                $('conflictPanel').classList.add('hidden');
+              } else {
+                loadConflicts(true);
+              }
             }
+            if (job?.details?.length) renderAiResolveReport(true);
             if (nextState.isMerging && nextConflicts === 0) {
-              if (job?.details?.length) renderAiResolveReport(true);
-              showToast(`AI${entry.shortName ? ` (${entry.shortName})` : ''} 已完成冲突解决！请确认下方解决详情后点击「完成合并」`, 'ok');
+              showToast(`AI${entry.shortName ? ` (${entry.shortName})` : ''} 已完成全部冲突解决！请确认详情后点击「完成合并」`, 'ok');
+            } else if (job?.status === 'done') {
+              showToast(`AI${entry.shortName ? ` (${entry.shortName})` : ''} 已完成所选文件冲突解决（剩余 ${nextConflicts} 个冲突文件）`, 'ok');
             }
           } else {
             if (prevConflicts !== nextConflicts) {
@@ -2103,7 +2113,7 @@
       $('mergeBanner').classList.toggle('ready', mergeReady);
       $('btnViewConflicts').classList.toggle('hidden', mergeReady);
       $('btnAiResolveConflicts').classList.toggle('hidden', mergeReady);
-      $('btnViewAiReport')?.classList.toggle('hidden', !(mergeReady && hasAiReport));
+      $('btnViewAiReport')?.classList.toggle('hidden', !(repo.isMerging && hasAiReport));
       $('btnFinishMerge').classList.toggle('hidden', !mergeReady);
       $('btnFinishMergePush').classList.toggle('hidden', !mergeReady || isDetachedNoTarget);
       if (conflictTargetEnv) {
@@ -2272,11 +2282,12 @@
           <button class="btn btn-xs" data-act="open-file" ${wsAttr} data-file="${escapeHtml(f.file)}" data-tip="打开对应文件（右键可选我的/他们的版本）">↗</button>
           <button class="btn btn-xs" data-act="stage-file" ${wsAttr} data-file="${escapeHtml(f.file)}" data-tip="标记为已解决并暂存">+</button>`;
       } else if (isConfirmDiscard) {
+        const confirmLabel = f.resolvedConflict ? '确认恢复冲突' : '确认撤销';
         rightBtns = `
-          <button class="btn btn-xs btn-danger" data-act="confirm-discard" ${wsAttr} data-file="${escapeHtml(f.file)}" data-untracked="${f.isUntracked ? '1' : '0'}">确认撤销</button>
+          <button class="btn btn-xs btn-danger" data-act="confirm-discard" ${wsAttr} data-file="${escapeHtml(f.file)}" data-untracked="${f.isUntracked ? '1' : '0'}">${confirmLabel}</button>
           <button class="btn btn-xs" data-act="cancel-pending">取消</button>`;
       } else {
-        const discardTip = f.isUntracked ? '删除未跟踪新文件' : '撤销此文件更改';
+        const discardTip = f.isUntracked ? '删除未跟踪新文件' : (f.resolvedConflict ? '恢复到原始合并冲突状态' : '撤销此文件更改');
         rightBtns = `
           <button class="btn btn-xs" data-act="open-file" ${wsAttr} data-file="${escapeHtml(f.file)}" data-tip="打开对应文件">↗</button>
           <button class="btn btn-xs btn-danger" data-act="ask-discard" ${wsAttr} data-file="${escapeHtml(f.file)}" data-tip="${discardTip}">↺</button>
@@ -2291,7 +2302,10 @@
         R: '已重命名 (Renamed)',
         C: '存在合并冲突 (Conflict)',
       };
-      const statusTip = statusTipMap[code] || code;
+      const statusTip = f.resolvedConflict ? '已解决冲突，待确认暂存' : (statusTipMap[code] || code);
+      const resolvedTag = (!isStagedGroup && f.resolvedConflict)
+        ? '<span class="badge badge-green" style="font-size:10px;padding:0 5px;flex-shrink:0">已解冲突</span>'
+        : '';
 
       const diffBlock = isExpanded
         ? `<div class="diff-viewer">${state.diffCache[diffKey] ? renderDiffHtml(state.diffCache[diffKey]) : '<div class="diff-line diff-meta">正在加载 Diff…</div>'}</div>`
@@ -2302,6 +2316,7 @@
           <div class="file-left" data-tip="${escapeHtml(f.file)}（点击查看 Diff）">
             ${extBadge(f.name)}
             <span class="file-fname">${escapeHtml(f.name)}</span>
+            ${resolvedTag}
             ${f.dir ? `<span class="file-dir">${escapeHtml(f.dir)}</span>` : ''}
           </div>
           <div class="file-right">
@@ -3441,6 +3456,7 @@
                 <div class="conflict-file-head">
                   <span class="conflict-file-name" data-open-conflict="${escapeHtml(f.file)}" title="点击在编辑器中打开 ${escapeHtml(f.file)}">${escapeHtml(f.file)}</span>
                   <div style="display:flex;align-items:center;gap:6px">
+                    <button class="btn btn-xs btn-purple" data-ai-resolve-file="${escapeHtml(f.file)}" title="使用当前 AI 模型仅解决此文件的冲突">AI 解决</button>
                     <button class="btn btn-xs btn-primary" data-resolve-file="${escapeHtml(f.file)}" data-resolve-side="ours" title="使用“我的”版本解决（保留当前分支的更改）">用我的</button>
                     <button class="btn btn-xs" data-resolve-file="${escapeHtml(f.file)}" data-resolve-side="theirs" title="使用“他们的”版本解决（接受来自当前传入的更改）">用他们的</button>
                     <span class="badge badge-red">${f.hunkCount || 0} 处冲突</span>
@@ -3456,13 +3472,15 @@
       }
     }
 
-    async function askAiResolveConflicts(e) {
+    async function askAiResolveConflicts(e, singleFile = '') {
       setBusy(true, e?.currentTarget || $('btnAiResolveConflicts'));
       try {
-        const startRes = await apiPost('/api/ai-resolve-conflicts', {
+        const payload = {
           workspace: state.activeWorkspace,
           model: state.selectedAiModel,
-        });
+        };
+        if (singleFile) payload.file = singleFile;
+        const startRes = await apiPost('/api/ai-resolve-conflicts', payload);
         if (startRes?.ok && startRes.job) {
           const job = startRes.job;
           startAiResolveTracking(job.totalFiles, {
@@ -3470,7 +3488,12 @@
             shortName: job.shortName,
             currentFile: job.currentFile,
           });
-          showToast(`已使用模型 ${job.shortName} 开始解决 ${job.totalFiles} 个冲突文件…`, 'ok');
+          showToast(
+            singleFile
+              ? `已使用模型 ${job.shortName} 开始解决 ${singleFile}…`
+              : `已使用模型 ${job.shortName} 开始解决 ${job.totalFiles} 个冲突文件…`,
+            'ok'
+          );
           return;
         }
         if (!startRes?.noCli) {
@@ -3577,6 +3600,29 @@
         setBusy(false);
       }
     });
+    $('btnRestoreAiConflicts')?.addEventListener('click', async () => {
+      const btn = $('btnRestoreAiConflicts');
+      const key = normalizeWsPath(state.activeWorkspace || '');
+      const report = key ? state.aiResolveReportByWs[key] : null;
+      const files = (report?.details || []).map((d) => d.file).filter(Boolean);
+      setBusy(true, btn);
+      try {
+        const res = await apiPost('/api/restore-conflicts', { workspace: state.activeWorkspace, files });
+        if (!res?.ok) return showToast(res?.error || '恢复冲突失败', 'err');
+        if (key && state.aiResolveReportByWs[key]) delete state.aiResolveReportByWs[key];
+        $('aiReportPanel')?.classList.add('hidden');
+        if (res.state) {
+          state.repo = res.state;
+          state.etag = res.state.etag || '';
+          state.diffCache = {};
+          render();
+        }
+        showToast(res.message || '已恢复原始冲突标记', 'ok');
+        await loadConflicts(true);
+      } finally {
+        setBusy(false);
+      }
+    });
     $('btnCloseAiReport')?.addEventListener('click', () => $('aiReportPanel')?.classList.add('hidden'));
     $('btnViewConflicts').addEventListener('click', () => {
       const panel = $('conflictPanel');
@@ -3588,8 +3634,8 @@
     });
     $('btnRefreshConflicts').addEventListener('click', () => loadConflicts(true, $('btnRefreshConflicts')));
     $('btnCloseConflicts').addEventListener('click', () => $('conflictPanel').classList.add('hidden'));
-    $('btnAiResolveConflicts').addEventListener('click', askAiResolveConflicts);
-    $('btnPanelAiResolve').addEventListener('click', askAiResolveConflicts);
+    $('btnAiResolveConflicts').addEventListener('click', (e) => askAiResolveConflicts(e));
+    $('btnPanelAiResolve').addEventListener('click', (e) => askAiResolveConflicts(e));
     $('btnCancelAiWait').addEventListener('click', () => stopAiResolveTracking(false));
     async function resolveConflictSide(file, side, triggerBtn = null) {
       if (!file || !side) return;
@@ -3621,6 +3667,10 @@
     }
 
     $('conflictList').addEventListener('click', (e) => {
+      const aiFileBtn = e.target.closest('[data-ai-resolve-file]');
+      if (aiFileBtn) {
+        return askAiResolveConflicts({ currentTarget: aiFileBtn }, aiFileBtn.dataset.aiResolveFile);
+      }
       const resolveBtn = e.target.closest('[data-resolve-file]');
       if (resolveBtn) {
         return resolveConflictSide(

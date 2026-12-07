@@ -1850,13 +1850,21 @@ app.api('/api/discard', async (data) => {
     const untracked = Boolean(data.untracked);
     if (!file) return { ok: false, error: '未指定文件' };
 
+    let msg = `已撤销 ${basename(file)} 的更改`;
     if (untracked) {
       await runGit(repoRoot, ['clean', '-fd', '--', file]);
     } else {
-      await runGit(repoRoot, ['checkout', '--', file]);
+      const { stdout: unmergedOut } = await runGit(repoRoot, ['diff', '--name-only', '--diff-filter=U']).catch(() => ({ stdout: '' }));
+      const unmergedSet = new Set(unmergedOut.split('\n').map((s) => s.trim()).filter(Boolean));
+      if (unmergedSet.has(file)) {
+        await runGit(repoRoot, ['checkout', '-m', '--', file]);
+        msg = `已将 ${basename(file)} 恢复至合并冲突状态，可重新解决`;
+      } else {
+        await runGit(repoRoot, ['checkout', '--', file]);
+      }
     }
     const state = await getRepoState(repoRoot);
-    return { ok: true, message: `已撤销 ${basename(file)} 的更改`, state };
+    return { ok: true, message: msg, state };
   } catch (err) {
     return { ok: false, error: err.message };
   }
@@ -2465,7 +2473,16 @@ app.api('/api/commit', async (data) => {
           error: `仍有 ${stillConflicted.length} 个文件存在未解决的冲突标记（${stillConflicted[0]}），请先解决后再完成合并`,
         };
       }
-      await stageAllExcludingSubmodules(repoRoot);
+      if (stageAll) {
+        await stageAllExcludingSubmodules(repoRoot);
+      } else {
+        if (unmergedList.length) {
+          await runGit(repoRoot, ['add', '--', ...unmergedList]);
+        }
+        const subPaths = await getSubmodulePaths(repoRoot);
+        const excludes = subPaths.map((p) => `:(exclude)${p}`);
+        await runGit(repoRoot, ['add', '-u', '--', '.', ...excludes]).catch(() => {});
+      }
     } else if (stageAll) {
       await stageAllExcludingSubmodules(repoRoot);
     }
@@ -2935,7 +2952,8 @@ app.api('/api/conflicts', async (data) => {
   try {
     const repoRoot = await resolveRepoRoot(data.workspace);
     const { stdout } = await runGit(repoRoot, ['diff', '--name-only', '--diff-filter=U']).catch(() => ({ stdout: '' }));
-    const files = stdout.split('\n').map((s) => s.trim()).filter(Boolean);
+    const rawFiles = stdout.split('\n').map((s) => s.trim()).filter(Boolean);
+    const files = rawFiles.filter((rel) => fileHasConflictMarkers(join(repoRoot, rel)));
 
     const gitDirRes = await runGit(repoRoot, ['rev-parse', '--git-dir']).catch(() => ({ stdout: '.git' }));
     const gitDirRaw = gitDirRes.stdout.trim() || '.git';
@@ -3510,6 +3528,28 @@ app.api('/api/worktree/conflict-resolve', async (data) => {
 
     const slug = `resolve-${sanitizeSlug(targetEnv)}-${sanitizeSlug(sourceBranch).slice(0, 24)}`;
     const wtPath = resolveAutoWorktreePath(mainRepoRoot, slug);
+    const existingWt = worktrees.find((w) => samePath(w.path, wtPath));
+    if (existingWt && existsSync(wtPath)) {
+      const title = `解冲突 ${sourceBranch} → ${targetEnv}`;
+      const sessionInfo = data.openSession !== false
+        ? await ensureConversationForWorkspace(wtPath, title, false, {
+            mainRepoName: basename(mainRepoRoot),
+            isMain: false,
+            isConflict: true,
+          }).catch(() => null)
+        : null;
+      const state = await getRepoState(repoRoot);
+      return {
+        ok: true,
+        reused: true,
+        hasConflicts: Boolean(existingWt.conflictsCount > 0 || existingWt.isMerging),
+        worktreePath: wtPath,
+        projectId: sessionInfo?.projectId || '',
+        conversationId: sessionInfo?.conversationId || '',
+        message: `检测到已有进行中的解冲突工作树 ${basename(wtPath)}，已直接切入复用`,
+        state,
+      };
+    }
     mkdirSync(dirname(wtPath), { recursive: true });
 
     await runGit(mainRepoRoot, ['worktree', 'add', '--detach', wtPath, `origin/${targetEnv}`], 60000);
@@ -3905,11 +3945,18 @@ app.api('/api/ai-resolve-conflicts', async (data) => {
 
     const st = await getRepoState(repoRoot);
     const rawFiles = Array.isArray(st?.changes?.conflictFiles) ? st.changes.conflictFiles : [];
-    const files = rawFiles
+    const allConflictFiles = rawFiles
       .map((f) => (typeof f === 'string' ? f : String(f?.file || f?.path || '').trim()))
       .filter(Boolean);
+    const requestedSingle = String(data?.file || '').trim();
+    const requestedList = Array.isArray(data?.files)
+      ? data.files.map((f) => String(f || '').trim()).filter(Boolean)
+      : (requestedSingle ? [requestedSingle] : []);
+    const files = requestedList.length
+      ? requestedList.filter((f) => allConflictFiles.includes(f) || fileHasConflictMarkers(join(repoRoot, f)))
+      : allConflictFiles;
     if (!files.length) {
-      return { ok: false, error: '当前未检测到冲突文件' };
+      return { ok: false, error: requestedList.length ? '所选文件已无冲突标记' : '当前未检测到冲突文件' };
     }
 
     const model = String(data?.model || getSelectedAiModel() || '').trim();
@@ -4035,6 +4082,44 @@ app.api('/api/mr/check-status', async (data) => {
     return { ok: true, envs };
   } catch (err) {
     return { ok: false, error: err?.message || '检测 MR 状态失败' };
+  }
+}, 'POST');
+
+app.api('/api/restore-conflicts', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    const requested = Array.isArray(data?.files)
+      ? data.files.map((f) => String(f || '').trim()).filter(Boolean)
+      : (data?.file ? [String(data.file).trim()] : []);
+    let targets = requested;
+    if (!targets.length) {
+      const { stdout } = await runGit(repoRoot, ['diff', '--name-only', '--diff-filter=U']).catch(() => ({ stdout: '' }));
+      targets = stdout.split('\n').map((s) => s.trim()).filter(Boolean);
+    }
+    if (!targets.length) {
+      return { ok: false, error: '未找到可恢复冲突的文件' };
+    }
+    let restored = 0;
+    for (const rel of targets) {
+      try {
+        await runGit(repoRoot, ['checkout', '-m', '--', rel]);
+        restored += 1;
+      } catch {}
+    }
+    if (!restored) {
+      return { ok: false, error: '恢复冲突标记失败（文件可能不在合并冲突上下文中）' };
+    }
+    const key = normalizeWsJobKey(repoRoot);
+    aiResolveJobs.delete(key);
+    const state = await getRepoState(repoRoot);
+    return {
+      ok: true,
+      restored,
+      message: `已恢复 ${restored} 个文件的原始冲突标记，可切换模型重解或手动选择`,
+      state,
+    };
+  } catch (err) {
+    return { ok: false, error: err?.message || '恢复冲突失败' };
   }
 }, 'POST');
 
