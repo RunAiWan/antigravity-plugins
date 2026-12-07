@@ -1403,12 +1403,15 @@
           <button class="gen-btn" id="btnGenMsg" title="根据改动自动生成提交说明">✨ 生成</button>
         </div>
         <div class="panel-actions">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
             <label class="checkbox-label">
               <input type="checkbox" id="chkStageAll" />
               未暂存时自动暂存全部
             </label>
-            <select class="ai-model-select" id="commitAiModelSelect" title="切换生成提交信息的 AI 模型" style="max-width:155px"></select>
+            <span class="ai-model-dot" id="commitAiModelDot" title="模型可用性状态"></span>
+            <select class="ai-model-select" id="commitAiModelSelect" title="切换生成提交信息的 AI 模型" style="max-width:140px"></select>
+            <button class="btn btn-xs" id="btnTestCommitAiModel" title="测试当前选中的 AI 模型是否可用">测可用</button>
+            <span class="ai-model-status" id="commitAiModelStatusText" style="max-width:110px">未测试</span>
           </div>
           <div class="panel-actions-right">
             <button class="btn btn-sm" id="btnCommitOnly">✓ 提交</button>
@@ -1564,13 +1567,13 @@
         if (state.selectedAiModel) sel.value = state.selectedAiModel;
         sel.disabled = Boolean(getAiResolvingEntry());
       }
-      const dot = $('aiModelDot');
-      const statusEl = $('aiModelStatusText');
+      const dots = [$('aiModelDot'), $('commitAiModelDot')].filter(Boolean);
+      const statusEls = [$('aiModelStatusText'), $('commitAiModelStatusText')].filter(Boolean);
       const health = state.selectedAiModel ? state.aiModelHealth[state.selectedAiModel] : null;
-      if (dot) {
+      for (const dot of dots) {
         dot.className = 'ai-model-dot' + (health?.testing ? ' testing' : health ? (health.ok ? ' ok' : ' err') : '');
       }
-      if (statusEl) {
+      for (const statusEl of statusEls) {
         if (health?.testing) {
           statusEl.className = 'ai-model-status';
           statusEl.textContent = '检测中…';
@@ -3523,6 +3526,7 @@
     $('aiModelSelect')?.addEventListener('change', (e) => switchAiModel(e.target.value));
     $('commitAiModelSelect')?.addEventListener('change', (e) => switchAiModel(e.target.value));
     $('btnTestAiModel')?.addEventListener('click', (e) => testAiModel(e.currentTarget));
+    $('btnTestCommitAiModel')?.addEventListener('click', (e) => testAiModel(e.currentTarget));
     $('btnViewAiReport')?.addEventListener('click', () => {
       const panel = $('aiReportPanel');
       if (!panel) return;
