@@ -536,6 +536,38 @@ function isWorktreePathPattern(p) {
   return /[/\\][^/\\]+-worktrees[/\\][^/\\]+[/\\]?$/.test(String(p || ''));
 }
 
+const subWorktreeNameGuardTimers = new Map();
+
+function scheduleSubWorktreeProjectNameGuard(projectId, expectedProjName) {
+  if (!projectId || !expectedProjName) return;
+  const prevTimers = subWorktreeNameGuardTimers.get(projectId);
+  if (Array.isArray(prevTimers)) {
+    prevTimers.forEach((t) => clearTimeout(t));
+  }
+  const timers = [3000, 8000].map((delayMs) => {
+    const timer = setTimeout(async () => {
+      try {
+        const { projects = [] } = await callAntigravityLs('exa.language_server_pb.LanguageServerService/ReadProjects', { ids: [projectId] });
+        const proj = projects.find((p) => p?.id === projectId);
+        if (!proj) return;
+        const curName = String(proj.name || '').trim();
+        if (!/^(?:🌿|⚡)/.test(curName)) {
+          await callAntigravityLs('exa.language_server_pb.LanguageServerService/UpdateProject', {
+            project: {
+              id: proj.id,
+              name: expectedProjName,
+              projectResources: proj.projectResources,
+            },
+          }).catch(() => {});
+        }
+      } catch {}
+    }, delayMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    return timer;
+  });
+  subWorktreeNameGuardTimers.set(projectId, timers);
+}
+
 async function ensureConversationForWorkspace(wtPath, titleHint = '', forceNew = false, options = {}) {
   const targetAbs = resolve(wtPath);
   const folderName = basename(targetAbs);
@@ -611,6 +643,10 @@ async function ensureConversationForWorkspace(wtPath, titleHint = '', forceNew =
     });
   }
 
+  if (isSubWt) {
+    scheduleSubWorktreeProjectNameGuard(projectId, expectedProjName);
+  }
+
   const listRes = await callAntigravityLs('product.v1.ConversationService/ListConversations', {
     projectId,
     pageSize: 50,
@@ -622,7 +658,9 @@ async function ensureConversationForWorkspace(wtPath, titleHint = '', forceNew =
     return { projectId, conversationId: existing[0].id, created: false };
   }
 
-  const baseTitle = String(titleHint || '').trim() || basename(targetAbs);
+  const rawTitle = String(titleHint || '').trim() || basename(targetAbs);
+  const wtPrefix = options.isConflict ? '⚡' : '🌿';
+  const baseTitle = (isSubWt && !/^(?:🌿|⚡)/.test(rawTitle)) ? `${wtPrefix} ${rawTitle}` : rawTitle;
   const existingTitles = new Set(existing.map((c) => String(c?.annotations?.title || '').trim()).filter(Boolean));
   let finalTitle = baseTitle;
   if (existingTitles.has(finalTitle)) {
