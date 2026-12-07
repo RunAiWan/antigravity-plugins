@@ -982,6 +982,15 @@ async function getWorktreesState(repoRoot) {
         isMerging = Boolean(gitDirAbs && existsSync(join(gitDirAbs, 'MERGE_HEAD')));
         conflictTarget = cMeta;
 
+        let remoteTempBranch = '';
+        if (!wt.isMain && wt.detached && cMeta?.targetEnv) {
+          const tempName = basename(wt.path);
+          const hasTempRemote = await runGit(mainRoot, ['show-ref', '--verify', '--quiet', `refs/remotes/origin/${tempName}`])
+            .then(() => true)
+            .catch(() => false);
+          if (hasTempRemote) remoteTempBranch = tempName;
+        }
+
         if (!wt.isMain && !wt.detached && wt.branch) {
           hasRemote = Boolean(st.upstream) || await runGit(mainRoot, ['show-ref', '--verify', '--quiet', `refs/remotes/origin/${wt.branch}`])
             .then(() => true)
@@ -1022,6 +1031,7 @@ async function getWorktreesState(repoRoot) {
         isMerging,
         hasRemote,
         conflictTarget,
+        remoteTempBranch: typeof remoteTempBranch === 'string' ? remoteTempBranch : '',
         ...statusInfo,
       };
     })
@@ -1796,6 +1806,30 @@ app.api('/api/delete', async (data) => {
   }
 }, 'POST');
 
+app.api('/api/delete-remote', async (data) => {
+  const repoRoot = await resolveRepoRoot(data.workspace);
+  const rawBranch = String(data.branch || '').trim();
+  if (!rawBranch) return { ok: false, error: '未指定要删除的远程分支' };
+  const slashIdx = rawBranch.indexOf('/');
+  const remote = slashIdx > 0 ? rawBranch.slice(0, slashIdx) : 'origin';
+  const shortBranch = slashIdx > 0 ? rawBranch.slice(slashIdx + 1) : rawBranch;
+  if (!shortBranch || PROTECTED_REMOTE_BRANCHES.has(shortBranch)) {
+    return { ok: false, error: `受保护分支 ${shortBranch || rawBranch} 不允许删除` };
+  }
+  try {
+    await runGit(repoRoot, ['push', remote, '--delete', shortBranch], 30000);
+    const state = await getRepoState(repoRoot);
+    return { ok: true, message: `已删除远程分支 ${remote}/${shortBranch}`, state };
+  } catch (err) {
+    if (/remote ref does not exist/i.test(err.message || '')) {
+      await runGit(repoRoot, ['fetch', remote, '--prune'], 30000).catch(() => {});
+      const state = await getRepoState(repoRoot);
+      return { ok: true, message: `远程分支 ${remote}/${shortBranch} 已不存在，已清理本地引用`, state };
+    }
+    return { ok: false, error: err.message };
+  }
+}, 'POST');
+
 async function fetchRemoteBranch(repoRoot, branch) {
   if (!branch || !branch.includes('/')) return false;
   const slashIdx = branch.indexOf('/');
@@ -1873,6 +1907,73 @@ function formatPushError(errMsg, targetBranch = '') {
   return raw;
 }
 
+function parseGitRemoteWebUrl(remoteUrl) {
+  const raw = String(remoteUrl || '').trim();
+  if (!raw) return '';
+  if (/^https?:\/\//i.test(raw)) {
+    return raw.replace(/\.git$/i, '').replace(/\/+$/, '');
+  }
+  const sshMatch = raw.match(/^git@([^:]+):(.+?)(?:\.git)?$/i);
+  if (sshMatch) {
+    return `https://${sshMatch[1]}/${sshMatch[2].replace(/\/+$/, '')}`;
+  }
+  const sshProtoMatch = raw.match(/^ssh:\/\/git@([^/]+)\/(.+?)(?:\.git)?$/i);
+  if (sshProtoMatch) {
+    return `https://${sshProtoMatch[1]}/${sshProtoMatch[2].replace(/\/+$/, '')}`;
+  }
+  return '';
+}
+
+async function buildGitLabMrNewUrl(repoRoot, sourceBranch, targetBranch) {
+  try {
+    const { stdout } = await runGit(repoRoot, ['remote', 'get-url', 'origin']);
+    const webBase = parseGitRemoteWebUrl(stdout);
+    if (!webBase) return '';
+    const params = new URLSearchParams();
+    params.set('merge_request[source_branch]', sourceBranch);
+    if (targetBranch) params.set('merge_request[target_branch]', targetBranch);
+    return `${webBase}/-/merge_requests/new?${params.toString()}`;
+  } catch {
+    return '';
+  }
+}
+
+function openUrlInBrowser(url) {
+  if (!url) return;
+  try {
+    if (process.platform === 'darwin') {
+      spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
+    } else if (process.platform === 'win32') {
+      spawn('cmd.exe', ['/c', 'start', '""', url], { detached: true, stdio: 'ignore' }).unref();
+    } else {
+      spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
+    }
+  } catch {}
+}
+
+async function pushConflictWorktreeWithMrFallback(wtPath, targetEnv) {
+  try {
+    await runGit(wtPath, ['push', 'origin', `HEAD:refs/heads/${targetEnv}`], 60000);
+    return { ok: true, usedMrFallback: false, targetEnv };
+  } catch (pushErr) {
+    const rawMsg = String(pushErr?.message || '');
+    if (!/not allowed to push code to protected branches/i.test(rawMsg)) {
+      throw pushErr;
+    }
+    const tempBranch = basename(wtPath) || `resolve-${targetEnv}-${Date.now()}`;
+    await runGit(wtPath, ['push', 'origin', `HEAD:refs/heads/${tempBranch}`], 60000);
+    const mrUrl = await buildGitLabMrNewUrl(wtPath, tempBranch, targetEnv);
+    if (mrUrl) openUrlInBrowser(mrUrl);
+    return {
+      ok: true,
+      usedMrFallback: true,
+      tempBranch,
+      targetEnv,
+      mrUrl,
+    };
+  }
+}
+
 function resolvePushArgs(curState) {
   const up = String(curState.upstream || '');
   const upBranch = up.includes('/') ? up.split('/').slice(1).join('/') : up;
@@ -1922,8 +2023,19 @@ app.api('/api/push', async (data) => {
       if (conflictMeta?.targetEnv) {
         const targetEnv = conflictMeta.targetEnv;
         try {
-          await runGit(repoRoot, ['push', 'origin', `HEAD:refs/heads/${targetEnv}`], 60000);
+          const pushRes = await pushConflictWorktreeWithMrFallback(repoRoot, targetEnv);
           const state = await getRepoState(repoRoot);
+          if (pushRes.usedMrFallback) {
+            return {
+              ok: true,
+              usedMrFallback: true,
+              mrUrl: pushRes.mrUrl,
+              tempBranch: pushRes.tempBranch,
+              targetEnv,
+              message: `${targetEnv} 为受保护分支，已推送至临时分支 ${pushRes.tempBranch} 并打开 MR（目标分支 ${targetEnv}）`,
+              state,
+            };
+          }
           return { ok: true, message: `已推送到 origin/${targetEnv}`, state };
         } catch (pushErr) {
           return { ok: false, error: formatPushError(pushErr.message, targetEnv) };
@@ -2024,6 +2136,7 @@ app.api('/api/commit', async (data) => {
     await runGit(repoRoot, commitArgs, 60000);
 
     let msg = isMerging ? '合并提交成功' : '提交成功';
+    let extraResult = {};
     if (andPush) {
       const curState = await getRepoState(repoRoot);
       if (curState.detached) {
@@ -2031,8 +2144,18 @@ app.api('/api/commit', async (data) => {
         if (conflictMeta?.targetEnv) {
           const targetEnv = conflictMeta.targetEnv;
           try {
-            await runGit(repoRoot, ['push', 'origin', `HEAD:refs/heads/${targetEnv}`], 60000);
-            msg = `${isMerging ? '合并提交' : '提交'}成功并推送到 origin/${targetEnv}`;
+            const pushRes = await pushConflictWorktreeWithMrFallback(repoRoot, targetEnv);
+            if (pushRes.usedMrFallback) {
+              msg = `${targetEnv} 为受保护分支，已完成提交并推送至临时分支 ${pushRes.tempBranch}，已打开 MR（目标分支 ${targetEnv}）`;
+              extraResult = {
+                usedMrFallback: true,
+                mrUrl: pushRes.mrUrl,
+                tempBranch: pushRes.tempBranch,
+                targetEnv,
+              };
+            } else {
+              msg = `${isMerging ? '合并提交' : '提交'}成功并推送到 origin/${targetEnv}`;
+            }
           } catch (pushErr) {
             const state = await getRepoState(repoRoot).catch(() => null);
             return {
@@ -2058,7 +2181,7 @@ app.api('/api/commit', async (data) => {
       }
     }
     const state = await getRepoState(repoRoot);
-    return { ok: true, message: msg, state };
+    return { ok: true, message: msg, ...extraResult, state };
   } catch (err) {
     const state = await getRepoState(repoRoot).catch(() => null);
     return { ok: false, error: formatPushError(err.message), state };
@@ -3094,7 +3217,7 @@ app.api('/api/worktree/conflict-finish', async (data) => {
       return { ok: false, error: '工作树存在未提交更改，请先提交或清理后再推送' };
     }
 
-    await runGit(wtPath, ['push', 'origin', `HEAD:refs/heads/${targetEnv}`], 60000);
+    const pushRes = await pushConflictWorktreeWithMrFallback(wtPath, targetEnv);
 
     const worktrees = await getWorktreesState(wtPath);
     const mainRepoRoot = worktrees[0]?.path || inferMainRepoFromWorktreePath(wtPath);
@@ -3113,7 +3236,13 @@ app.api('/api/worktree/conflict-finish', async (data) => {
       const state = await getRepoState(mainRepoRoot);
       return {
         ok: true,
-        message: `已推送至 origin/${targetEnv} 并销毁临时解冲突工作树`,
+        usedMrFallback: pushRes.usedMrFallback,
+        mrUrl: pushRes.mrUrl || '',
+        tempBranch: pushRes.tempBranch || '',
+        targetEnv,
+        message: pushRes.usedMrFallback
+          ? `${targetEnv} 为受保护分支，已推送至临时分支 ${pushRes.tempBranch}、销毁工作树并打开 MR（目标分支 ${targetEnv}）`
+          : `已推送至 origin/${targetEnv} 并销毁临时解冲突工作树`,
         switchedTo: mainRepoRoot,
         mainRepoRoot,
         deletedConversationIds: cleanup.deletedConversationIds,
@@ -3121,7 +3250,16 @@ app.api('/api/worktree/conflict-finish', async (data) => {
       };
     }
 
-    return { ok: true, message: `已推送至 origin/${targetEnv}` };
+    return {
+      ok: true,
+      usedMrFallback: pushRes.usedMrFallback,
+      mrUrl: pushRes.mrUrl || '',
+      tempBranch: pushRes.tempBranch || '',
+      targetEnv,
+      message: pushRes.usedMrFallback
+        ? `${targetEnv} 为受保护分支，已推送至临时分支 ${pushRes.tempBranch} 并打开 MR（目标分支 ${targetEnv}）`
+        : `已推送至 origin/${targetEnv}`,
+    };
   } catch (err) {
     return { ok: false, error: formatPushError(err.message) };
   }

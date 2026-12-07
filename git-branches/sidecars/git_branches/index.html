@@ -1103,6 +1103,14 @@
       <div id="conflictList"></div>
     </div>
 
+    <div class="merge-banner ai-resolving hidden" id="mrFallbackBanner">
+      <span id="mrFallbackText"></span>
+      <div class="merge-banner-actions">
+        <a class="btn btn-sm btn-primary" id="mrFallbackLink" href="#" target="_blank" rel="noopener noreferrer" style="text-decoration:none">打开 GitLab 建 MR</a>
+        <button class="btn btn-sm" id="btnCloseMrFallback">关闭</button>
+      </div>
+    </div>
+
     <div class="current-card" id="currentCard">
       <div class="current-row">
         <div class="branch-pill" id="btnToggleMainRepo" style="cursor:pointer" data-tip="点击折叠/展开主仓库面板">
@@ -2120,9 +2128,14 @@
           : '';
         return rows
           .map((b) => {
+            const isProtectedRemote = ['master', 'main', 'uat', 'test', 'demo', 'stage', 'pre_prod'].some((p) => b.name === `origin/${p}` || b.name.endsWith(`/${p}`));
+            const isDelRemote = matchPending('del-remote-only', b.name);
             const isFetchMerge = matchPending('fetch-merge', b.name);
             const isConfirmFetchMerge = matchPending('confirm-fetch-merge', b.name);
-            const actionsHtml = isConfirmFetchMerge
+            const actionsHtml = isDelRemote
+              ? `<button class="btn btn-sm btn-danger" data-act="confirm-del-remote-only" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="确认删除远程分支 ${escapeHtml(b.name)}">确认删远程</button>
+                 <button class="btn btn-sm" data-act="cancel-pending">取消</button>`
+              : isConfirmFetchMerge
               ? `<button class="btn btn-sm btn-primary" data-act="confirm-fetch-merge" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="确认拉取 ${escapeHtml(b.name)} 最新代码并合并到当前分支">确认拉并合并</button>
                  <button class="btn btn-sm" data-act="cancel-pending">取消</button>`
               : isFetchMerge
@@ -2132,7 +2145,8 @@
               : `<button class="btn btn-sm btn-primary" data-act="ask-fetch-merge" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="选择仅拉取或拉取并合并到当前分支">拉取</button>
                  <button class="btn btn-sm" data-act="checkout-remote" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="检出该远程分支到本地并跟踪">检出</button>
                  <button class="btn btn-sm" data-act="branch-from" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="基于此远程分支新建分支">+分支</button>
-                 <button class="btn btn-sm" data-act="wt-from-remote" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="基于此远程分支一键新建独立工作树">+树</button>`;
+                 <button class="btn btn-sm" data-act="wt-from-remote" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="基于此远程分支一键新建独立工作树">+树</button>
+                 ${!isProtectedRemote ? `<button class="btn btn-sm btn-danger" data-act="ask-del-remote-only" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="删除远程分支 ${escapeHtml(b.name)}">删</button>` : ''}`;
             return `<div class="item">
               <div class="item-main">
                 <div class="item-name" title="${escapeHtml(b.name)}">${escapeHtml(b.name)}</div>
@@ -2225,11 +2239,13 @@
           } else if (isRemoveAsk) {
             const canDelBranch = Boolean(wt.branch && !['master', 'main', 'uat', 'test', 'demo', 'stage', 'pre_prod'].includes(wt.branch));
             const canDelRemote = Boolean(canDelBranch && wt.hasRemote);
+            const remoteTempBranch = wt.remoteTempBranch || '';
             const warnTip = wt.unpushedCount > 0 ? `⚠️ 含 ${wt.unpushedCount} 个未推送提交！` : '';
             actionsHtml = `
               <button class="btn btn-sm" data-act="wt-confirm-remove" data-wt-path="${escapeHtml(wt.path)}" data-branch="${escapeHtml(wt.branch || '')}" data-tip="仅移除工作树目录和会话，保留本地及远程分支">仅移目录</button>
               ${canDelBranch ? `<button class="btn btn-sm btn-danger" data-act="wt-confirm-remove" data-wt-path="${escapeHtml(wt.path)}" data-del-branch="1" data-branch="${escapeHtml(wt.branch || '')}" data-tip="${warnTip}移除工作树并删除本地分支 ${escapeHtml(wt.branch)}">${wt.unpushedCount > 0 ? '⚠️移+删本地' : '移+删本地'}</button>` : ''}
               ${canDelRemote ? `<button class="btn btn-sm btn-danger" data-act="wt-confirm-remove" data-wt-path="${escapeHtml(wt.path)}" data-del-branch="1" data-del-remote="1" data-branch="${escapeHtml(wt.branch || '')}" data-tip="${warnTip}移除工作树并删除本地及远端分支 origin/${escapeHtml(wt.branch)}">移+删本地与远程</button>` : ''}
+              ${!canDelRemote && remoteTempBranch ? `<button class="btn btn-sm btn-danger" data-act="wt-confirm-remove" data-wt-path="${escapeHtml(wt.path)}" data-del-remote-only="1" data-branch="${escapeHtml(remoteTempBranch)}" data-tip="移除工作树并删除远端临时分支 origin/${escapeHtml(remoteTempBranch)}">移+删远程临时分支</button>` : ''}
               <button class="btn btn-sm" data-act="cancel-pending">取消</button>`;
           } else {
             const folderBtnLabel = isMacPlatform() ? '访达' : '目录';
@@ -2237,7 +2253,7 @@
               ? '在访达中显示目录'
               : (isWinPlatform() ? '在文件资源管理器中打开目录' : '在文件管理器中打开目录');
             actionsHtml = `
-              ${canFinishConflict ? `<button class="btn btn-sm btn-green" data-act="wt-conflict-finish" data-wt-path="${escapeHtml(wt.path)}" data-target-env="${escapeHtml(wt.conflictTarget.targetEnv)}" data-tip="推送合并结果到 origin/${escapeHtml(wt.conflictTarget.targetEnv)} 并自动销毁临时工作树">推送至 ${escapeHtml(wt.conflictTarget.targetEnv)} 并销毁</button>` : ''}
+              ${canFinishConflict ? `<button class="btn btn-sm btn-green" data-act="wt-conflict-finish" data-wt-path="${escapeHtml(wt.path)}" data-target-env="${escapeHtml(wt.conflictTarget.targetEnv)}" data-tip="推送合并结果到 origin/${escapeHtml(wt.conflictTarget.targetEnv)} 并销毁临时工作树（若目标分支受保护，将自动推送临时分支并打开目标为 ${escapeHtml(wt.conflictTarget.targetEnv)} 的 MR）">推送至 ${escapeHtml(wt.conflictTarget.targetEnv)} 并销毁</button>` : ''}
               ${!wt.isActive && wt.exists ? `<button class="btn btn-sm btn-primary" data-act="switch-workspace" data-workspace="${escapeHtml(wt.path)}" data-tip="切入此工作树并自动切换/创建对应会话窗口">切入</button>` : ''}
               ${wt.exists ? `<button class="btn btn-sm" data-act="wt-new-session" data-wt-path="${escapeHtml(wt.path)}" data-branch="${escapeHtml(wt.branch || '')}" data-tip="为该工作树新建一个 Antigravity 会话窗口">+会话</button>` : ''}
               ${wt.exists ? `<button class="btn btn-sm" data-act="wt-open" data-wt-path="${escapeHtml(wt.path)}" data-target="terminal" data-tip="在终端中打开该目录">终端</button>` : ''}
@@ -2535,6 +2551,21 @@
       }
     }
 
+    function showMrFallbackBanner(res) {
+      if (!res?.usedMrFallback || !res.mrUrl) return;
+      const banner = $('mrFallbackBanner');
+      const textEl = $('mrFallbackText');
+      const linkEl = $('mrFallbackLink');
+      if (!banner || !textEl || !linkEl) return;
+      textEl.textContent = `⚡ ${res.targetEnv} 为受保护分支，已推送至临时分支 ${res.tempBranch}，目标分支已锁定为 ${res.targetEnv}`;
+      linkEl.href = res.mrUrl;
+      banner.classList.remove('hidden');
+    }
+
+    $('btnCloseMrFallback')?.addEventListener('click', () => {
+      $('mrFallbackBanner')?.classList.add('hidden');
+    });
+
     async function doCommit(andPush, triggerBtn = null) {
       const isMerging = Boolean(state.repo?.isMerging);
       const message = $('commitMsg').value.trim();
@@ -2562,6 +2593,7 @@
         if (!res.ok) return showToast(res.error || '提交失败', 'err');
         $('commitMsg').value = '';
         autoResizeCommitMsg();
+        showMrFallbackBanner(res);
         showToast(res.message, 'ok');
       } finally {
         setBusy(false);
@@ -2661,6 +2693,7 @@
         state.repo = res.state;
         state.etag = res.state?.etag || '';
         render();
+        showMrFallbackBanner(res);
         showToast(res.message, 'ok');
       } finally {
         setBusy(false);
@@ -3216,6 +3249,11 @@
           refreshListsUI();
           return;
         }
+        if (act === 'ask-del-remote-only') {
+          state.pendingAction = { type: 'del-remote-only', target: `${targetWs}:${branch}` };
+          refreshListsUI();
+          return;
+        }
         if (act === 'ask-merge') {
           state.pendingAction = { type: 'merge', target: `${targetWs}:${branch}` };
           refreshListsUI();
@@ -3302,6 +3340,8 @@
             }
           } else if (act === 'stash-push') {
             res = await apiPost('/api/stash', { workspace: targetWs, action: 'push' });
+          } else if (act === 'confirm-del-remote-only') {
+            res = await apiPost('/api/delete-remote', { workspace: targetWs, branch });
           } else if (act === 'confirm-del' || act === 'confirm-del-remote' || act === 'confirm-force-del' || act === 'confirm-force-del-remote') {
             const isForce = act === 'confirm-force-del' || act === 'confirm-force-del-remote';
             const delRemote = act === 'confirm-del-remote' || act === 'confirm-force-del-remote';
@@ -3393,6 +3433,7 @@
             const isForce = btn.dataset.force === '1';
             const delBranch = btn.dataset.delBranch === '1';
             const delRemote = btn.dataset.delRemote === '1';
+            const delRemoteOnly = btn.dataset.delRemoteOnly === '1';
             const wtBranch = btn.dataset.branch || '';
             res = await apiPost('/api/worktree/remove', {
               workspace: targetWs,
@@ -3402,6 +3443,13 @@
               deleteRemote: delRemote,
               branch: wtBranch,
             });
+            if (res?.ok && delRemoteOnly && wtBranch) {
+              const delRes = await apiPost('/api/delete-remote', { workspace: res.mainRepoRoot || targetWs, branch: wtBranch });
+              if (delRes?.ok) {
+                res.message = `${res.message || '已移除工作树'}，并已删除远程分支 origin/${wtBranch}`;
+                if (delRes.state) res.state = delRes.state;
+              }
+            }
             if (res && !res.ok && !isForce && (res.needForce || /modified or untracked files|use --force/i.test(res.error || ''))) {
               state.pendingAction = {
                 type: delRemote ? 'wt-force-remove-del-remote' : (delBranch ? 'wt-force-remove-del-branch' : 'wt-force-remove'),
@@ -3437,6 +3485,7 @@
               targetEnv,
             });
             if (res?.ok) {
+              showMrFallbackBanner(res);
               const fallbackRoot = res.mainRepoRoot || res.switchedTo || state.activeWorkspace;
               if (fallbackRoot && fallbackRoot !== state.activeWorkspace) {
                 state.activeWorkspace = fallbackRoot;
