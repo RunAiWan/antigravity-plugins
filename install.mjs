@@ -14,6 +14,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   rmSync,
   rmdirSync,
   symlinkSync,
@@ -215,15 +216,92 @@ for (const p of PLUGINS) {
   console.log(`✅ 已安装: ${p.dir} (${p.title}) [${installedMode}]`);
 }
 
+function findWinPythonExe() {
+  if (!isWin) return '';
+  const roots = [
+    process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Programs', 'Python') : '',
+    process.env.ProgramFiles || '',
+    'C:\\',
+  ].filter(Boolean);
+  for (const root of roots) {
+    try {
+      if (!existsSync(root)) continue;
+      const dirs = readdirSync(root, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && /^Python3\d+$/i.test(d.name))
+        .sort((a, b) => b.name.localeCompare(a.name));
+      for (const d of dirs) {
+        const exe = join(root, d.name, 'python.exe');
+        if (existsSync(exe)) {
+          try {
+            execFileSync(exe, ['--version'], { stdio: 'ignore', timeout: 3000, windowsHide: true });
+            return exe;
+          } catch {}
+        }
+      }
+    } catch {}
+  }
+  return '';
+}
+
+function hasPython3() {
+  if (checkCmd('python3') || checkCmd('python')) return true;
+  if (isWin && findWinPythonExe()) return true;
+  return false;
+}
+
+function refreshWinPathEnv() {
+  if (!isWin) return;
+  try {
+    const ps = '[Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [Environment]::GetEnvironmentVariable("Path","User")';
+    const nextPath = execFileSync('powershell.exe', ['-NoProfile', '-Command', ps], {
+      encoding: 'utf8',
+      timeout: 5000,
+      windowsHide: true,
+    }).trim();
+    if (nextPath) process.env.PATH = nextPath;
+  } catch {}
+}
+
+function tryAutoInstallPython3() {
+  if (isWin) {
+    if (!checkCmd('winget')) return false;
+    for (const id of ['Python.Python.3.12', 'Python.Python.3.13']) {
+      try {
+        console.log(`⏳ 正在通过 winget 自动安装 ${id}（用户目录，无需管理员权限）...`);
+        execFileSync(
+          'winget',
+          ['install', '-e', '--id', id, '--scope', 'user', '--silent', '--accept-package-agreements', '--accept-source-agreements'],
+          { stdio: 'inherit', timeout: 180000, windowsHide: true }
+        );
+        refreshWinPathEnv();
+        if (hasPython3()) return true;
+      } catch {}
+    }
+    return hasPython3();
+  }
+  if (process.platform === 'darwin' && checkCmd('brew')) {
+    try {
+      console.log('⏳ 正在通过 Homebrew 自动安装 Python 3...');
+      execFileSync('brew', ['install', 'python3'], { stdio: 'inherit', timeout: 180000 });
+      return hasPython3();
+    } catch {}
+  }
+  return false;
+}
+
 console.log('\n--- 环境依赖检查 ---');
 const hasGit = checkCmd('git');
-const hasPy = checkCmd('python3') || checkCmd('python');
+let hasPy = hasPython3();
 console.log(`${hasGit ? '✅' : '⚠️ '} Git: ${hasGit ? '已就绪' : '未检测到 git，请先安装 Git 并加入 PATH'}`);
+if (!hasPy) {
+  console.log('⚠️  Python 3: 未检测到，正在尝试自动安装...');
+  hasPy = tryAutoInstallPython3();
+}
 console.log(
   `${hasPy ? '✅' : '⚠️ '} Python 3: ${
     hasPy
       ? '已就绪（终端插件可用）'
-      : '未检测到 Python 3（Windows 使用 ghostty-terminal 终端插件前请先安装 Python 3 并加入 PATH）'
+      : '自动安装未完成（Windows 请通过 Microsoft Store / python.org 手动安装 Python 3 并勾选 Add to PATH）'
   }`
 );
 

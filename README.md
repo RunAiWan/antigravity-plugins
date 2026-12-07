@@ -68,7 +68,7 @@ $d="$HOME\.antigravity-plugins"; if(Test-Path "$d\.git"){git -C $d pull}else{git
 | 插件 | macOS | Windows |
 | :--- | :--- | :--- |
 | **`git-branches`** | Node.js 18+、Git | Node.js 18+、Git |
-| **`ghostty-terminal`** | Python 3（系统自带） | **需安装 Python 3** 并加入系统 `PATH`（内置 PowerShell / Windows Terminal 支持） |
+| **`ghostty-terminal`** | Python 3（系统自带） | **需 Python 3**（安装脚本会自动尝试通过 `winget` 安装；若失败请手动安装并加入 `PATH`） |
 
 ---
 
