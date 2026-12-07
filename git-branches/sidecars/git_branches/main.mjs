@@ -26,8 +26,8 @@ function uriToPath(input) {
 
 function samePath(a, b) {
   if (!a || !b) return false;
-  const na = resolve(a);
-  const nb = resolve(b);
+  const na = resolve(a).normalize('NFC');
+  const nb = resolve(b).normalize('NFC');
   return process.platform === 'win32' ? na.toLowerCase() === nb.toLowerCase() : na === nb;
 }
 
@@ -538,6 +538,25 @@ function isWorktreePathPattern(p) {
 
 async function ensureConversationForWorkspace(wtPath, titleHint = '', forceNew = false, options = {}) {
   const targetAbs = resolve(wtPath);
+  const folderName = basename(targetAbs);
+  const parentName = basename(dirname(targetAbs));
+  const cleanHint = String(titleHint || '').trim();
+  const inferredMain = inferMainRepoFromWorktreePath(targetAbs);
+  const isSubWt = options.isMain === false || Boolean(inferredMain) || isWorktreePathPattern(targetAbs);
+  const repoTag = String(options.mainRepoName || (inferredMain ? basename(inferredMain) : '')).trim();
+  let expectedProjName = '';
+  if (isSubWt) {
+    const prefix = options.isConflict ? '⚡' : '🌿';
+    const coreName = (cleanHint && cleanHint !== folderName)
+      ? `${folderName} (${cleanHint})`
+      : (cleanHint || folderName);
+    expectedProjName = (repoTag && !coreName.includes(repoTag))
+      ? `${prefix} ${coreName} · ${repoTag}`
+      : `${prefix} ${coreName}`;
+  } else {
+    expectedProjName = `${parentName}/${folderName}`;
+  }
+
   const { projectIds = [] } = await callAntigravityLs('exa.language_server_pb.LanguageServerService/ListProjects', {});
   const validIds = projectIds.filter((id) => id && id !== 'default-cli-project' && id !== 'outside-of-project');
   let projectId = '';
@@ -547,17 +566,20 @@ async function ensureConversationForWorkspace(wtPath, titleHint = '', forceNew =
     for (const proj of projects) {
       const resources = proj?.projectResources?.resources || [];
       for (const r of resources) {
-        const uri = r?.gitFolder?.folderUri || r?.folder?.folderUri || '';
+        const uri = r?.gitFolder?.folderUri || r?.folder?.folderUri || r?.folderUri || r?.uri || '';
         if (!uri) continue;
         try {
           if (samePath(uriToPath(uri), targetAbs)) {
             projectId = proj.id;
-            const dupMatch = String(proj.name || '').match(/^(.+?)\s*\(\1\)$/);
-            if (dupMatch) {
+            const curName = String(proj.name || '').trim();
+            const dupMatch = curName.match(/^(.+?)\s*\(\1\)$/);
+            const missingWtBadge = isSubWt && !/^(?:🌿|⚡)/.test(curName);
+            if (missingWtBadge || dupMatch) {
+              const nextName = missingWtBadge ? expectedProjName : dupMatch[1].trim();
               await callAntigravityLs('exa.language_server_pb.LanguageServerService/UpdateProject', {
                 project: {
                   id: proj.id,
-                  name: dupMatch[1].trim(),
+                  name: nextName,
                   projectResources: proj.projectResources,
                 },
               }).catch(() => {});
@@ -572,30 +594,10 @@ async function ensureConversationForWorkspace(wtPath, titleHint = '', forceNew =
 
   if (!projectId) {
     projectId = randomUUID();
-    const folderName = basename(targetAbs);
-    const parentName = basename(dirname(targetAbs));
-    const cleanHint = String(titleHint || '').trim();
-    const inferredMain = inferMainRepoFromWorktreePath(targetAbs);
-    const isSubWt = options.isMain === false || Boolean(inferredMain) || isWorktreePathPattern(targetAbs);
-    const repoTag = String(options.mainRepoName || (inferredMain ? basename(inferredMain) : '')).trim();
-
-    let projName = '';
-    if (isSubWt) {
-      const prefix = options.isConflict ? '⚡' : '🌿';
-      const coreName = (cleanHint && cleanHint !== folderName)
-        ? `${folderName} (${cleanHint})`
-        : (cleanHint || folderName);
-      projName = (repoTag && !coreName.includes(repoTag))
-        ? `${prefix} ${coreName} · ${repoTag}`
-        : `${prefix} ${coreName}`;
-    } else {
-      projName = `${parentName}/${folderName}`;
-    }
-
     await callAntigravityLs('exa.language_server_pb.LanguageServerService/CreateProject', {
       project: {
         id: projectId,
-        name: projName,
+        name: expectedProjName,
         projectResources: {
           resources: [
             {
@@ -653,7 +655,7 @@ async function pruneOrphanWorktreeProjects() {
     const resources = proj?.projectResources?.resources || [];
     if (!resources.length) continue;
     const paths = resources
-      .map((r) => r?.gitFolder?.folderUri || r?.folder?.folderUri || '')
+      .map((r) => r?.gitFolder?.folderUri || r?.folder?.folderUri || r?.folderUri || r?.uri || '')
       .filter(Boolean)
       .map((u) => {
         try { return resolve(uriToPath(u)); } catch { return ''; }
@@ -704,7 +706,7 @@ async function deleteWorkspaceProjectAndConversations(wtPath, mainRepoRoot) {
   for (const proj of projects) {
     const resources = proj?.projectResources?.resources || [];
     const hit = resources.some((r) => {
-      const uri = r?.gitFolder?.folderUri || r?.folder?.folderUri || '';
+      const uri = r?.gitFolder?.folderUri || r?.folder?.folderUri || r?.folderUri || r?.uri || '';
       if (!uri) return false;
       try {
         return samePath(uriToPath(uri), targetAbs);
@@ -2623,16 +2625,40 @@ app.api('/api/worktree/remove', async (data) => {
       return { ok: false, error: `受保护分支 ${effectiveBranch} 不允许删除远端分支` };
     }
 
-    // 删除分支前的未推送提交拦截
-    if (!force && (deleteBranch || deleteRemote) && effectiveBranch && !PROTECTED_REMOTE_BRANCHES.has(effectiveBranch)) {
-      const unpushed = targetWtInfo?.unpushedCount || 0;
-      if (unpushed > 0) {
-        return {
-          ok: false,
-          needForce: true,
-          reason: 'unpushed',
-          error: `分支 ${effectiveBranch} 仍有 ${unpushed} 个未推送提交，为防止丢代码已拦截，请先推送或点击「强制移除」`,
-        };
+    // 判断待删本地分支是否已安全合入主干或当前 HEAD（避免主工作区停在旧分支时 git branch -d 误拦）
+    let isMergedToMainOrHead = Boolean(targetWtInfo?.isMergedToMain);
+    if ((deleteBranch || deleteRemote) && effectiveBranch && !PROTECTED_REMOTE_BRANCHES.has(effectiveBranch)) {
+      if (!isMergedToMainOrHead) {
+        const mainBase = await detectMainBaseRef(mainRepoRoot).catch(() => ({ ref: '' }));
+        if (mainBase.ref) {
+          isMergedToMainOrHead = await runGit(mainRepoRoot, ['merge-base', '--is-ancestor', effectiveBranch, mainBase.ref])
+            .then(() => true)
+            .catch(() => false);
+        }
+        if (!isMergedToMainOrHead) {
+          isMergedToMainOrHead = await runGit(mainRepoRoot, ['merge-base', '--is-ancestor', effectiveBranch, 'HEAD'])
+            .then(() => true)
+            .catch(() => false);
+        }
+      }
+      if (!force) {
+        const unpushed = targetWtInfo?.unpushedCount || 0;
+        if (unpushed > 0) {
+          return {
+            ok: false,
+            needForce: true,
+            reason: 'unpushed',
+            error: `分支 ${effectiveBranch} 仍有 ${unpushed} 个未推送提交，为防止丢代码已拦截，请先推送或点击「强制移除」`,
+          };
+        }
+        if (!isMergedToMainOrHead) {
+          return {
+            ok: false,
+            needForce: true,
+            reason: 'unmerged',
+            error: `分支 ${effectiveBranch} 尚未合入主干，直接删除可能丢失提交，请确认后点击「强移+强删本地」`,
+          };
+        }
       }
     }
 
@@ -2674,11 +2700,13 @@ app.api('/api/worktree/remove', async (data) => {
     let branchMsg = '';
     if ((deleteBranch || deleteRemote) && effectiveBranch && !PROTECTED_REMOTE_BRANCHES.has(effectiveBranch)) {
       try {
-        await runGit(mainRepoRoot, ['branch', force ? '-D' : '-d', effectiveBranch]);
+        await runGit(mainRepoRoot, ['branch', (force || isMergedToMainOrHead) ? '-D' : '-d', effectiveBranch]);
         branchMsg = `并删除本地分支 ${effectiveBranch}`;
       } catch (bErr) {
         if (!force && /not fully merged/i.test(bErr.message || '')) {
           branchMsg = `（注意：本地分支 ${effectiveBranch} 尚未合入主干，已安全保留）`;
+        } else {
+          branchMsg = `（删除本地分支 ${effectiveBranch} 失败：${bErr.message || '未知错误'}）`;
         }
       }
       if (deleteRemote) {
@@ -2697,10 +2725,13 @@ app.api('/api/worktree/remove', async (data) => {
       }
     }
 
-    const sessionCleanup = await deleteWorkspaceProjectAndConversations(wtPath, mainRepoRoot).catch(() => ({
-      deletedProjectIds: [],
-      deletedConversationIds: [],
-    }));
+    const sessionCleanup = await deleteWorkspaceProjectAndConversations(wtPath, mainRepoRoot).catch((err) => {
+      console.error('[git-branches] cleanup project failed:', err?.message || err);
+      return {
+        deletedProjectIds: [],
+        deletedConversationIds: [],
+      };
+    });
 
     const nextWs = mainRepoRoot;
     const state = await getRepoState(nextWs);

@@ -3198,7 +3198,7 @@
                 wtPath,
               };
               refreshListsUI();
-              showToast(res.reason === 'unpushed' ? res.error : '该工作树有未提交更改，可点击「强制移除」确认删除', 'err');
+              showToast((res.reason === 'unpushed' || res.reason === 'unmerged') ? res.error : '该工作树有未提交更改，可点击「强制移除」确认删除', 'err');
               return;
             }
             if (res?.ok) {
