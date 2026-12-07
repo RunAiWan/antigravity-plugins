@@ -22,6 +22,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -293,17 +294,35 @@ console.log('\n--- 环境依赖检查 ---');
 const hasGit = checkCmd('git');
 let hasPy = hasPython3();
 console.log(`${hasGit ? '✅' : '⚠️ '} Git: ${hasGit ? '已就绪' : '未检测到 git，请先安装 Git 并加入 PATH'}`);
-if (!hasPy) {
-  console.log('⚠️  Python 3: 未检测到，正在尝试自动安装...');
-  hasPy = tryAutoInstallPython3();
+if (hasPy) {
+  console.log('✅ Python 3: 已就绪（终端插件可用）');
+} else {
+  console.log('⚠️  Python 3: 未检测到');
+  console.log('   用途说明：仅「ghostty-terminal 侧边栏内嵌终端」需要用 Python 3 调用系统 ConPTY/PTY 桥接默认终端；');
+  console.log('             「git-branches 分支/Worktree 管理」与 Antigravity 自带底部终端均不依赖 Python。');
+  let shouldInstallPy = args.has('--with-python');
+  if (!shouldInstallPy && process.stdin.isTTY) {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      const answer = await rl.question('   是否现在自动安装 Python 3？(y/N): ');
+      shouldInstallPy = /^y(es)?$/i.test(answer.trim());
+    } finally {
+      rl.close();
+    }
+  }
+  if (shouldInstallPy) {
+    hasPy = tryAutoInstallPython3();
+    console.log(
+      `${hasPy ? '✅' : '⚠️ '} Python 3: ${
+        hasPy
+          ? '已就绪（终端插件可用）'
+          : '自动安装未完成（请通过 Microsoft Store / python.org 手动安装 Python 3 并勾选 Add to PATH）'
+      }`
+    );
+  } else {
+    console.log('ℹ️  已跳过安装 Python 3（不影响 git-branches 使用，后续需要内嵌终端时再安装即可）。');
+  }
 }
-console.log(
-  `${hasPy ? '✅' : '⚠️ '} Python 3: ${
-    hasPy
-      ? '已就绪（终端插件可用）'
-      : '自动安装未完成（Windows 请通过 Microsoft Store / python.org 手动安装 Python 3 并勾选 Add to PATH）'
-  }`
-);
 
 const relaunched = winRestartExe ? relaunchWinAntigravity(winRestartExe) : false;
 if (relaunched) {
