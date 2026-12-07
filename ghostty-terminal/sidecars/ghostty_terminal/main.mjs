@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -27,12 +27,46 @@ function findInPath(cmd) {
   return '';
 }
 
+function isRealPythonBin(binPath) {
+  if (!binPath || !existsSync(binPath)) return false;
+  if (process.platform === 'win32' && binPath.toLowerCase().includes('\\microsoft\\windowsapps\\')) return false;
+  try {
+    execFileSync(binPath, ['--version'], { stdio: 'ignore', timeout: 3000, windowsHide: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function findWinInstalledPython() {
+  const roots = [
+    process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Programs', 'Python') : '',
+    process.env.ProgramFiles ? join(process.env.ProgramFiles) : '',
+    'C:\\',
+  ].filter(Boolean);
+  for (const root of roots) {
+    try {
+      if (!existsSync(root)) continue;
+      const entries = readdirSync(root, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && /^Python3\d+$/i.test(d.name))
+        .sort((a, b) => b.name.localeCompare(a.name));
+      for (const d of entries) {
+        const exe = join(root, d.name, 'python.exe');
+        if (isRealPythonBin(exe)) return exe;
+      }
+    } catch {}
+  }
+  return '';
+}
+
 function findPythonBin() {
   if (process.platform === 'win32') {
     for (const cmd of ['python3', 'python']) {
       const found = findInPath(cmd);
-      if (found) return found;
+      if (isRealPythonBin(found)) return found;
     }
+    const installed = findWinInstalledPython();
+    if (installed) return installed;
     return 'python';
   }
   return findInPath('python3') || findInPath('python') || 'python3';
