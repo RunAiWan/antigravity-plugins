@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -449,7 +449,11 @@ function unlinkWorktreeNodeModulesSymlinks(wtPath, modsName = '') {
     try {
       const st = lstatSync(target);
       if (st.isSymbolicLink()) {
-        unlinkSync(target);
+        try {
+          unlinkSync(target);
+        } catch {
+          rmdirSync(target);
+        }
       }
     } catch {}
   }
@@ -868,6 +872,24 @@ function openWorktreeTarget(worktreePath, target = 'finder') {
   });
 }
 
+function findMrScriptPath(repoRoot) {
+  const defaultPath = join(repoRoot, 'scripts', 'create-mr-batch.js');
+  if (existsSync(defaultPath)) return defaultPath;
+  try {
+    const pkgPath = join(repoRoot, 'package.json');
+    if (existsSync(pkgPath)) {
+      const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8'));
+      const mrCmd = String(pkg?.scripts?.mr || '').trim();
+      const m = mrCmd.match(/(?:^|\s)node\s+["']?([^\s"']+\.(?:js|mjs|cjs))["']?/i);
+      if (m && m[1]) {
+        const resolved = isAbsolute(m[1]) ? m[1] : resolve(repoRoot, m[1]);
+        if (existsSync(resolved)) return resolved;
+      }
+    }
+  } catch {}
+  return '';
+}
+
 function detectMrModsName(repoRoot, submodules = []) {
   // 1. 优先从传入的 Git 子模块列表中动态识别已存在的子包目录
   const fromSubmodule = submodules.find((s) => s?.path && existsSync(join(repoRoot, s.path)));
@@ -1136,7 +1158,7 @@ async function getRepoState(workspaceInput, prevEtag = '') {
     logStdout: logRes.stdout,
   });
 
-  const mrScriptPath = join(repoRoot, 'scripts', 'create-mr-batch.js');
+  const mrScriptPath = findMrScriptPath(repoRoot);
   const modsName = detectMrModsName(repoRoot, submodulesRaw);
   const mainRepoRoot = worktrees[0]?.path || repoRoot;
   const mainRepoName = basename(mainRepoRoot);
@@ -1163,7 +1185,7 @@ async function getRepoState(workspaceInput, prevEtag = '') {
     worktrees,
     isMerging,
     mergeMessage,
-    hasMrScript: existsSync(mrScriptPath),
+    hasMrScript: Boolean(mrScriptPath),
     hasMods: Boolean(modsName),
     modsName,
     submodules: submodulesRaw.map(({ rawStatus, ...rest }) => rest),
@@ -1348,20 +1370,44 @@ function loadCandidateModels() {
   return list.slice(0, 8);
 }
 
+function killChildTree(child) {
+  if (!child || !child.pid) return;
+  if (process.platform === 'win32') {
+    try {
+      execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
+    } catch {}
+  }
+  try { child.kill('SIGKILL'); } catch {}
+}
+
 function runClaudePrompt(prompt, cwd, timeoutMs = 20000, model = '', onSpawn = null) {
   return new Promise((resolve, reject) => {
     const bin = findClaudeBin();
     const args = ['-p', '--no-session-persistence', '--tools', '', '--effort', 'low'];
     if (model) args.push('--model', model);
-    const child = spawn(bin, args, {
-      cwd,
-      shell: process.platform === 'win32',
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        PATH: buildExtraPath(),
-      },
-    });
+    const spawnEnv = {
+      ...process.env,
+      PATH: buildExtraPath(),
+    };
+    let child;
+    if (process.platform === 'win32' && !/\.exe$/i.test(bin)) {
+      const quoteWinArg = (s) => `"${String(s).replace(/"/g, '\\"')}"`;
+      const cmdLine = [quoteWinArg(bin), ...args.map(quoteWinArg)].join(' ');
+      child = spawn('cmd.exe', ['/d', '/s', '/c', `"${cmdLine}"`], {
+        cwd,
+        windowsVerbatimArguments: true,
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: spawnEnv,
+      });
+    } else {
+      child = spawn(bin, args, {
+        cwd,
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: spawnEnv,
+      });
+    }
     if (typeof onSpawn === 'function') {
       try { onSpawn(child); } catch {}
     }
@@ -1372,7 +1418,7 @@ function runClaudePrompt(prompt, cwd, timeoutMs = 20000, model = '', onSpawn = n
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      try { child.kill('SIGKILL'); } catch {}
+      killChildTree(child);
       reject(new Error(msg));
     };
     const timer = setTimeout(() => failFast('AI 请求超时（模型未及时响应）'), timeoutMs);
@@ -2015,12 +2061,18 @@ function openUrlInBrowser(url) {
 }
 
 async function runGlab(cwd, args, timeoutMs = 30000) {
-  const bin = process.platform === 'win32' ? 'glab.exe' : (existsSync('/opt/homebrew/bin/glab') ? '/opt/homebrew/bin/glab' : 'glab');
+  const bin = process.platform === 'win32' ? 'glab' : (existsSync('/opt/homebrew/bin/glab') ? '/opt/homebrew/bin/glab' : 'glab');
   return new Promise((resolve) => {
     execFile(
       bin,
       args,
-      { cwd, timeout: timeoutMs, env: { ...process.env, PATH: buildExtraPath() }, windowsHide: true },
+      {
+        cwd,
+        timeout: timeoutMs,
+        shell: process.platform === 'win32',
+        env: { ...process.env, PATH: buildExtraPath() },
+        windowsHide: true,
+      },
       (err, stdout, stderr) => {
         resolve({
           ok: !err,
@@ -2555,6 +2607,7 @@ function spawnMrJob({ repoRoot, scriptPath, pkg, sourceBranch, targets, autoMerg
 
   const child = spawn(process.execPath, args, {
     cwd: repoRoot,
+    windowsHide: true,
     stdio: ['pipe', 'pipe', 'pipe'],
     env: {
       ...process.env,
@@ -2639,7 +2692,7 @@ function spawnMrJob({ repoRoot, scriptPath, pkg, sourceBranch, targets, autoMerg
   job.timer = setTimeout(() => {
     if (!job.running) return;
     job.output += '\n[超时] 脚本运行超过 180 秒已终止\n';
-    try { child.kill('SIGKILL'); } catch {}
+    killChildTree(child);
     job.running = false;
     job.code = -1;
   }, 180000);
@@ -2656,9 +2709,9 @@ function spawnMrJob({ repoRoot, scriptPath, pkg, sourceBranch, targets, autoMerg
 app.api('/api/create-mr/start', async (data) => {
   try {
     const repoRoot = await resolveRepoRoot(data.workspace);
-    const scriptPath = join(repoRoot, 'scripts', 'create-mr-batch.js');
-    if (!existsSync(scriptPath)) {
-      return { ok: false, error: '当前仓库未找到 scripts/create-mr-batch.js' };
+    const scriptPath = findMrScriptPath(repoRoot);
+    if (!scriptPath) {
+      return { ok: false, error: '当前仓库未找到 MR 批量脚本' };
     }
     const curState = await getRepoState(repoRoot);
     if (curState.detached || !curState.currentBranch) {
@@ -3853,7 +3906,7 @@ app.api('/api/ai-resolve-cancel', async (data) => {
       job.cancelled = true;
       job.status = 'cancelled';
       job.finishedAt = Date.now();
-      try { job.child?.kill('SIGKILL'); } catch {}
+      try { if (job.child) killChildTree(job.child); } catch {}
     }
     return { ok: true };
   } catch (err) {

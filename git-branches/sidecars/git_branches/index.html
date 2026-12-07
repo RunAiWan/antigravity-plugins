@@ -2001,7 +2001,7 @@
           .join('')}</select>`;
         $('wsSelect').addEventListener('change', (e) => switchWorkspace(e.target.value));
       } else {
-        const name = state.repo?.repoName || (state.activeWorkspace ? decodeURIComponent(state.activeWorkspace).split('/').filter(Boolean).pop() : '未打开工作区');
+        const name = state.repo?.repoName || (state.activeWorkspace ? normalizeWsPath(state.activeWorkspace, false).split('/').filter(Boolean).pop() : '未打开工作区');
         wrap.innerHTML = `<span class="repo-name" title="${escapeHtml(state.repo?.repoRoot || '')}">${escapeHtml(name)}</span>`;
       }
     }
@@ -2116,6 +2116,9 @@
             : '当前正在合并（存在冲突），请先解决冲突或中止合并');
       renderAiResolveState();
       $('btnToggleMr').classList.toggle('hidden', !repo.hasMrScript);
+      if (!repo.hasMrScript) {
+        $('mrBox')?.classList.add('hidden');
+      }
       $('mrPkgSelect').classList.toggle('hidden', !repo.hasMods);
       const modsOpt = $('mrPkgSelect').querySelector('option[value="mods"]');
       if (modsOpt) modsOpt.textContent = repo.modsName ? `子包 (${repo.modsName})` : '子包';
