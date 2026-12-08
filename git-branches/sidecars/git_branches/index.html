@@ -862,6 +862,73 @@
       font-weight: 600;
       box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gb-danger) 50%, transparent);
     }
+    .gb-more-menu {
+      min-width: 196px;
+      max-width: 260px;
+      padding: 5px;
+      border-radius: 8px;
+      transform-origin: top right;
+      animation: gb-pop-in 0.14s var(--gb-ease);
+    }
+    .gb-more-menu .ctx-item {
+      padding: 6px 9px;
+      gap: 8px;
+    }
+    .gb-more-menu .ctx-item.primary.is-confirming {
+      background: color-mix(in srgb, var(--gb-primary) 18%, transparent);
+      color: var(--gb-primary-text);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gb-primary) 48%, transparent);
+    }
+    .gb-more-menu .ctx-item:disabled {
+      cursor: not-allowed;
+    }
+    .gb-more-menu .ctx-item:disabled:not(.is-loading) {
+      opacity: 0.42;
+      pointer-events: none;
+    }
+    .gb-more-menu .ctx-item.is-loading {
+      cursor: wait;
+      opacity: 1;
+      background: color-mix(in srgb, var(--gb-primary) 14%, transparent);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gb-primary) 42%, transparent);
+    }
+    .gb-more-menu .ctx-item.danger.is-loading {
+      background: color-mix(in srgb, var(--gb-danger) 16%, transparent);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gb-danger) 46%, transparent);
+    }
+    .gb-more-menu .ctx-item.is-loading .ctx-item-left svg {
+      display: none;
+    }
+    .gb-more-menu .ctx-item.is-loading .ctx-item-left::before {
+      content: "";
+      display: inline-block;
+      width: 12px;
+      height: 12px;
+      border: 1.8px solid currentColor;
+      border-right-color: transparent;
+      border-radius: 50%;
+      animation: gb-spin 0.65s linear infinite;
+      flex-shrink: 0;
+    }
+    .ctx-item-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+    .ctx-item-left svg {
+      flex-shrink: 0;
+      opacity: 0.82;
+    }
+    @keyframes gb-pop-in {
+      from { opacity: 0; transform: translateY(-4px) scale(0.97); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .btn-more.is-open {
+      color: var(--gb-primary-text);
+      border-color: color-mix(in srgb, var(--gb-primary) 42%, transparent);
+      background: color-mix(in srgb, var(--gb-primary) 12%, transparent);
+    }
 
     .search-input {
       width: 100%;
@@ -2844,14 +2911,10 @@
                 <button class="btn btn-sm btn-primary" data-act="ask-confirm-fetch-merge" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="先拉取 ${escapeHtml(b.upstream)} 最新代码并合并到当前分支，无冲突则自动推送">拉并合并</button>
                 <button class="btn btn-sm" data-act="cancel-pending">取消</button>`;
             } else {
-              const isProtected = ['master', 'main', 'uat', 'test', 'demo', 'stage', 'pre_prod'].includes(b.name);
-              const needsPush = !isProtected && (b.ahead > 0 || !b.upstream || b.gone);
               actionsHtml = `
                 ${hasRemoteTrack ? `<button class="btn btn-sm btn-primary" data-act="ask-fetch-merge" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="选择仅拉取更新或拉取并合并到当前分支">拉取</button>` : ''}
                 <button class="btn btn-sm" data-act="checkout" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="切换到分支 ${escapeHtml(b.name)}">切换</button>
-                <button class="btn btn-sm" data-act="wt-from-local" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="用此分支新建独立工作树目录（不影响当前分支）">+树</button>
-                ${needsPush ? `<button class="btn btn-sm btn-green" data-act="ask-push-branch" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="${b.ahead > 0 ? `推送 ${b.ahead} 个提交到远端` : `发布并推送 ${escapeHtml(b.name)} 到远端`}">${b.ahead > 0 ? `推↑${b.ahead}` : '推送'}</button>` : ''}
-                <button class="btn btn-sm btn-danger" data-act="ask-del" ${wsAttr} data-branch="${escapeHtml(b.name)}" title="删除分支">删</button>`;
+                <button class="btn btn-sm btn-more" data-act="open-branch-menu" data-menu-kind="local" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-ahead="${b.ahead || 0}" data-upstream="${escapeHtml(b.upstream || '')}" data-gone="${b.gone ? '1' : '0'}" title="更多操作（+树、推送、删除）">更多</button>`;
             }
             const trackParts = [];
             if (b.behind > 0) {
@@ -2909,9 +2972,7 @@
                  <button class="btn btn-sm" data-act="cancel-pending">取消</button>`
               : `<button class="btn btn-sm btn-primary" data-act="ask-fetch-merge" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="选择仅拉取或拉取并合并到当前分支">拉取</button>
                  <button class="btn btn-sm" data-act="checkout-remote" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="检出该远程分支到本地并跟踪">检出</button>
-                 <button class="btn btn-sm" data-act="branch-from" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="基于此远程分支新建分支">+分支</button>
-                 <button class="btn btn-sm" data-act="wt-from-remote" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="基于此远程分支一键新建独立工作树">+树</button>
-                 ${!isProtectedRemote ? `<button class="btn btn-sm btn-danger" data-act="ask-del-remote-only" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="删除远程分支 ${escapeHtml(b.name)}">删</button>` : ''}`;
+                 <button class="btn btn-sm btn-more" data-act="open-branch-menu" data-menu-kind="remote" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-protected="${isProtectedRemote ? '1' : '0'}" title="更多操作（+分支、+树、删除）">更多</button>`;
             return `<div class="item">
               <div class="item-main">
                 <div class="item-name" title="${escapeHtml(b.name)}"><span class="item-name-text">${escapeHtml(b.name)}</span></div>
@@ -4257,6 +4318,10 @@
         const targetWs = btn.dataset.workspace || state.activeWorkspace;
         const isMain = targetWs === state.activeWorkspace;
 
+        if (act === 'open-branch-menu') {
+          window.__gbToggleBranchMenu?.(btn);
+          return;
+        }
         if (act === 'wt-toggle-create') {
           toggleWtForm(!state.wtFormOpen);
           return;
@@ -5119,8 +5184,164 @@
       }
     });
 
-    // File context menu (right-click on conflict / changed files)
+    // Branch more menu & File context menu
     (() => {
+      const branchMenu = document.createElement('div');
+      branchMenu.id = 'branchMoreMenu';
+      branchMenu.className = 'ctx-menu gb-more-menu hidden';
+      document.body.appendChild(branchMenu);
+
+      let activeAnchorBtn = null;
+      let menuBusy = false;
+
+      function hideBranchMenu(force = false) {
+        if (menuBusy && !force) return;
+        branchMenu.classList.add('hidden');
+        if (activeAnchorBtn) {
+          activeAnchorBtn.classList.remove('is-open');
+          activeAnchorBtn = null;
+        }
+      }
+
+      const menuIcons = {
+        tree: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>',
+        push: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>',
+        branch: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
+        trash: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>',
+      };
+
+      window.__gbToggleBranchMenu = (btn) => {
+        if (menuBusy) return;
+        if (activeAnchorBtn === btn && !branchMenu.classList.contains('hidden')) {
+          hideBranchMenu();
+          return;
+        }
+        hideBranchMenu();
+
+        const kind = btn.dataset.menuKind || 'local';
+        const branch = btn.dataset.branch || '';
+        const ws = btn.dataset.workspace || state.activeWorkspace;
+        const ahead = Number(btn.dataset.ahead || 0);
+        const upstream = btn.dataset.upstream || '';
+        const gone = btn.dataset.gone === '1';
+        const isProtectedRemote = btn.dataset.protected === '1';
+
+        const wsAttr = `data-workspace="${escapeHtml(ws)}"`;
+        const bAttr = `data-branch="${escapeHtml(branch)}"`;
+        const rows = [];
+
+        if (kind === 'local') {
+          const isProtected = ['master', 'main', 'uat', 'test', 'demo', 'stage', 'pre_prod'].includes(branch);
+          const needsPush = !isProtected && (ahead > 0 || !upstream || gone);
+          rows.push(`<button class="ctx-item" data-act="wt-from-local" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.tree}<span>基于此新建工作树</span></span><span class="ctx-sub">+树</span></button>`);
+          if (needsPush) {
+            rows.push(`<button class="ctx-item primary" data-act="push-branch" ${wsAttr} ${bAttr} data-confirm-label="再次点击确认推送"><span class="ctx-item-left">${menuIcons.push}<span class="ctx-label">${ahead > 0 ? `推送 ${ahead} 个提交` : '推送到远端'}</span></span><span class="ctx-sub">${ahead > 0 ? `↑${ahead}` : 'Push'}</span></button>`);
+          }
+          rows.push('<div class="ctx-sep"></div>');
+          rows.push(`<button class="ctx-item danger" data-act="confirm-del" ${wsAttr} ${bAttr} data-confirm-label="再次点击确认仅删本地"><span class="ctx-item-left">${menuIcons.trash}<span class="ctx-label">仅删除本地分支</span></span></button>`);
+          if (!isProtected) {
+            rows.push(`<button class="ctx-item danger" data-act="confirm-del-remote" ${wsAttr} ${bAttr} data-confirm-label="再次点击确认删本地+远程"><span class="ctx-item-left">${menuIcons.trash}<span class="ctx-label">删除本地及远程分支</span></span></button>`);
+          }
+        } else if (kind === 'remote') {
+          rows.push(`<button class="ctx-item" data-act="branch-from" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.branch}<span>基于此新建分支</span></span><span class="ctx-sub">+分支</span></button>`);
+          rows.push(`<button class="ctx-item" data-act="wt-from-remote" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.tree}<span>基于此新建工作树</span></span><span class="ctx-sub">+树</span></button>`);
+          if (!isProtectedRemote) {
+            rows.push('<div class="ctx-sep"></div>');
+            rows.push(`<button class="ctx-item danger" data-act="confirm-del-remote-only" ${wsAttr} ${bAttr} data-confirm-label="再次点击确认删除远程分支"><span class="ctx-item-left">${menuIcons.trash}<span class="ctx-label">删除远程分支</span></span></button>`);
+          }
+        }
+
+        branchMenu.innerHTML = rows.join('');
+        branchMenu.classList.remove('hidden');
+        btn.classList.add('is-open');
+        activeAnchorBtn = btn;
+
+        const rect = btn.getBoundingClientRect();
+        const menuRect = branchMenu.getBoundingClientRect();
+        const pad = 8;
+        const left = Math.max(pad, Math.min(rect.right - menuRect.width, window.innerWidth - menuRect.width - pad));
+        const spaceBelow = window.innerHeight - rect.bottom - pad;
+        const top = spaceBelow >= menuRect.height + 4
+          ? rect.bottom + 4
+          : Math.max(pad, rect.top - menuRect.height - 4);
+        branchMenu.style.left = `${left}px`;
+        branchMenu.style.top = `${top}px`;
+      };
+
+      const SYNC_MENU_ACTS = new Set(['wt-from-local', 'wt-from-remote', 'branch-from']);
+      const LOADING_LABEL_MAP = {
+        'push-branch': '正在推送到远端...',
+        'confirm-del': '正在删除本地分支...',
+        'confirm-del-remote': '正在删除本地及远程分支...',
+        'confirm-del-remote-only': '正在删除远程分支...',
+      };
+
+      branchMenu.addEventListener('click', async (e) => {
+        const itemBtn = e.target.closest('button[data-act]');
+        if (!itemBtn || menuBusy) return;
+        e.stopPropagation();
+        const confirmLabel = itemBtn.dataset.confirmLabel || '';
+        if (confirmLabel && !itemBtn.classList.contains('is-confirming')) {
+          branchMenu.querySelectorAll('.ctx-item.is-confirming').forEach((other) => {
+            other.classList.remove('is-confirming');
+            const lbl = other.querySelector('.ctx-label');
+            if (lbl && other.dataset.origLabel) lbl.textContent = other.dataset.origLabel;
+          });
+          const lbl = itemBtn.querySelector('.ctx-label');
+          if (lbl) {
+            itemBtn.dataset.origLabel = lbl.textContent || '';
+            lbl.textContent = confirmLabel;
+          }
+          itemBtn.classList.add('is-confirming');
+          return;
+        }
+
+        const act = itemBtn.dataset.act || '';
+        if (SYNC_MENU_ACTS.has(act)) {
+          hideBranchMenu(true);
+          handleRepoContainerClick({
+            target: itemBtn,
+            stopPropagation() {},
+          });
+          return;
+        }
+
+        // 异步操作保持面板展开并展示 loading，待执行完毕后再关闭
+        menuBusy = true;
+        branchMenu.querySelectorAll('button[data-act]').forEach((b) => {
+          b.disabled = true;
+        });
+        itemBtn.classList.remove('is-confirming');
+        itemBtn.classList.add('is-loading');
+        const labelEl = itemBtn.querySelector('.ctx-label') || itemBtn.querySelector('.ctx-item-left > span:last-child');
+        if (labelEl) {
+          labelEl.textContent = LOADING_LABEL_MAP[act] || '正在处理...';
+        }
+        const subEl = itemBtn.querySelector('.ctx-sub');
+        if (subEl) subEl.textContent = '';
+
+        try {
+          await handleRepoContainerClick({
+            target: itemBtn,
+            stopPropagation() {},
+          });
+        } finally {
+          menuBusy = false;
+          hideBranchMenu(true);
+        }
+      });
+
+      document.addEventListener('click', (e) => {
+        if (!menuBusy && !branchMenu.contains(e.target) && !e.target.closest('button[data-act="open-branch-menu"]')) {
+          hideBranchMenu();
+        }
+      });
+      window.addEventListener('scroll', () => hideBranchMenu(), true);
+      window.addEventListener('resize', () => hideBranchMenu());
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') hideBranchMenu();
+      });
+
       const menu = document.createElement('div');
       menu.id = 'fileContextMenu';
       menu.className = 'ctx-menu hidden';
