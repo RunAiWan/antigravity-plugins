@@ -139,6 +139,25 @@
       color: #fff;
     }
 
+    .gt-tab-port {
+      display: inline-flex;
+      align-items: center;
+      padding: 0 5px;
+      height: 16px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #63e2b7;
+      background: rgba(99, 226, 183, 0.14);
+      border: 1px solid rgba(99, 226, 183, 0.34);
+      transition: background-color 0.16s var(--gt-ease), border-color 0.16s var(--gt-ease);
+    }
+
+    .gt-tab-port:hover {
+      background: rgba(99, 226, 183, 0.25);
+      border-color: #63e2b7;
+    }
+
     .gt-actions {
       display: flex;
       align-items: center;
@@ -460,6 +479,30 @@
         label.textContent = `${tab.title} #${tab.seq}`;
         el.appendChild(label);
 
+        if (Array.isArray(tab.urls) && tab.urls.length > 0 && !tab.exited) {
+          const primaryUrl = tab.urls[0];
+          let portText = '';
+          try {
+            const u = new URL(primaryUrl);
+            if (u.port) portText = `:${u.port}`;
+          } catch {}
+          if (portText) {
+            const portBadge = document.createElement('span');
+            portBadge.className = 'gt-tab-port';
+            portBadge.textContent = portText;
+            portBadge.title = `点击在系统浏览器打开 ${primaryUrl}` + (tab.urls.length > 1 ? `\n其他地址:\n${tab.urls.slice(1).join('\n')}` : '');
+            portBadge.addEventListener('click', (e) => {
+              e.stopPropagation();
+              apiPost('/api/term/open-url', { url: primaryUrl }).then((res) => {
+                if (!res?.ok) window.open(primaryUrl, '_blank', 'noopener');
+              }).catch(() => {
+                window.open(primaryUrl, '_blank', 'noopener');
+              });
+            });
+            el.appendChild(portBadge);
+          }
+        }
+
         const close = document.createElement('span');
         close.className = 'gt-tab-close';
         close.textContent = '×';
@@ -600,6 +643,7 @@
         seq: sessionMeta.seq,
         title: sessionMeta.title,
         cwd: sessionMeta.cwd,
+        urls: Array.isArray(sessionMeta.urls) ? sessionMeta.urls : [],
         cursor: 0,
         exited: Boolean(sessionMeta.exited),
         term,
@@ -689,8 +733,26 @@
             }
             if (Array.isArray(res.chunks) && res.chunks.length) {
               hideBootLoading();
-              for (const b64 of res.chunks) {
-                tab.term.write(base64ToBytes(b64));
+              if (res.chunks.length === 1) {
+                tab.term.write(base64ToBytes(res.chunks[0]));
+              } else {
+                const decoded = res.chunks.map(base64ToBytes);
+                const totalLen = decoded.reduce((sum, arr) => sum + arr.length, 0);
+                const merged = new Uint8Array(totalLen);
+                let offset = 0;
+                for (const arr of decoded) {
+                  merged.set(arr, offset);
+                  offset += arr.length;
+                }
+                tab.term.write(merged);
+              }
+            }
+            if (Array.isArray(res.urls)) {
+              const prevKey = (tab.urls || []).join('|');
+              const nextKey = res.urls.join('|');
+              if (prevKey !== nextKey) {
+                tab.urls = res.urls;
+                renderTabs();
               }
             }
             if (typeof res.cursor === 'number') {
@@ -739,6 +801,16 @@
     async function closeTab(id) {
       const tab = state.tabs.get(id);
       if (!tab) return;
+      if (!tab.exited && !(tab.closeConfirmUntil && Date.now() < tab.closeConfirmUntil)) {
+        try {
+          const chk = await apiGet(`/api/term/check-busy?id=${encodeURIComponent(id)}`);
+          if (chk?.busy) {
+            tab.closeConfirmUntil = Date.now() + 2500;
+            showToast('该终端仍有服务在运行，2.5 秒内再点一次 × 确认关闭');
+            return;
+          }
+        } catch {}
+      }
       tab.disposed = true;
       clearTimeout(tab.flushTimer);
       try { tab.pollController?.abort(); } catch {}

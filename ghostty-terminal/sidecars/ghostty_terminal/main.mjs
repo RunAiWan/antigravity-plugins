@@ -181,6 +181,58 @@ function notifyWaiters(session) {
   }
 }
 
+const ANSI_RE = /\x1B\[[0-?]*[ -/]*[@-~]|\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)/g;
+const SERVICE_URL_RE = /https?:\/\/(?:[a-zA-Z0-9.-]+|\[[^\]]+\]):\d{2,5}(?:\/[^\s"'`<>()[\]{}]*)?/gi;
+
+function extractServiceUrls(session, base64Data) {
+  if (!base64Data) return;
+  let text = '';
+  try {
+    text = Buffer.from(base64Data, 'base64').toString('utf-8').replace(ANSI_RE, '');
+  } catch {
+    return;
+  }
+  const matches = text.match(SERVICE_URL_RE);
+  if (!matches) return;
+  for (const raw of matches) {
+    const cleaned = raw
+      .replace(/[.,;:!?]+$/, '')
+      .replace(/\/\/(?:0\.0\.0\.0|\[::\]):/, '//localhost:');
+    if (!cleaned || /lazy-compilation/i.test(cleaned)) continue;
+    if (/\.(?:js|css|map|png|jpe?g|svg|woff2?|ico)(?:$|\?)/i.test(cleaned)) continue;
+    let parsed;
+    try {
+      parsed = new URL(cleaned);
+    } catch {
+      continue;
+    }
+    if (!parsed.port) continue;
+    const normalized = parsed.origin + (parsed.pathname === '/' ? '/' : parsed.pathname);
+    const sameHost = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+    const existingIdx = session.urls.findIndex((u) => {
+      try {
+        const pu = new URL(u);
+        return pu.port === parsed.port && (pu.hostname === parsed.hostname || (sameHost && (pu.hostname === 'localhost' || pu.hostname === '127.0.0.1')));
+      } catch {
+        return false;
+      }
+    });
+    if (existingIdx !== -1) {
+      session.urls.splice(existingIdx, 1);
+    }
+    session.urls.unshift(normalized);
+  }
+  // 优先展示自定义本地域名，其次 localhost/127.0.0.1，最多保留 4 条
+  session.urls.sort((a, b) => {
+    const aLocal = /^https?:\/\/(?:localhost|127\.0\.0\.1):/i.test(a) ? 1 : 0;
+    const bLocal = /^https?:\/\/(?:localhost|127\.0\.0\.1):/i.test(b) ? 1 : 0;
+    return aLocal - bLocal;
+  });
+  if (session.urls.length > 4) {
+    session.urls.length = 4;
+  }
+}
+
 function pushChunk(session, base64Data) {
   session.chunks.push(base64Data);
   session.cursor += 1;
@@ -189,6 +241,7 @@ function pushChunk(session, base64Data) {
     session.chunks.splice(0, drop);
     session.baseCursor += drop;
   }
+  extractServiceUrls(session, base64Data);
   notifyWaiters(session);
 }
 
@@ -211,6 +264,7 @@ async function createSession({ workspace, conversationId, cols = 80, rows = 24 }
     cwd,
     cwdIdentity,
     conversationId: conversationId || '',
+    urls: [],
     proc,
     chunks: [],
     baseCursor: 0,
@@ -303,6 +357,7 @@ app.api('/api/term/list', async (data) => {
       seq: s.seq,
       title: s.title,
       cwd: s.cwd,
+      urls: s.urls || [],
       cursor: s.cursor,
       exited: s.exited,
       exitCode: s.exitCode,
@@ -326,6 +381,7 @@ app.api('/api/term/create', async (data) => {
       seq: s.seq,
       title: s.title,
       cwd: s.cwd,
+      urls: s.urls || [],
       cursor: s.cursor,
       exited: s.exited,
     },
@@ -361,9 +417,38 @@ app.api('/api/term/poll', async (data) => {
     ok: true,
     chunks,
     cursor: session.cursor,
+    urls: session.urls || [],
     exited: session.exited,
     exitCode: session.exitCode,
   };
+}, 'GET');
+
+function execLines(cmd, args) {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { timeout: 1500 }, (err, stdout) => {
+      if (err) return resolve([]);
+      resolve(String(stdout || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
+    });
+  });
+}
+
+async function checkSessionBusy(session) {
+  if (!session || session.exited || !session.proc?.pid) return false;
+  if (process.platform === 'win32') return false;
+  const shells = await execLines('pgrep', ['-P', String(session.proc.pid)]);
+  if (!shells.length) return false;
+  for (const shPid of shells) {
+    const children = await execLines('pgrep', ['-P', shPid]);
+    if (children.length > 0) return true;
+  }
+  return false;
+}
+
+app.api('/api/term/check-busy', async (data) => {
+  const session = sessions.get(String(data.id || ''));
+  if (!session || session.exited) return { ok: true, busy: false };
+  const busy = await checkSessionBusy(session);
+  return { ok: true, busy };
 }, 'GET');
 
 app.api('/api/term/input', async (data) => {

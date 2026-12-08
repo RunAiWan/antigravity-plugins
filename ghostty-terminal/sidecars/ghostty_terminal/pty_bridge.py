@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 
 if os.name != "nt":
     import fcntl
@@ -29,6 +30,54 @@ def set_winsize(fd, rows, cols):
 def emit(obj):
     sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
     sys.stdout.flush()
+
+
+class BufferedEmitter:
+    """Coalesces bursty PTY output chunks (16ms or 32KB) to reduce IPC/UI overhead."""
+
+    def __init__(self, interval=0.016, max_bytes=32768):
+        self.interval = interval
+        self.max_bytes = max_bytes
+        self._buf = bytearray()
+        self._lock = threading.Lock()
+        self._timer = None
+        self._closed = False
+
+    def _cancel_timer(self):
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+
+    def flush(self):
+        with self._lock:
+            self._cancel_timer()
+            if not self._buf:
+                return
+            payload = bytes(self._buf)
+            self._buf.clear()
+        emit({"type": "out", "data": base64.b64encode(payload).decode("ascii")})
+
+    def push(self, data):
+        if not data:
+            return
+        should_flush = False
+        with self._lock:
+            if self._closed:
+                return
+            self._buf.extend(data)
+            if len(self._buf) >= self.max_bytes:
+                should_flush = True
+            elif self._timer is None:
+                self._timer = threading.Timer(self.interval, self.flush)
+                self._timer.daemon = True
+                self._timer.start()
+        if should_flush:
+            self.flush()
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+        self.flush()
 
 
 def pick_windows_shell():
@@ -241,6 +290,7 @@ def run_windows_conpty(cwd, cols, rows):
     t = threading.Thread(target=stdin_reader, daemon=True)
     t.start()
 
+    emitter = BufferedEmitter()
     try:
         buf = (ctypes.c_byte * 16384)()
         bytes_read = DWORD(0)
@@ -248,9 +298,9 @@ def run_windows_conpty(cwd, cols, rows):
             ok_read = kernel32.ReadFile(out_read, buf, 16384, ctypes.byref(bytes_read), None)
             if not ok_read or bytes_read.value == 0:
                 break
-            chunk = bytes(buf[: bytes_read.value])
-            emit({"type": "out", "data": base64.b64encode(chunk).decode("ascii")})
+            emitter.push(bytes(buf[: bytes_read.value]))
     finally:
+        emitter.close()
         stop_event.set()
         try:
             kernel32.ClosePseudoConsole(h_pc)
@@ -421,6 +471,7 @@ def main():
     t = threading.Thread(target=stdin_reader, daemon=True)
     t.start()
 
+    emitter = BufferedEmitter()
     try:
         while not stop_event.is_set():
             rlist, _, _ = select.select([master_fd], [], [], 0.1)
@@ -431,7 +482,7 @@ def main():
                     break
                 if not data:
                     break
-                emit({"type": "out", "data": base64.b64encode(data).decode("ascii")})
+                emitter.push(data)
             if proc.poll() is not None:
                 # drain remaining output
                 while True:
@@ -442,11 +493,12 @@ def main():
                         data = os.read(master_fd, 16384)
                         if not data:
                             break
-                        emit({"type": "out", "data": base64.b64encode(data).decode("ascii")})
+                        emitter.push(data)
                     except OSError:
                         break
                 break
     finally:
+        emitter.close()
         try:
             os.close(master_fd)
         except Exception:
