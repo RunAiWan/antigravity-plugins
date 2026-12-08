@@ -382,7 +382,6 @@
       <div class="gt-actions">
         <button class="gt-btn gt-btn-update" id="btnPluginUpdate" title="发现插件新版本，点击一键更新">新版本</button>
         <button class="gt-btn gt-btn-icon" id="btnNewTab" title="新建终端">+</button>
-        <button class="gt-btn" id="btnClear" title="清空当前终端屏幕">清屏</button>
         <button class="gt-btn gt-btn-danger" id="btnStop" title="终止当前标签页运行中的进程 (Ctrl+C)">终止</button>
         <div class="gt-ext-group">
           <select class="gt-select" id="extTermSelect" title="选择外部终端"></select>
@@ -837,13 +836,6 @@
     }
 
     document.getElementById('btnNewTab').addEventListener('click', createNewTab);
-    document.getElementById('btnClear').addEventListener('click', () => {
-      const tab = state.tabs.get(state.activeId);
-      if (tab) {
-        tab.term.clear();
-        tab.term.focus();
-      }
-    });
     document.getElementById('btnStop').addEventListener('click', async () => {
       const tab = state.tabs.get(state.activeId);
       if (!tab) return;
