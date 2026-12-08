@@ -1189,12 +1189,133 @@ async function initWorktreeSubmodules(mainRepoRoot, wtPath) {
   }
 }
 
-function openWorktreeTarget(worktreePath, target = 'finder') {
+function findExecutableInPath(names = []) {
+  const pathDirs = String(process.env.PATH || '').split(delimiter).filter(Boolean);
+  const exts = process.platform === 'win32' ? ['.cmd', '.exe', '.bat', ''] : [''];
+  for (const dir of pathDirs) {
+    for (const name of names) {
+      for (const ext of exts) {
+        const full = join(dir, name.endsWith(ext) ? name : `${name}${ext}`);
+        if (existsSync(full)) return full;
+      }
+    }
+  }
+  return '';
+}
+
+function detectInstalledIdes() {
+  if (process.platform === 'darwin') {
+    const appRoots = ['/Applications', join(homedir(), 'Applications')];
+    const candidates = [
+      { id: 'antigravity', name: 'Antigravity', apps: ['Antigravity.app'] },
+      { id: 'antigravity-ide', name: 'Antigravity IDE', apps: ['Antigravity IDE.app'] },
+      { id: 'antigravity-code', name: 'Antigravity Code', apps: ['Antigravity Code.app'] },
+      { id: 'cursor', name: 'Cursor', apps: ['Cursor.app'] },
+      { id: 'vscode', name: 'VS Code', apps: ['Visual Studio Code.app'] },
+      { id: 'vscode-insiders', name: 'VS Code Insiders', apps: ['Visual Studio Code - Insiders.app'] },
+      { id: 'trae', name: 'Trae', apps: ['Trae.app'] },
+      { id: 'windsurf', name: 'Windsurf', apps: ['Windsurf.app'] },
+      { id: 'kiro', name: 'Kiro', apps: ['Kiro.app'] },
+      { id: 'zed', name: 'Zed', apps: ['Zed.app'] },
+      { id: 'webstorm', name: 'WebStorm', apps: ['WebStorm.app'] },
+      { id: 'idea', name: 'IntelliJ IDEA', apps: ['IntelliJ IDEA.app', 'IntelliJ IDEA CE.app'] },
+      { id: 'pycharm', name: 'PyCharm', apps: ['PyCharm.app', 'PyCharm CE.app'] },
+      { id: 'goland', name: 'GoLand', apps: ['GoLand.app'] },
+      { id: 'fleet', name: 'Fleet', apps: ['Fleet.app'] },
+      { id: 'sublime', name: 'Sublime Text', apps: ['Sublime Text.app'] },
+      { id: 'xcode', name: 'Xcode', apps: ['Xcode.app'] },
+    ];
+    const found = [];
+    for (const item of candidates) {
+      let matchedPath = '';
+      for (const root of appRoots) {
+        for (const appName of item.apps) {
+          const full = join(root, appName);
+          if (existsSync(full)) {
+            matchedPath = full;
+            break;
+          }
+        }
+        if (matchedPath) break;
+      }
+      if (matchedPath) found.push({ id: item.id, name: item.name, path: matchedPath });
+    }
+    return found;
+  }
+
+  const localPrograms = process.platform === 'win32' ? join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'Programs') : '';
+  const candidates = [
+    { id: 'antigravity', name: 'Antigravity', bins: ['antigravity', 'agy'], winPaths: ['Antigravity/Antigravity.exe'] },
+    { id: 'cursor', name: 'Cursor', bins: ['cursor'], winPaths: ['cursor/Cursor.exe'] },
+    { id: 'vscode', name: 'VS Code', bins: ['code'], winPaths: ['Microsoft VS Code/Code.exe'] },
+    { id: 'vscode-insiders', name: 'VS Code Insiders', bins: ['code-insiders'], winPaths: ['Microsoft VS Code Insiders/Code - Insiders.exe'] },
+    { id: 'trae', name: 'Trae', bins: ['trae'], winPaths: ['Trae/Trae.exe'] },
+    { id: 'windsurf', name: 'Windsurf', bins: ['windsurf'], winPaths: ['Windsurf/Windsurf.exe'] },
+    { id: 'kiro', name: 'Kiro', bins: ['kiro'], winPaths: ['Kiro/Kiro.exe'] },
+    { id: 'zed', name: 'Zed', bins: ['zed'], winPaths: [] },
+    { id: 'webstorm', name: 'WebStorm', bins: ['webstorm', 'webstorm64'], winPaths: [] },
+    { id: 'idea', name: 'IntelliJ IDEA', bins: ['idea', 'idea64'], winPaths: [] },
+    { id: 'fleet', name: 'Fleet', bins: ['fleet'], winPaths: ['Fleet/Fleet.exe'] },
+    { id: 'sublime', name: 'Sublime Text', bins: ['subl'], winPaths: [] },
+  ];
+  const found = [];
+  for (const item of candidates) {
+    let binPath = findExecutableInPath(item.bins);
+    if (!binPath && localPrograms && Array.isArray(item.winPaths)) {
+      for (const rel of item.winPaths) {
+        const full = join(localPrograms, rel);
+        if (existsSync(full)) {
+          binPath = full;
+          break;
+        }
+      }
+    }
+    if (binPath) found.push({ id: item.id, name: item.name, path: binPath });
+  }
+  return found;
+}
+
+function openWorktreeTarget(worktreePath, target = 'finder', ideId = '') {
   return new Promise((resolveOpen, rejectOpen) => {
     if (!worktreePath || !existsSync(worktreePath)) {
       return rejectOpen(new Error('工作树目录不存在'));
     }
     const absPath = resolve(worktreePath);
+    if (target === 'ide') {
+      const ides = detectInstalledIdes();
+      if (!ides.length) {
+        return rejectOpen(new Error('未检测到已安装的 IDE'));
+      }
+      const chosen = (ideId && ides.find((i) => i.id === ideId)) || ides[0];
+      if (process.platform === 'darwin') {
+        execFile('open', ['-a', chosen.path, absPath], (err) => (err ? rejectOpen(err) : resolveOpen(`已在 ${chosen.name} 中打开`)));
+      } else if (process.platform === 'win32') {
+        let settled = false;
+        const done = (msg) => {
+          if (!settled) {
+            settled = true;
+            resolveOpen(msg);
+          }
+        };
+        const child = /\.(cmd|bat)$/i.test(chosen.path)
+          ? spawn('cmd.exe', ['/d', '/s', '/c', `"${chosen.path}" "${absPath}"`], { detached: true, stdio: 'ignore', windowsHide: true })
+          : spawn(chosen.path, [absPath], { detached: true, stdio: 'ignore', windowsHide: true });
+        child.on('error', (err) => {
+          if (!settled) {
+            settled = true;
+            rejectOpen(err);
+          }
+        });
+        child.unref();
+        setTimeout(() => done(`已在 ${chosen.name} 中打开`), 180);
+      } else {
+        const child = spawn(chosen.path, [absPath], { detached: true, stdio: 'ignore' });
+        child.on('error', (err) => rejectOpen(err));
+        child.unref();
+        setTimeout(() => resolveOpen(`已在 ${chosen.name} 中打开`), 180);
+      }
+      return;
+    }
     if (target === 'terminal') {
       if (process.platform === 'darwin') {
         const app = existsSync('/Applications/Ghostty.app') ? 'Ghostty' : 'Terminal';
@@ -3852,11 +3973,16 @@ app.api('/api/worktree/link-deps', async (data) => {
   }
 }, 'POST');
 
+app.api('/api/ides', async () => {
+  return { ok: true, ides: detectInstalledIdes() };
+}, 'GET');
+
 app.api('/api/worktree/open', async (data) => {
   try {
     const wtPath = String(data.worktreePath || '').trim();
     const target = String(data.target || 'editor').trim();
-    const message = await openWorktreeTarget(wtPath, target);
+    const ideId = String(data.ideId || '').trim();
+    const message = await openWorktreeTarget(wtPath, target, ideId);
     return { ok: true, message };
   } catch (err) {
     return { ok: false, error: err.message };

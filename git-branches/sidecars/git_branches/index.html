@@ -1625,6 +1625,7 @@
         </div>
         <div class="quick-btns">
           <button class="btn btn-sm hidden" id="btnBackMainWt" data-tip="一键切回主工作区及其会话窗口">🏠 回主区</button>
+          <button class="btn btn-sm" id="btnOpenIde" data-tip="选择本地已安装的 IDE 打开当前工作区目录">打开 IDE ▾</button>
           <button class="btn btn-amber btn-sm" id="btnQuickStash" title="一键 Stash 贮藏当前所有改动（含未跟踪文件）">Stash</button>
           <button class="btn btn-primary btn-sm" id="btnToggleCreate" title="在当前工作区原地新建并切换本地分支（不新建工作树目录）">+ 新分支</button>
         </div>
@@ -3044,6 +3045,7 @@
               ${canFinishConflict ? `<button class="btn btn-sm btn-green" data-act="wt-ask-conflict-finish" data-wt-path="${escapeHtml(wt.path)}" data-target-env="${escapeHtml(wt.conflictTarget.targetEnv)}" data-tip="推送合并结果到 origin/${escapeHtml(wt.conflictTarget.targetEnv)} 并销毁临时工作树（需二次确认）">推送至 ${escapeHtml(wt.conflictTarget.targetEnv)} 并销毁</button>` : ''}
               ${!wt.isActive && wt.exists ? `<button class="btn btn-sm btn-primary" data-act="switch-workspace" data-workspace="${escapeHtml(wt.path)}" data-tip="切入此工作树并自动切换/创建对应会话窗口">切入</button>` : ''}
               ${wt.exists ? `<button class="btn btn-sm" data-act="wt-new-session" data-wt-path="${escapeHtml(wt.path)}" data-branch="${escapeHtml(wt.branch || '')}" data-tip="为该工作树新建一个 Antigravity 会话窗口">+会话</button>` : ''}
+              ${wt.exists ? `<button class="btn btn-sm" data-act="wt-open-ide" data-wt-path="${escapeHtml(wt.path)}" data-tip="选择本地已安装的 IDE 打开该工作树目录">IDE ▾</button>` : ''}
               ${wt.exists ? `<button class="btn btn-sm" data-act="wt-open" data-wt-path="${escapeHtml(wt.path)}" data-target="terminal" data-tip="在终端中打开该目录">终端</button>` : ''}
               ${wt.exists ? `<button class="btn btn-sm" data-act="wt-open" data-wt-path="${escapeHtml(wt.path)}" data-target="finder" data-tip="${folderBtnTip}">${folderBtnLabel}</button>` : ''}
               ${!wt.isMain && wt.exists && !wt.hasNodeModules ? `<button class="btn btn-sm btn-green" data-act="wt-link-deps" data-wt-path="${escapeHtml(wt.path)}" data-tip="零拷贝/硬链克隆主仓库 node_modules（0 额外空间，免 npm install）">克隆依赖</button>` : ''}
@@ -4498,6 +4500,9 @@
             res = await apiPost('/api/stage', { workspace: targetWs, action: map[act], file });
           } else if (act === 'stash-pop' || act === 'stash-apply' || act === 'stash-drop') {
             res = await apiPost('/api/stash', { workspace: targetWs, action: act.replace('stash-', ''), ref });
+          } else if (act === 'wt-open-ide') {
+            if (window.__gbShowIdePicker) window.__gbShowIdePicker(btn, btn.dataset.wtPath || '');
+            return;
           } else if (act === 'wt-open') {
             res = await apiPost('/api/worktree/open', {
               worktreePath: btn.dataset.wtPath || '',
@@ -5214,6 +5219,99 @@
         if (e.key === 'Escape') hideMenu();
       });
       $('listContainer').addEventListener('scroll', hideMenu);
+    })();
+
+    // IDE picker dropdown for opening current workspace or any worktree
+    (() => {
+      const ideMenu = document.createElement('div');
+      ideMenu.id = 'idePickerMenu';
+      ideMenu.className = 'ctx-menu hidden';
+      document.body.appendChild(ideMenu);
+
+      let cachedIdes = null;
+      let targetPath = '';
+
+      function hideIdeMenu() {
+        ideMenu.classList.add('hidden');
+        targetPath = '';
+      }
+
+      async function loadIdes() {
+        if (Array.isArray(cachedIdes)) return cachedIdes;
+        const res = await apiGet('/api/ides');
+        if (res?.ok && Array.isArray(res.ides)) {
+          cachedIdes = res.ides;
+          return cachedIdes;
+        }
+        return [];
+      }
+
+      async function showIdePicker(anchorEl, dirPath) {
+        const wsPath = String(dirPath || state.activeWorkspace || '').trim();
+        if (!wsPath) return showToast('当前工作区路径为空', 'err');
+        if (!ideMenu.classList.contains('hidden') && targetPath === wsPath) {
+          hideIdeMenu();
+          return;
+        }
+        targetPath = wsPath;
+        const ides = await loadIdes();
+        if (!ides.length) {
+          hideIdeMenu();
+          return showToast('未检测到已安装的 IDE', 'err');
+        }
+        const preferred = localStorage.getItem('gb_preferred_ide') || '';
+        ideMenu.innerHTML = ides.map((ide) => {
+          const isPref = ide.id === preferred;
+          return `<button class="ctx-item${isPref ? ' primary' : ''}" data-ide-id="${escapeHtml(ide.id)}"><span>${escapeHtml(ide.name)}</span>${isPref ? '<span class="ctx-sub">上次使用</span>' : ''}</button>`;
+        }).join('');
+        ideMenu.classList.remove('hidden');
+
+        const rect = anchorEl.getBoundingClientRect();
+        const menuRect = ideMenu.getBoundingClientRect();
+        const pad = 8;
+        const left = Math.min(Math.max(pad, rect.right - menuRect.width), window.innerWidth - menuRect.width - pad);
+        const top = rect.bottom + 4 + menuRect.height <= window.innerHeight - pad
+          ? rect.bottom + 4
+          : Math.max(pad, rect.top - menuRect.height - 4);
+        ideMenu.style.left = `${left}px`;
+        ideMenu.style.top = `${top}px`;
+      }
+
+      window.__gbShowIdePicker = showIdePicker;
+
+      const topBtn = $('btnOpenIde');
+      if (topBtn) {
+        topBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          showIdePicker(topBtn, state.activeWorkspace);
+        });
+      }
+
+      ideMenu.addEventListener('click', async (e) => {
+        const btn = e.target.closest('.ctx-item');
+        if (!btn || !targetPath) return;
+        const ideId = btn.dataset.ideId || '';
+        const wsPath = targetPath;
+        hideIdeMenu();
+        if (ideId) localStorage.setItem('gb_preferred_ide', ideId);
+        const res = await apiPost('/api/worktree/open', {
+          worktreePath: wsPath,
+          target: 'ide',
+          ideId,
+        });
+        if (res?.ok) showToast(res.message || '已在 IDE 中打开', 'ok');
+        else showToast(res?.error || '打开 IDE 失败', 'err');
+      });
+
+      document.addEventListener('mousedown', (e) => {
+        if (!ideMenu.classList.contains('hidden') && !ideMenu.contains(e.target) && !e.target.closest('#btnOpenIde, [data-act="wt-open-ide"]')) {
+          hideIdeMenu();
+        }
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') hideIdeMenu();
+      });
+      $('listContainer').addEventListener('scroll', hideIdeMenu);
     })();
 
     (function initPluginUpdater() {
