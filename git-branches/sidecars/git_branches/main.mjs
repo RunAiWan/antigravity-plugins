@@ -715,6 +715,86 @@ async function cloneDirZeroCopyTree(srcRoot, dstRoot) {
   return { mode: fileMode || 'hardlink' };
 }
 
+const activeDepsClones = new Map();
+
+function wtPathKey(p) {
+  const norm = resolve(String(p || '')).normalize('NFC');
+  return process.platform === 'win32' ? norm.toLowerCase() : norm;
+}
+
+function cancelActiveDepsClone(wtPath) {
+  const key = wtPathKey(wtPath);
+  const job = activeDepsClones.get(key);
+  if (job) {
+    job.cancelled = true;
+    activeDepsClones.delete(key);
+  }
+}
+
+async function evictDirInBackground(target, trashParentDir = '') {
+  if (!target) return;
+  try {
+    const st = lstatSync(fsPath(target));
+    if (st.isSymbolicLink()) {
+      removeSymlinkSync(target);
+      return;
+    }
+  } catch {
+    return;
+  }
+  const baseParent = trashParentDir || dirname(target);
+  const trashPath = join(baseParent, `.gb-trash-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+  try {
+    await renameWithRetry(target, trashPath);
+    // 后台异步彻底清理，不阻塞创建/移除工作树
+    removeDirFast(trashPath).catch(() => {});
+    return;
+  } catch {
+    await removeDirFast(target);
+  }
+}
+
+async function stageCloneNodeModules(src, stagingParentDir) {
+  if (!existsSync(src)) return { ok: false, tmpDst: '', mode: '' };
+  mkdirSync(stagingParentDir, { recursive: true });
+  const tmpDst = join(stagingParentDir, `.gb-nm-clone-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+  let clonedMode = '';
+  try {
+    if (process.platform === 'darwin') {
+      const ok = await cloneDirDarwinCow(src, tmpDst);
+      if (ok) {
+        clonedMode = 'cow';
+        await evictDirInBackground(join(tmpDst, '.cache'), stagingParentDir);
+      }
+    } else if (process.platform === 'linux') {
+      const ok = await cloneDirLinuxCow(src, tmpDst);
+      if (ok) {
+        clonedMode = 'cow';
+        await evictDirInBackground(join(tmpDst, '.cache'), stagingParentDir);
+      }
+    }
+
+    if (!clonedMode) {
+      await removeDirFast(tmpDst);
+      const res = await cloneDirZeroCopyTree(src, tmpDst);
+      clonedMode = res.mode;
+    }
+
+    try {
+      writeFileSync(
+        fsPath(join(tmpDst, '.gb-deps-meta.json')),
+        JSON.stringify({ mode: clonedMode, source: src, createdAt: new Date().toISOString() }),
+        'utf-8'
+      );
+    } catch {}
+
+    return { ok: true, tmpDst, mode: clonedMode };
+  } catch {
+    await evictDirInBackground(tmpDst, stagingParentDir);
+    return { ok: false, tmpDst: '', mode: '' };
+  }
+}
+
 async function cloneSingleNodeModules(src, dst, { preferSymlink = false, upgradeSymlink = false } = {}) {
   if (!existsSync(src)) return { ok: false, mode: '', upgraded: false };
   const linkType = process.platform === 'win32' ? 'junction' : 'dir';
@@ -739,52 +819,27 @@ async function cloneSingleNodeModules(src, dst, { preferSymlink = false, upgrade
     }
   }
 
-  const tmpDst = join(dirname(dst), `.gb-nm-clone-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
-  let clonedMode = '';
-  try {
-    if (process.platform === 'darwin') {
-      const ok = await cloneDirDarwinCow(src, tmpDst);
-      if (ok) {
-        clonedMode = 'cow';
-        await removeDirFast(join(tmpDst, '.cache'));
-      }
-    } else if (process.platform === 'linux') {
-      const ok = await cloneDirLinuxCow(src, tmpDst);
-      if (ok) {
-        clonedMode = 'cow';
-        await removeDirFast(join(tmpDst, '.cache'));
-      }
-    }
-
-    if (!clonedMode) {
-      await removeDirFast(tmpDst);
-      const res = await cloneDirZeroCopyTree(src, tmpDst);
-      clonedMode = res.mode;
-    }
-
+  const stagingParent = dirname(dst);
+  const staged = await stageCloneNodeModules(src, stagingParent);
+  if (staged.ok && staged.tmpDst) {
     try {
-      writeFileSync(
-        fsPath(join(tmpDst, '.gb-deps-meta.json')),
-        JSON.stringify({ mode: clonedMode, source: src, createdAt: new Date().toISOString() }),
-        'utf-8'
-      );
-    } catch {}
-
-    if (existingIsSymlink) {
-      removeSymlinkSync(dst);
+      if (existingIsSymlink) {
+        removeSymlinkSync(dst);
+      }
+      await renameWithRetry(staged.tmpDst, dst);
+      return { ok: true, mode: staged.mode, upgraded: existingIsSymlink };
+    } catch {
+      await evictDirInBackground(staged.tmpDst, stagingParent);
     }
-    await renameWithRetry(tmpDst, dst);
-    return { ok: true, mode: clonedMode, upgraded: existingIsSymlink };
-  } catch {
-    await removeDirFast(tmpDst);
-    if (!pathEntryExists(dst)) {
-      try {
-        symlinkSync(src, dst, linkType);
-        return { ok: true, mode: 'symlink', upgraded: false };
-      } catch {}
-    }
-    return { ok: false, mode: '', upgraded: false };
   }
+
+  if (!pathEntryExists(dst)) {
+    try {
+      symlinkSync(src, dst, linkType);
+      return { ok: true, mode: 'symlink', upgraded: false };
+    } catch {}
+  }
+  return { ok: false, mode: '', upgraded: false };
 }
 
 async function linkSharedNodeModules(mainRepoRoot, wtPath, modsName = '', options = {}) {
@@ -824,10 +879,12 @@ async function linkSharedNodeModules(mainRepoRoot, wtPath, modsName = '', option
 
 async function cleanupWorktreeDepsAndLinks(wtPath, mainRepoRoot, modsName = '') {
   if (!wtPath || !mainRepoRoot || samePath(wtPath, mainRepoRoot)) return;
+  cancelActiveDepsClone(wtPath);
+  const trashParent = dirname(wtPath);
   const nmTargets = [join(wtPath, 'node_modules')];
   if (modsName) nmTargets.push(join(wtPath, modsName, 'node_modules'));
   for (const target of nmTargets) {
-    await removeDirFast(target);
+    await evictDirInBackground(target, trashParent);
   }
   for (const d of LOCAL_SYMLINK_DIRS) {
     const target = join(wtPath, d);
@@ -1576,6 +1633,7 @@ async function getWorktreesState(repoRoot) {
         hasNodeModules,
         isNodeModulesSymlink,
         nodeModulesMode,
+        depsCloning: activeDepsClones.has(wtPathKey(wt.path)),
         unpushedCount,
         isMergedToMain,
         isMerging,
@@ -1669,7 +1727,7 @@ async function getRepoState(workspaceInput, prevEtag = '') {
     hash.update('\0').update(sub.rawStatus);
   }
   for (const wt of worktrees) {
-    hash.update('\0').update(`${wt.path}|${wt.branch}|${wt.shortHash}|${wt.changesCount}|${wt.conflictsCount}|${wt.unpushedCount}|${wt.isMergedToMain ? 1 : 0}|${wt.isMerging ? 1 : 0}|${wt.hasNodeModules ? 1 : 0}|${wt.nodeModulesMode || ''}|${wt.prunable ? 1 : 0}|${wt.conflictTarget?.targetEnv || ''}`);
+    hash.update('\0').update(`${wt.path}|${wt.branch}|${wt.shortHash}|${wt.changesCount}|${wt.conflictsCount}|${wt.unpushedCount}|${wt.isMergedToMain ? 1 : 0}|${wt.isMerging ? 1 : 0}|${wt.hasNodeModules ? 1 : 0}|${wt.nodeModulesMode || ''}|${wt.depsCloning ? 1 : 0}|${wt.prunable ? 1 : 0}|${wt.conflictTarget?.targetEnv || ''}`);
   }
   const etag = hash.digest('hex').slice(0, 16);
 
@@ -3563,6 +3621,29 @@ app.api('/api/worktree/create', async (data) => {
       return { ok: false, error: '请选择要检出的分支' };
     }
 
+    const slugSource = customDir || (mode === 'new-branch' ? newBranch : (base || 'detach'));
+    const wtPath = resolveAutoWorktreePath(mainRepoRoot, slugSource);
+    const wtParentDir = dirname(wtPath);
+    mkdirSync(wtParentDir, { recursive: true });
+
+    // 提前并行启动 node_modules 零拷贝/硬链克隆，与 git fetch / worktree add / submodule 重叠执行（macOS 零额外耗时）
+    const mainModules = join(mainRepoRoot, 'node_modules');
+    let parallelCloneJob = null;
+    if (linkDeps && existsSync(mainModules)) {
+      parallelCloneJob = {
+        cancelled: false,
+        promise: stageCloneNodeModules(mainModules, wtParentDir),
+      };
+    }
+    const abortParallelClone = () => {
+      if (!parallelCloneJob) return;
+      parallelCloneJob.cancelled = true;
+      parallelCloneJob.promise
+        .then((r) => { if (r?.tmpDst) evictDirInBackground(r.tmpDst, wtParentDir); })
+        .catch(() => {});
+      parallelCloneJob = null;
+    };
+
     if (fetchFirst && base) {
       const isRemoteBase = await runGit(repoRoot, ['show-ref', '--verify', '--quiet', `refs/remotes/${base}`])
         .then(() => true)
@@ -3571,14 +3652,11 @@ app.api('/api/worktree/create', async (data) => {
         try {
           await fetchRemoteBranch(repoRoot, base);
         } catch (fetchErr) {
+          abortParallelClone();
           return { ok: false, error: `拉取最新 ${base} 失败：${fetchErr.message}` };
         }
       }
     }
-
-    const slugSource = customDir || (mode === 'new-branch' ? newBranch : (base || 'detach'));
-    const wtPath = resolveAutoWorktreePath(mainRepoRoot, slugSource);
-    mkdirSync(dirname(wtPath), { recursive: true });
 
     let args = [];
     let label = '';
@@ -3609,6 +3687,7 @@ app.api('/api/worktree/create', async (data) => {
           if (existsLocal) {
             const occupied = worktrees.find((w) => w.branch === localName);
             if (occupied) {
+              abortParallelClone();
               return { ok: false, error: `分支 ${localName} 已在工作树「${occupied.name}」中检出，请直接切入或使用游离/新建分支模式` };
             }
             // 尝试将本地同名分支快进至最新远端
@@ -3622,6 +3701,7 @@ app.api('/api/worktree/create', async (data) => {
       } else {
         const occupied = worktrees.find((w) => w.branch === base);
         if (occupied) {
+          abortParallelClone();
           return { ok: false, error: `分支 ${base} 已在工作树「${occupied.name}」中检出，请直接切入或使用游离/新建分支模式` };
         }
         args = ['worktree', 'add', wtPath, base];
@@ -3641,6 +3721,7 @@ app.api('/api/worktree/create', async (data) => {
     try {
       await runGit(mainRepoRoot, args, 60000);
     } catch (createErr) {
+      abortParallelClone();
       if (stashedCarry) {
         await runGit(repoRoot, ['stash', 'pop']).catch(() => {});
       }
@@ -3649,10 +3730,72 @@ app.api('/api/worktree/create', async (data) => {
 
     await initWorktreeSubmodules(mainRepoRoot, wtPath).catch(() => {});
 
-    let depsRes = { count: 0, mode: '' };
+    let depsRes = { count: 0, mode: '', cloningInBackground: false };
     if (linkDeps) {
       const modsName = detectMrModsName(mainRepoRoot, []);
-      depsRes = await linkSharedNodeModules(mainRepoRoot, wtPath, modsName);
+      ensureExcludeNodeModules(mainRepoRoot, modsName);
+      const wtModules = join(wtPath, 'node_modules');
+      const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+
+      const applyStagedRoot = async (staged) => {
+        if (!staged || parallelCloneJob?.cancelled || !existsSync(wtPath)) {
+          if (staged?.tmpDst) evictDirInBackground(staged.tmpDst, wtParentDir);
+          return { ok: false, mode: '' };
+        }
+        if (staged.ok && staged.tmpDst && !pathEntryExists(wtModules)) {
+          try {
+            await renameWithRetry(staged.tmpDst, wtModules);
+            return { ok: true, mode: staged.mode };
+          } catch {
+            evictDirInBackground(staged.tmpDst, wtParentDir);
+          }
+        }
+        if (!pathEntryExists(wtModules) && existsSync(mainModules)) {
+          try {
+            symlinkSync(mainModules, wtModules, linkType);
+            return { ok: true, mode: 'symlink' };
+          } catch {}
+        }
+        return { ok: false, mode: '' };
+      };
+
+      if (parallelCloneJob) {
+        const raceRes = await Promise.race([
+          parallelCloneJob.promise.then((staged) => ({ done: true, staged })),
+          new Promise((r) => setTimeout(() => r({ done: false }), 1500)),
+        ]);
+        if (raceRes.done) {
+          const applied = await applyStagedRoot(raceRes.staged);
+          if (applied.ok) {
+            depsRes.count += 1;
+            depsRes.mode = applied.mode;
+          }
+        } else {
+          // Windows NTFS 等大目录硬链耗时较长时转后台完成，避免阻塞创建响应
+          const jobRef = parallelCloneJob;
+          const key = wtPathKey(wtPath);
+          activeDepsClones.set(key, jobRef);
+          depsRes.cloningInBackground = true;
+          jobRef.promise
+            .then(async (staged) => {
+              await applyStagedRoot(staged);
+              if (modsName && !jobRef.cancelled && existsSync(join(mainRepoRoot, modsName, 'node_modules'))) {
+                await cloneSingleNodeModules(join(mainRepoRoot, modsName, 'node_modules'), join(wtPath, modsName, 'node_modules'));
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              if (activeDepsClones.get(key) === jobRef) activeDepsClones.delete(key);
+            });
+        }
+      }
+      if (!depsRes.cloningInBackground && modsName && existsSync(join(mainRepoRoot, modsName, 'node_modules')) && existsSync(join(wtPath, modsName))) {
+        const subRes = await cloneSingleNodeModules(join(mainRepoRoot, modsName, 'node_modules'), join(wtPath, modsName, 'node_modules'));
+        if (subRes.ok) {
+          depsRes.count += 1;
+          if (!depsRes.mode) depsRes.mode = subRes.mode;
+        }
+      }
     }
     syncLocalEnvAndAiConfigs(mainRepoRoot, wtPath);
 
@@ -3676,13 +3819,15 @@ app.api('/api/worktree/create', async (data) => {
     }
 
     const state = await getRepoState(repoRoot);
-    const depsTip = depsRes.count > 0
-      ? (depsRes.mode === 'cow'
-        ? '（已零拷贝克隆 node_modules）'
-        : depsRes.mode === 'hardlink'
-          ? '（已硬链克隆 node_modules）'
-          : '（已软链共享 node_modules）')
-      : '';
+    const depsTip = depsRes.cloningInBackground
+      ? '（正在后台零拷贝/硬链克隆 node_modules）'
+      : depsRes.count > 0
+        ? (depsRes.mode === 'cow'
+          ? '（已零拷贝克隆 node_modules）'
+          : depsRes.mode === 'hardlink'
+            ? '（已硬链克隆 node_modules）'
+            : '（已软链共享 node_modules）')
+        : '';
     return {
       ok: true,
       message: `已创建工作树 ${basename(wtPath)} [${label}]${depsTip}${autoDetachedTip}${carryTip}`,

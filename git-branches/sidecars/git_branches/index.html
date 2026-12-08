@@ -2991,7 +2991,9 @@
             badges.push('<span class="badge badge-green" title="该分支提交已合入主干，可安全清理">✅ 已合入主干</span>');
           }
           if (!wt.isMain && wt.exists) {
-            if (!wt.hasNodeModules) {
+            if (wt.depsCloning) {
+              badges.push('<span class="badge badge-blue" title="正在后台零拷贝/硬链克隆主仓库 node_modules，完成后自动切换为就绪状态">⏳ 克隆依赖中...</span>');
+            } else if (!wt.hasNodeModules) {
               badges.push('<span class="badge badge-amber">未装依赖</span>');
             } else if (wt.isNodeModulesSymlink || wt.nodeModulesMode === 'symlink') {
               badges.push('<span class="badge badge-amber" title="旧软链共享模式可能导致 Webpack 5 热更新/懒编译卡死，建议点击「转克隆」修复">⚠️ 软链依赖</span>');
@@ -3048,7 +3050,7 @@
               ${wt.exists ? `<button class="btn btn-sm" data-act="wt-open-ide" data-wt-path="${escapeHtml(wt.path)}" data-tip="选择本地已安装的 IDE 打开该工作树目录">IDE ▾</button>` : ''}
               ${wt.exists ? `<button class="btn btn-sm" data-act="wt-open" data-wt-path="${escapeHtml(wt.path)}" data-target="terminal" data-tip="在终端中打开该目录">终端</button>` : ''}
               ${wt.exists ? `<button class="btn btn-sm" data-act="wt-open" data-wt-path="${escapeHtml(wt.path)}" data-target="finder" data-tip="${folderBtnTip}">${folderBtnLabel}</button>` : ''}
-              ${!wt.isMain && wt.exists && !wt.hasNodeModules ? `<button class="btn btn-sm btn-green" data-act="wt-link-deps" data-wt-path="${escapeHtml(wt.path)}" data-tip="零拷贝/硬链克隆主仓库 node_modules（0 额外空间，免 npm install）">克隆依赖</button>` : ''}
+              ${!wt.isMain && wt.exists && !wt.hasNodeModules && !wt.depsCloning ? `<button class="btn btn-sm btn-green" data-act="wt-link-deps" data-wt-path="${escapeHtml(wt.path)}" data-tip="零拷贝/硬链克隆主仓库 node_modules（0 额外空间，免 npm install）">克隆依赖</button>` : ''}
               ${!wt.isMain && wt.exists && (wt.isNodeModulesSymlink || wt.nodeModulesMode === 'symlink') ? `<button class="btn btn-sm btn-green" data-act="wt-link-deps" data-wt-path="${escapeHtml(wt.path)}" data-tip="将软链替换为零拷贝/硬链实体目录并清理旧缓存，修复 Webpack 卡死">转克隆</button>` : ''}
               ${!wt.isMain ? `<button class="btn btn-sm btn-danger" data-act="wt-ask-remove" data-wt-path="${escapeHtml(wt.path)}" data-tip="移除工作树目录">移除</button>` : ''}`;
           }
