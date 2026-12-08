@@ -7,6 +7,7 @@
   <script src="/preload.js"></script>
   <style>
     :root {
+      interpolate-size: allow-keywords;
       --gb-bg: var(--background, #101014);
       --gb-fg: var(--foreground, rgba(255, 255, 255, 0.86));
       --gb-muted: color-mix(in srgb, var(--gb-fg) 62%, transparent);
@@ -367,10 +368,44 @@
       display: flex;
       flex-direction: column;
       gap: 8px;
+      height: auto;
       max-height: 46vh;
+      opacity: 1;
+      transform: translateY(0);
       overflow-y: auto;
+      transition:
+        height 0.24s var(--gb-ease),
+        opacity 0.22s var(--gb-ease),
+        transform 0.24s var(--gb-ease),
+        padding-top 0.24s var(--gb-ease),
+        padding-bottom 0.24s var(--gb-ease),
+        border-width 0.24s var(--gb-ease),
+        margin-top 0.24s var(--gb-ease),
+        display 0.24s allow-discrete;
     }
-    .conflict-panel.hidden { display: none; }
+    @starting-style {
+      .conflict-panel:not(.hidden) {
+        height: 0;
+        opacity: 0;
+        transform: translateY(-4px);
+        padding-top: 0;
+        padding-bottom: 0;
+        border-width: 0;
+        margin-top: -8px;
+        overflow: hidden;
+      }
+    }
+    .conflict-panel.hidden {
+      display: none !important;
+      height: 0;
+      opacity: 0;
+      transform: translateY(-4px);
+      padding-top: 0;
+      padding-bottom: 0;
+      border-width: 0;
+      margin-top: -8px;
+      overflow: hidden;
+    }
     .conflict-panel-head {
       display: flex;
       align-items: center;
@@ -519,6 +554,16 @@
     }
 
     /* Collapsible panels */
+    .collapse-arrow {
+      display: inline-block;
+      font-size: 11px;
+      color: var(--gb-muted);
+      flex-shrink: 0;
+      transition: transform 0.22s var(--gb-ease);
+    }
+    .collapse-arrow.collapsed {
+      transform: rotate(-90deg);
+    }
     .panel-box {
       background: var(--gb-card);
       border: 1px solid var(--gb-border);
@@ -528,8 +573,41 @@
       flex-direction: column;
       gap: 7px;
       flex-shrink: 0;
+      height: auto;
+      opacity: 1;
+      transform: translateY(0);
+      overflow: hidden;
+      transition:
+        height 0.24s var(--gb-ease),
+        opacity 0.22s var(--gb-ease),
+        transform 0.24s var(--gb-ease),
+        padding-top 0.24s var(--gb-ease),
+        padding-bottom 0.24s var(--gb-ease),
+        border-width 0.24s var(--gb-ease),
+        margin-top 0.24s var(--gb-ease),
+        display 0.24s allow-discrete;
     }
-    .panel-box.hidden { display: none; }
+    @starting-style {
+      .panel-box:not(.hidden) {
+        height: 0;
+        opacity: 0;
+        transform: translateY(-4px);
+        padding-top: 0;
+        padding-bottom: 0;
+        border-width: 0;
+        margin-top: -8px;
+      }
+    }
+    .panel-box.hidden {
+      display: none !important;
+      height: 0;
+      opacity: 0;
+      transform: translateY(-4px);
+      padding-top: 0;
+      padding-bottom: 0;
+      border-width: 0;
+      margin-top: -8px;
+    }
     .field-row {
       display: flex;
       flex-direction: column;
@@ -901,6 +979,7 @@
       display: flex;
       flex-direction: column;
       flex-shrink: 0;
+      overflow: hidden;
     }
     .subdock-head {
       display: flex;
@@ -928,8 +1007,34 @@
       display: flex;
       flex-direction: column;
       gap: 7px;
+      height: auto;
+      opacity: 1;
+      overflow: hidden;
+      transition:
+        height 0.24s var(--gb-ease),
+        opacity 0.22s var(--gb-ease),
+        padding-top 0.24s var(--gb-ease),
+        padding-bottom 0.24s var(--gb-ease),
+        border-top-width 0.24s var(--gb-ease),
+        display 0.24s allow-discrete;
     }
-    .subdock-body.hidden { display: none; }
+    @starting-style {
+      .subdock-body:not(.hidden) {
+        height: 0;
+        opacity: 0;
+        padding-top: 0;
+        padding-bottom: 0;
+        border-top-width: 0;
+      }
+    }
+    .subdock-body.hidden {
+      display: none !important;
+      height: 0;
+      opacity: 0;
+      padding-top: 0;
+      padding-bottom: 0;
+      border-top-width: 0;
+    }
     .subdock-list {
       max-height: 220px;
       overflow-y: auto;
@@ -944,8 +1049,31 @@
       gap: 8px;
       flex: 1;
       min-height: 0;
+      height: auto;
+      opacity: 1;
+      overflow: hidden;
+      transition:
+        flex-grow 0.24s var(--gb-ease),
+        height 0.24s var(--gb-ease),
+        opacity 0.2s var(--gb-ease),
+        margin-top 0.24s var(--gb-ease),
+        display 0.24s allow-discrete;
     }
-    .mainrepo-body.hidden { display: none; }
+    @starting-style {
+      .mainrepo-body:not(.hidden) {
+        flex-grow: 0;
+        height: 0;
+        opacity: 0;
+        margin-top: -8px;
+      }
+    }
+    .mainrepo-body.hidden {
+      display: none !important;
+      flex-grow: 0;
+      height: 0;
+      opacity: 0;
+      margin-top: -8px;
+    }
     .subrepos-dock.expanded-full {
       flex: 1;
       max-height: none;
@@ -958,6 +1086,29 @@
       flex-direction: column;
       gap: 3px;
       margin-bottom: 6px;
+    }
+    .group-body {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      height: auto;
+      opacity: 1;
+      overflow: hidden;
+      transition:
+        height 0.22s var(--gb-ease),
+        opacity 0.2s var(--gb-ease),
+        display 0.22s allow-discrete;
+    }
+    @starting-style {
+      .group-body:not(.hidden) {
+        height: 0;
+        opacity: 0;
+      }
+    }
+    .group-body.hidden {
+      display: none !important;
+      height: 0;
+      opacity: 0;
     }
     .group-header {
       display: flex;
@@ -1388,7 +1539,7 @@
     <div class="current-card" id="currentCard">
       <div class="current-row">
         <div class="branch-pill" id="btnToggleMainRepo" style="cursor:pointer" data-tip="点击折叠/展开主仓库面板">
-          <span id="mainRepoArrow" style="font-size:11px;color:var(--gb-muted)">▾</span>
+          <span id="mainRepoArrow" class="collapse-arrow">▾</span>
           <span class="branch-dot"></span>
           <span class="branch-title" id="currentBranch">-</span>
         </div>
@@ -2504,20 +2655,20 @@
         const collapsed = Boolean(state.collapsedGroups[stagedKey]);
         html += `<div class="change-group">
           <div class="group-header">
-            <span class="group-title" data-act="toggle-group" data-group="${escapeHtml(stagedKey)}">${collapsed ? '▸' : '▾'} 暂存的更改 <span class="group-count">${stagedFiles.length}</span></span>
+            <span class="group-title" data-act="toggle-group" data-group="${escapeHtml(stagedKey)}"><span class="collapse-arrow ${collapsed ? 'collapsed' : ''}">▾</span> 暂存的更改 <span class="group-count">${stagedFiles.length}</span></span>
             <button class="btn btn-xs" data-act="unstage-all" ${wsAttr} title="取消暂存全部">− 全部取消</button>
           </div>
-          ${collapsed ? '' : stagedFiles.map((f) => renderFileItem(f, true, targetWorkspace)).join('')}
+          <div class="group-body ${collapsed ? 'hidden' : ''}">${stagedFiles.map((f) => renderFileItem(f, true, targetWorkspace)).join('')}</div>
         </div>`;
       }
       if (unstagedFiles.length) {
         const collapsed = Boolean(state.collapsedGroups[unstagedKey]);
         html += `<div class="change-group">
           <div class="group-header">
-            <span class="group-title" data-act="toggle-group" data-group="${escapeHtml(unstagedKey)}">${collapsed ? '▸' : '▾'} 更改 <span class="group-count">${unstagedFiles.length}</span></span>
+            <span class="group-title" data-act="toggle-group" data-group="${escapeHtml(unstagedKey)}"><span class="collapse-arrow ${collapsed ? 'collapsed' : ''}">▾</span> 更改 <span class="group-count">${unstagedFiles.length}</span></span>
             <button class="btn btn-xs" data-act="stage-all" ${wsAttr} title="暂存全部更改">+ 全部暂存</button>
           </div>
-          ${collapsed ? '' : unstagedFiles.map((f) => renderFileItem(f, false, targetWorkspace)).join('')}
+          <div class="group-body ${collapsed ? 'hidden' : ''}">${unstagedFiles.map((f) => renderFileItem(f, false, targetWorkspace)).join('')}</div>
         </div>`;
       }
       return html;
@@ -2967,7 +3118,7 @@
           <div class="subdock-head" data-act="toggle-sub-panel" ${wsAttr}>
             <div class="subdock-row1">
               <div class="subrepo-title">
-                <span style="flex-shrink:0">${isOpen ? '▾' : '▸'}</span>
+                <span class="collapse-arrow subdock-arrow ${isOpen ? '' : 'collapsed'}">▾</span>
                 <span class="subrepo-name" title="${escapeHtml(sub.name)}">📦 ${escapeHtml(sub.name)}</span>
                 <span class="subrepo-branch" title="${escapeHtml(sub.currentBranch)}">${escapeHtml(sub.currentBranch)}</span>
               </div>
@@ -3863,7 +4014,7 @@
     $('btnToggleMainRepo').addEventListener('click', () => {
       state.mainCollapsed = !state.mainCollapsed;
       $('mainRepoBody').classList.toggle('hidden', state.mainCollapsed);
-      $('mainRepoArrow').textContent = state.mainCollapsed ? '▸' : '▾';
+      $('mainRepoArrow').classList.toggle('collapsed', state.mainCollapsed);
       $('subreposDock').classList.toggle('expanded-full', state.mainCollapsed);
     });
 
@@ -3909,8 +4060,17 @@
       if (subHead && !e.target.closest('button[data-act]')) {
         const ws = subHead.dataset.workspace;
         if (ws) {
-          state.subPanelOpen[ws] = !state.subPanelOpen[ws];
-          renderSubreposDock();
+          const isOpen = !state.subPanelOpen[ws];
+          state.subPanelOpen[ws] = isOpen;
+          const card = subHead.closest('.subdock-card');
+          const body = card?.querySelector('.subdock-body');
+          const arrow = card?.querySelector('.subdock-arrow');
+          if (body) {
+            body.classList.toggle('hidden', !isOpen);
+            arrow?.classList.toggle('collapsed', !isOpen);
+          } else {
+            renderSubreposDock();
+          }
         }
         return;
       }
@@ -3970,8 +4130,17 @@
         }
         if (act === 'toggle-group') {
           const g = btn.dataset.group;
-          state.collapsedGroups[g] = !state.collapsedGroups[g];
-          refreshListsUI();
+          const collapsed = !state.collapsedGroups[g];
+          state.collapsedGroups[g] = collapsed;
+          const groupEl = btn.closest('.change-group');
+          const body = groupEl?.querySelector('.group-body');
+          const arrow = btn.querySelector('.collapse-arrow');
+          if (body) {
+            body.classList.toggle('hidden', collapsed);
+            arrow?.classList.toggle('collapsed', collapsed);
+          } else {
+            refreshListsUI();
+          }
           return;
         }
         if (act === 'ask-del') {

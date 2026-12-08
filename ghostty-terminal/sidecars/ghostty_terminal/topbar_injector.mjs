@@ -17,7 +17,7 @@ function resolvePortFile() {
 }
 
 const PORT_FILE = resolvePortFile();
-const INJECT_VERSION = '10';
+const INJECT_VERSION = '11';
 
 function connectWS(wsUrl) {
   const u = new URL(wsUrl);
@@ -170,9 +170,24 @@ function buildInjectScript(port, token) {
             flex-direction: column;
             overflow: hidden;
             z-index: 99999;
+            opacity: 0;
+            transform: translateY(-6px) scale(0.985);
+            transform-origin: top right;
+            transition:
+              opacity 0.18s cubic-bezier(0.4, 0, 0.2, 1),
+              transform 0.18s cubic-bezier(0.4, 0, 0.2, 1),
+              display 0.18s allow-discrete;
+          }
+          @starting-style {
+            #gt-float-box.open {
+              opacity: 0;
+              transform: translateY(-6px) scale(0.985);
+            }
           }
           #gt-float-box.open {
             display: flex;
+            opacity: 1;
+            transform: translateY(0) scale(1);
           }
           #gt-float-box.dragging #gt-float-iframe {
             pointer-events: none;
