@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## v1.4.8 (2026-12-08)
+- 工作树创建启用 checkout.workers=0 并行检出，移除改为秒级移出+prune+后台清理
+
 ## v1.4.7 (2026-12-08)
 - 修复 Windows 并行克隆 node_modules 内部 Junction 目标路径重映射
 

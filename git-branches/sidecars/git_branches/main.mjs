@@ -879,6 +879,51 @@ async function linkSharedNodeModules(mainRepoRoot, wtPath, modsName = '', option
   return { count, mode, upgraded };
 }
 
+function unlinkOnlySymlinksInWorktree(wtPath, modsName = '') {
+  const candidates = [
+    join(wtPath, 'node_modules'),
+    ...LOCAL_SYMLINK_DIRS.map((d) => join(wtPath, d)),
+  ];
+  if (modsName) candidates.push(join(wtPath, modsName, 'node_modules'));
+  for (const target of candidates) {
+    try {
+      const st = lstatSync(fsPath(target));
+      if (st.isSymbolicLink()) {
+        removeSymlinkSync(target);
+      }
+    } catch {}
+  }
+}
+
+async function removeWorktreeFast(mainRepoRoot, wtPath, modsName = '', subPaths = [], force = false) {
+  if (!wtPath || !mainRepoRoot || samePath(wtPath, mainRepoRoot)) return;
+  cancelActiveDepsClone(wtPath);
+  if (!existsSync(wtPath)) {
+    await runGit(mainRepoRoot, ['worktree', 'prune'], 30000).catch(() => {});
+    return;
+  }
+  // 1. 先摘掉所有指向主仓库的软链/Junction（双保险，防后台删除触碰主仓库）
+  unlinkOnlySymlinksInWorktree(wtPath, modsName);
+  // 2. 极速路径：rename 移出目录（~1ms）+ git worktree prune（~50ms）+ 后台静默清理（15s -> 0.15s，兼容 macOS/Windows/Linux）
+  const trashPath = join(dirname(wtPath), `.gb-trash-wt-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+  try {
+    await renameWithRetry(wtPath, trashPath);
+    await runGit(mainRepoRoot, ['worktree', 'prune'], 30000);
+    removeDirFast(trashPath).catch(() => {});
+    return;
+  } catch {
+    // 目录被占用（如 Windows 终端/进程正锁住该目录）时回退常规移除流程
+  }
+  await cleanupWorktreeDepsAndLinks(wtPath, mainRepoRoot, modsName);
+  if (subPaths.length) {
+    await runGit(wtPath, ['submodule', 'deinit', '--all', '-f'], 30000).catch(() => {});
+  }
+  const args = ['worktree', 'remove'];
+  if (force || subPaths.length) args.push('--force', '--force');
+  args.push(wtPath);
+  await runGit(mainRepoRoot, args, 60000);
+}
+
 async function cleanupWorktreeDepsAndLinks(wtPath, mainRepoRoot, modsName = '') {
   if (!wtPath || !mainRepoRoot || samePath(wtPath, mainRepoRoot)) return;
   cancelActiveDepsClone(wtPath);
@@ -1231,20 +1276,19 @@ async function deleteWorkspaceProjectAndConversations(wtPath, mainRepoRoot) {
 async function initWorktreeSubmodules(mainRepoRoot, wtPath) {
   const subPaths = await getSubmodulePaths(mainRepoRoot);
   if (!subPaths.length) return;
-  await runGit(wtPath, ['submodule', 'init'], 30000).catch(() => {});
   for (const subPath of subPaths) {
     const mainSub = join(mainRepoRoot, subPath);
     if (existsSync(join(mainSub, '.git'))) {
       try {
-        await runGit(wtPath, ['submodule', 'update', '--reference', mainSub, '--', subPath], 60000);
+        await runGit(wtPath, ['-c', 'checkout.workers=0', 'submodule', 'update', '--init', '--reference', mainSub, '--', subPath], 60000);
         continue;
       } catch {}
       try {
-        await runGit(wtPath, ['-c', `submodule.${subPath}.url=${mainSub}`, 'submodule', 'update', '--', subPath], 60000);
+        await runGit(wtPath, ['-c', 'checkout.workers=0', '-c', `submodule.${subPath}.url=${mainSub}`, 'submodule', 'update', '--init', '--', subPath], 60000);
         continue;
       } catch {}
     }
-    await runGit(wtPath, ['submodule', 'update', '--', subPath], 60000).catch(() => {});
+    await runGit(wtPath, ['-c', 'checkout.workers=0', 'submodule', 'update', '--init', '--', subPath], 60000).catch(() => {});
   }
 }
 
@@ -3722,7 +3766,7 @@ app.api('/api/worktree/create', async (data) => {
     }
 
     try {
-      await runGit(mainRepoRoot, args, 60000);
+      await runGit(mainRepoRoot, ['-c', 'checkout.workers=0', ...args], 60000);
     } catch (createErr) {
       abortParallelClone();
       if (stashedCarry) {
@@ -3929,16 +3973,8 @@ app.api('/api/worktree/remove', async (data) => {
           };
         }
       }
-      // 仅在确认允许移除后再清理 node_modules 与软链（避免被 dirty 拦截时误删依赖）
-      await cleanupWorktreeDepsAndLinks(wtPath, mainRepoRoot, modsName);
-      if (subPaths.length) {
-        await runGit(wtPath, ['submodule', 'deinit', '--all', '-f'], 30000).catch(() => {});
-      }
-      // 已通过干净校验或用户明确 force，含子模块时传双 --force 防止 Git 拦截
-      const args = ['worktree', 'remove'];
-      if (force || subPaths.length) args.push('--force', '--force');
-      args.push(wtPath);
-      await runGit(mainRepoRoot, args, 60000);
+      // 仅在确认允许移除后再极速移出目录 + prune + 后台清理（避免被 dirty 拦截时误删）
+      await removeWorktreeFast(mainRepoRoot, wtPath, modsName, subPaths, force);
     } else {
       await runGit(mainRepoRoot, ['worktree', 'prune']);
     }
@@ -4055,15 +4091,8 @@ app.api('/api/worktree/clean-merged', async (data) => {
         );
         if (subDirty.some(Boolean)) continue;
 
-        await cleanupWorktreeDepsAndLinks(wt.path, mainRepoRoot, modsName);
-        if (subPaths.length) {
-          await runGit(wt.path, ['submodule', 'deinit', '--all', '-f'], 30000).catch(() => {});
-        }
-        const args = ['worktree', 'remove'];
-        if (subPaths.length) args.push('--force', '--force');
-        args.push(wt.path);
         try {
-          await runGit(mainRepoRoot, args, 60000);
+          await removeWorktreeFast(mainRepoRoot, wt.path, modsName, subPaths, true);
         } catch {
           continue;
         }
@@ -4223,7 +4252,7 @@ app.api('/api/worktree/conflict-resolve', async (data) => {
     }
     mkdirSync(dirname(wtPath), { recursive: true });
 
-    await runGit(mainRepoRoot, ['worktree', 'add', '--detach', wtPath, `origin/${targetEnv}`], 60000);
+    await runGit(mainRepoRoot, ['-c', 'checkout.workers=0', 'worktree', 'add', '--detach', wtPath, `origin/${targetEnv}`], 60000);
     await initWorktreeSubmodules(mainRepoRoot, wtPath).catch(() => {});
     const modsName = detectMrModsName(mainRepoRoot, []);
     await linkSharedNodeModules(mainRepoRoot, wtPath, modsName, { preferSymlink: true });
@@ -4292,12 +4321,8 @@ async function cleanupConflictWorktreeAfterMerge(wtPath, options = {}) {
   const tempBranch = String(options.tempBranch || wtInfo?.branch || (/^resolve-/.test(wtBase) ? wtBase : '')).trim();
 
   const modsName = detectMrModsName(mainRepoRoot, []);
-  await cleanupWorktreeDepsAndLinks(wtPath, mainRepoRoot, modsName);
   const subPaths = await getSubmodulePaths(mainRepoRoot);
-  if (subPaths.length) {
-    await runGit(wtPath, ['submodule', 'deinit', '--all', '-f'], 30000).catch(() => {});
-  }
-  await runGit(mainRepoRoot, ['worktree', 'remove', '--force', '--force', wtPath], 60000).catch(() => {});
+  await removeWorktreeFast(mainRepoRoot, wtPath, modsName, subPaths, true).catch(() => {});
 
   // 清理本地及远端临时解冲突分支（严禁触碰受保护环境/主干分支及原业务分支）
   if (tempBranch && !PROTECTED_REMOTE_BRANCHES.has(tempBranch) && tempBranch !== meta?.sourceBranch) {
