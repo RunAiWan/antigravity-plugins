@@ -1294,7 +1294,14 @@ function openWorktreeTarget(worktreePath, target = 'finder', ideId = '') {
         const openArgs = chosen.cliPath
           ? ['-n', '-a', chosen.path, '--args', '-n', absPath]
           : ['-a', chosen.path, absPath];
-        execFile('open', openArgs, (err) => (err ? rejectOpen(err) : resolveOpen(`已在 ${chosen.name} 中打开`)));
+        const cleanEnv = {
+          HOME: homedir(),
+          PATH: '/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin',
+          USER: process.env.USER || '',
+          LOGNAME: process.env.LOGNAME || process.env.USER || '',
+          TMPDIR: process.env.TMPDIR || '/tmp',
+        };
+        execFile('/usr/bin/open', openArgs, { env: cleanEnv }, (err) => (err ? rejectOpen(err) : resolveOpen(`已在 ${chosen.name} 中打开`)));
       } else if (process.platform === 'win32') {
         let settled = false;
         const done = (msg) => {

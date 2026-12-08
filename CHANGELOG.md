@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## v1.4.5 (2026-12-08)
+- macOS 使用 /usr/bin/open 并隔离宿主环境变量
+
 ## v1.4.4 (2026-12-08)
 - macOS Electron 类 IDE 改用 open -n -a --args -n 以支持已运行实例新开目录
 
