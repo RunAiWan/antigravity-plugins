@@ -17,7 +17,7 @@ function resolvePortFile() {
 }
 
 const PORT_FILE = resolvePortFile();
-const INJECT_VERSION = '9';
+const INJECT_VERSION = '10';
 
 function connectWS(wsUrl) {
   const u = new URL(wsUrl);
@@ -294,7 +294,7 @@ function buildInjectScript(port, token) {
             width: 20px;
             height: 20px;
             border: 2px solid rgba(255, 255, 255, 0.12);
-            border-top-color: #63e2b7;
+            border-top-color: #70c0e8;
             border-radius: 50%;
             animation: gt-spin 0.75s linear infinite;
           }
@@ -310,7 +310,7 @@ function buildInjectScript(port, token) {
       box.innerHTML = \`
         <div id="gt-float-header">
           <div id="gt-float-title">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#63e2b7" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#70c0e8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="4 17 10 11 4 5"></polyline>
               <line x1="12" y1="19" x2="20" y2="19"></line>
             </svg>
