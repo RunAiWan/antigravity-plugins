@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { constants as fsConstants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, promises as fsp, readdirSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
-import { basename, delimiter, dirname, isAbsolute, join, resolve, toNamespacedPath } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, toNamespacedPath } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { SidecarApp, Response } from 'sidecar_sdk';
@@ -573,8 +573,9 @@ function remapSymlinkTarget(rawTarget, srcRoot, dstRoot) {
 
 // 跨平台零拷贝目录树克隆（Windows ReFS Dev Drive 自动走 CoW，NTFS 走免管理员硬链接，Linux 非 reflink 分区走硬链接）
 // 全程使用真实目录结构，彻底规避 Webpack resolve.symlinks=false 导致的双模块实例与 HMR/懒编译卡死
-async function cloneDirZeroCopyTree(srcRoot, dstRoot) {
+async function cloneDirZeroCopyTree(srcRoot, dstRoot, finalDstRoot = dstRoot) {
   const CONCURRENCY = 48;
+  const effectiveDstRoot = finalDstRoot || dstRoot;
   let fileMode = ''; // 'cow' | 'hardlink'
   let probePromise = null;
   let fatalErr = null;
@@ -626,11 +627,12 @@ async function cloneDirZeroCopyTree(srcRoot, dstRoot) {
   async function cloneSingleSymlink(srcEntry, dstEntry) {
     try {
       const rawTarget = await fsp.readlink(fsPath(srcEntry));
-      const remapped = remapSymlinkTarget(rawTarget, srcRoot, dstRoot);
+      const remapped = remapSymlinkTarget(rawTarget, srcRoot, effectiveDstRoot);
       if (process.platform === 'win32') {
         const isDir = await fsp.stat(fsPath(srcEntry)).then((s) => s.isDirectory()).catch(() => false);
         if (isDir) {
-          const junctionTarget = isAbsolute(remapped) ? remapped : resolve(dirname(dstEntry), remapped);
+          const finalEntryDir = join(effectiveDstRoot, relative(dstRoot, dirname(dstEntry)));
+          const junctionTarget = isAbsolute(remapped) ? remapped : resolve(finalEntryDir, remapped);
           await fsp.symlink(junctionTarget, fsPath(dstEntry), 'junction');
           return;
         }
@@ -638,7 +640,7 @@ async function cloneDirZeroCopyTree(srcRoot, dstRoot) {
           await fsp.symlink(remapped, fsPath(dstEntry), 'file');
           return;
         } catch {
-          const realSrc = isAbsolute(rawTarget) ? rawTarget : resolve(dirname(srcEntry), rawTarget);
+          const realSrc = isAbsolute(rawTarget) ? stripWinLongPrefix(rawTarget) : resolve(dirname(srcEntry), rawTarget);
           try {
             await fsp.link(fsPath(realSrc), fsPath(dstEntry));
           } catch {
@@ -754,7 +756,7 @@ async function evictDirInBackground(target, trashParentDir = '') {
   }
 }
 
-async function stageCloneNodeModules(src, stagingParentDir) {
+async function stageCloneNodeModules(src, stagingParentDir, finalDstRoot = '') {
   if (!existsSync(src)) return { ok: false, tmpDst: '', mode: '' };
   mkdirSync(stagingParentDir, { recursive: true });
   const tmpDst = join(stagingParentDir, `.gb-nm-clone-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
@@ -776,7 +778,7 @@ async function stageCloneNodeModules(src, stagingParentDir) {
 
     if (!clonedMode) {
       await removeDirFast(tmpDst);
-      const res = await cloneDirZeroCopyTree(src, tmpDst);
+      const res = await cloneDirZeroCopyTree(src, tmpDst, finalDstRoot || tmpDst);
       clonedMode = res.mode;
     }
 
@@ -820,7 +822,7 @@ async function cloneSingleNodeModules(src, dst, { preferSymlink = false, upgrade
   }
 
   const stagingParent = dirname(dst);
-  const staged = await stageCloneNodeModules(src, stagingParent);
+  const staged = await stageCloneNodeModules(src, stagingParent, dst);
   if (staged.ok && staged.tmpDst) {
     try {
       if (existingIsSymlink) {
@@ -3628,11 +3630,12 @@ app.api('/api/worktree/create', async (data) => {
 
     // 提前并行启动 node_modules 零拷贝/硬链克隆，与 git fetch / worktree add / submodule 重叠执行（macOS 零额外耗时）
     const mainModules = join(mainRepoRoot, 'node_modules');
+    const targetWtModules = join(wtPath, 'node_modules');
     let parallelCloneJob = null;
     if (linkDeps && existsSync(mainModules)) {
       parallelCloneJob = {
         cancelled: false,
-        promise: stageCloneNodeModules(mainModules, wtParentDir),
+        promise: stageCloneNodeModules(mainModules, wtParentDir, targetWtModules),
       };
     }
     const abortParallelClone = () => {
