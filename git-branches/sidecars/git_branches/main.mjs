@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
-import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
+import { constants as fsConstants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, promises as fsp, readdirSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, delimiter, dirname, isAbsolute, join, resolve, toNamespacedPath } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { SidecarApp, Response } from 'sidecar_sdk';
@@ -467,49 +467,374 @@ function syncLocalEnvAndAiConfigs(mainRepoRoot, wtPath) {
   return synced;
 }
 
-function linkSharedNodeModules(mainRepoRoot, wtPath, modsName = '') {
-  let linked = 0;
+function fsPath(p) {
+  return process.platform === 'win32' ? toNamespacedPath(p) : p;
+}
+
+function stripWinLongPrefix(p) {
+  if (process.platform !== 'win32' || !p) return p;
+  if (p.startsWith('\\\\?\\UNC\\')) return '\\\\' + p.slice(8);
+  if (p.startsWith('\\\\?\\')) return p.slice(4);
+  return p;
+}
+
+async function renameWithRetry(src, dst, retries = 4) {
+  let lastErr;
+  for (let i = 0; i < retries; i += 1) {
+    try {
+      await fsp.rename(fsPath(src), fsPath(dst));
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (process.platform !== 'win32' || (err?.code !== 'EPERM' && err?.code !== 'EBUSY' && err?.code !== 'EACCES')) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, 150 * (i + 1)));
+    }
+  }
+  throw lastErr;
+}
+
+function removeSymlinkSync(target) {
+  try {
+    unlinkSync(target);
+  } catch {
+    rmdirSync(target);
+  }
+}
+
+async function removeDirFast(target) {
+  if (!target) return;
+  try {
+    const st = lstatSync(fsPath(target));
+    if (st.isSymbolicLink()) {
+      removeSymlinkSync(target);
+      return;
+    }
+  } catch {
+    return;
+  }
+  if (process.platform !== 'win32') {
+    const rmOk = await new Promise((resolveDone) => {
+      execFile('rm', ['-rf', target], { timeout: 120000, windowsHide: true }, (err) => resolveDone(!err));
+    });
+    if (rmOk) return;
+  }
+  await fsp.rm(fsPath(target), { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {});
+}
+
+// macOS APFS 零拷贝克隆：优先调用内核 clonefile(2) 目录级克隆（秒级完成、0 额外磁盘占用），不可用时回退 cp -cR
+async function cloneDirDarwinCow(src, dst) {
+  const safePyPaths = [
+    '/Library/Developer/CommandLineTools/usr/bin/python3',
+    '/opt/homebrew/bin/python3',
+    '/usr/local/bin/python3',
+  ];
+  const pyBin = safePyPaths.find((p) => existsSync(p));
+  if (pyBin) {
+    const pyScript = [
+      'import ctypes, sys',
+      'libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")',
+      'rc = libc.clonefile(sys.argv[1].encode(), sys.argv[2].encode(), 0)',
+      'sys.exit(0 if rc == 0 else 1)',
+    ].join('\n');
+    const ok = await new Promise((resolveDone) => {
+      execFile(pyBin, ['-c', pyScript, src, dst], { timeout: 60000, windowsHide: true }, (err) => resolveDone(!err));
+    });
+    if (ok) return true;
+    await removeDirFast(dst);
+  }
+  return new Promise((resolveDone) => {
+    execFile('/bin/cp', ['-cR', src, dst], { timeout: 180000, windowsHide: true }, (err) => resolveDone(!err));
+  });
+}
+
+// Linux Btrfs/XFS 零拷贝 reflink 克隆
+function cloneDirLinuxCow(src, dst) {
+  return new Promise((resolveDone) => {
+    execFile('cp', ['-a', '--reflink=always', src, dst], { timeout: 180000, windowsHide: true }, (err) => resolveDone(!err));
+  });
+}
+
+function remapSymlinkTarget(rawTarget, srcRoot, dstRoot) {
+  const cleanTarget = stripWinLongPrefix(rawTarget);
+  if (!cleanTarget || !isAbsolute(cleanTarget)) return cleanTarget;
+  const normSrc = resolve(stripWinLongPrefix(srcRoot));
+  const normTarget = resolve(cleanTarget);
+  const cmpSrc = process.platform === 'win32' ? normSrc.toLowerCase() : normSrc;
+  const cmpTarget = process.platform === 'win32' ? normTarget.toLowerCase() : normTarget;
+  const sep = process.platform === 'win32' ? '\\' : '/';
+  if (cmpTarget === cmpSrc) return resolve(dstRoot);
+  if (cmpTarget.startsWith(cmpSrc + sep)) {
+    return join(resolve(dstRoot), normTarget.slice(normSrc.length + 1));
+  }
+  return cleanTarget;
+}
+
+// 跨平台零拷贝目录树克隆（Windows ReFS Dev Drive 自动走 CoW，NTFS 走免管理员硬链接，Linux 非 reflink 分区走硬链接）
+// 全程使用真实目录结构，彻底规避 Webpack resolve.symlinks=false 导致的双模块实例与 HMR/懒编译卡死
+async function cloneDirZeroCopyTree(srcRoot, dstRoot) {
+  const CONCURRENCY = 48;
+  let fileMode = ''; // 'cow' | 'hardlink'
+  let probePromise = null;
+  let fatalErr = null;
+
+  await fsp.mkdir(fsPath(dstRoot), { recursive: true });
+
+  async function cloneSingleFile(srcFile, dstFile) {
+    const nsSrc = fsPath(srcFile);
+    const nsDst = fsPath(dstFile);
+    if (!fileMode) {
+      if (!probePromise) {
+        probePromise = (async () => {
+          try {
+            await fsp.copyFile(nsSrc, nsDst, fsConstants.COPYFILE_FICLONE_FORCE);
+            fileMode = 'cow';
+            return true;
+          } catch {
+            await fsp.unlink(nsDst).catch(() => {});
+            fileMode = 'hardlink';
+            return false;
+          }
+        })();
+        const handledFirst = await probePromise;
+        if (handledFirst) return;
+      } else {
+        await probePromise;
+      }
+    }
+    if (fileMode === 'cow') {
+      try {
+        await fsp.copyFile(nsSrc, nsDst, fsConstants.COPYFILE_FICLONE_FORCE);
+        return;
+      } catch {
+        // 单个文件 CoW 异常时回退硬链或复制
+      }
+    }
+    try {
+      await fsp.link(nsSrc, nsDst);
+    } catch (err) {
+      if (err && (err.code === 'EXDEV' || err.code === 'ENOTSUP' || err.code === 'ENOSYS')) {
+        const fatal = new Error(`clone unsupported: ${err.code}`);
+        fatal.cloneUnsupported = true;
+        throw fatal;
+      }
+      await fsp.copyFile(nsSrc, nsDst);
+    }
+  }
+
+  async function cloneSingleSymlink(srcEntry, dstEntry) {
+    try {
+      const rawTarget = await fsp.readlink(fsPath(srcEntry));
+      const remapped = remapSymlinkTarget(rawTarget, srcRoot, dstRoot);
+      if (process.platform === 'win32') {
+        const isDir = await fsp.stat(fsPath(srcEntry)).then((s) => s.isDirectory()).catch(() => false);
+        if (isDir) {
+          const junctionTarget = isAbsolute(remapped) ? remapped : resolve(dirname(dstEntry), remapped);
+          await fsp.symlink(junctionTarget, fsPath(dstEntry), 'junction');
+          return;
+        }
+        try {
+          await fsp.symlink(remapped, fsPath(dstEntry), 'file');
+          return;
+        } catch {
+          const realSrc = isAbsolute(rawTarget) ? rawTarget : resolve(dirname(srcEntry), rawTarget);
+          try {
+            await fsp.link(fsPath(realSrc), fsPath(dstEntry));
+          } catch {
+            await fsp.copyFile(fsPath(realSrc), fsPath(dstEntry)).catch(() => {});
+          }
+          return;
+        }
+      }
+      await fsp.symlink(remapped, dstEntry);
+    } catch {}
+  }
+
+  const queue = [{ type: 'dir', src: srcRoot, dst: dstRoot, depth: 0 }];
+  let inFlight = 0;
+
+  await new Promise((resolveAll, rejectAll) => {
+    const pump = () => {
+      if (fatalErr) {
+        if (inFlight === 0) rejectAll(fatalErr);
+        return;
+      }
+      while (inFlight < CONCURRENCY && queue.length > 0 && !fatalErr) {
+        const task = queue.shift();
+        inFlight += 1;
+        (async () => {
+          if (task.type === 'dir') {
+            if (task.depth > 0) {
+              await fsp.mkdir(fsPath(task.dst), { recursive: true });
+            }
+            const entries = await fsp.readdir(fsPath(task.src), { withFileTypes: true });
+            for (const entry of entries) {
+              // 跳过顶层 .cache（避免污染新工作树的构建缓存并加速克隆）
+              if (task.depth === 0 && entry.name === '.cache') continue;
+              const s = join(task.src, entry.name);
+              const d = join(task.dst, entry.name);
+              if (entry.isDirectory()) {
+                queue.push({ type: 'dir', src: s, dst: d, depth: task.depth + 1 });
+              } else if (entry.isSymbolicLink()) {
+                queue.push({ type: 'symlink', src: s, dst: d });
+              } else if (entry.isFile()) {
+                queue.push({ type: 'file', src: s, dst: d });
+              }
+            }
+          } else if (task.type === 'file') {
+            await cloneSingleFile(task.src, task.dst);
+          } else if (task.type === 'symlink') {
+            await cloneSingleSymlink(task.src, task.dst);
+          }
+        })()
+          .catch((err) => {
+            if (err?.cloneUnsupported && !fatalErr) {
+              fatalErr = err;
+            }
+          })
+          .finally(() => {
+            inFlight -= 1;
+            if (fatalErr) {
+              if (inFlight === 0) rejectAll(fatalErr);
+            } else if (queue.length === 0 && inFlight === 0) {
+              resolveAll();
+            } else {
+              pump();
+            }
+          });
+      }
+      if (queue.length === 0 && inFlight === 0) {
+        if (fatalErr) rejectAll(fatalErr);
+        else resolveAll();
+      }
+    };
+    pump();
+  });
+
+  return { mode: fileMode || 'hardlink' };
+}
+
+async function cloneSingleNodeModules(src, dst, { preferSymlink = false, upgradeSymlink = false } = {}) {
+  if (!existsSync(src)) return { ok: false, mode: '', upgraded: false };
   const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+
+  let existingIsSymlink = false;
+  if (pathEntryExists(dst)) {
+    try {
+      existingIsSymlink = lstatSync(fsPath(dst)).isSymbolicLink();
+    } catch {}
+    if (!upgradeSymlink || !existingIsSymlink) {
+      return { ok: false, mode: '', upgraded: false };
+    }
+  }
+
+  if (preferSymlink) {
+    if (existingIsSymlink) return { ok: false, mode: '', upgraded: false };
+    try {
+      symlinkSync(src, dst, linkType);
+      return { ok: true, mode: 'symlink', upgraded: false };
+    } catch {
+      return { ok: false, mode: '', upgraded: false };
+    }
+  }
+
+  const tmpDst = join(dirname(dst), `.gb-nm-clone-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+  let clonedMode = '';
+  try {
+    if (process.platform === 'darwin') {
+      const ok = await cloneDirDarwinCow(src, tmpDst);
+      if (ok) {
+        clonedMode = 'cow';
+        await removeDirFast(join(tmpDst, '.cache'));
+      }
+    } else if (process.platform === 'linux') {
+      const ok = await cloneDirLinuxCow(src, tmpDst);
+      if (ok) {
+        clonedMode = 'cow';
+        await removeDirFast(join(tmpDst, '.cache'));
+      }
+    }
+
+    if (!clonedMode) {
+      await removeDirFast(tmpDst);
+      const res = await cloneDirZeroCopyTree(src, tmpDst);
+      clonedMode = res.mode;
+    }
+
+    try {
+      writeFileSync(
+        fsPath(join(tmpDst, '.gb-deps-meta.json')),
+        JSON.stringify({ mode: clonedMode, source: src, createdAt: new Date().toISOString() }),
+        'utf-8'
+      );
+    } catch {}
+
+    if (existingIsSymlink) {
+      removeSymlinkSync(dst);
+    }
+    await renameWithRetry(tmpDst, dst);
+    return { ok: true, mode: clonedMode, upgraded: existingIsSymlink };
+  } catch {
+    await removeDirFast(tmpDst);
+    if (!pathEntryExists(dst)) {
+      try {
+        symlinkSync(src, dst, linkType);
+        return { ok: true, mode: 'symlink', upgraded: false };
+      } catch {}
+    }
+    return { ok: false, mode: '', upgraded: false };
+  }
+}
+
+async function linkSharedNodeModules(mainRepoRoot, wtPath, modsName = '', options = {}) {
+  let count = 0;
+  let mode = '';
+  let upgraded = false;
   const mainModules = join(mainRepoRoot, 'node_modules');
   const wtModules = join(wtPath, 'node_modules');
-  if (existsSync(mainModules) && !pathEntryExists(wtModules)) {
-    try {
-      symlinkSync(mainModules, wtModules, linkType);
-      linked += 1;
-    } catch {}
+  const rootRes = await cloneSingleNodeModules(mainModules, wtModules, options);
+  if (rootRes.ok) {
+    count += 1;
+    mode = rootRes.mode;
+    if (rootRes.upgraded) upgraded = true;
   }
   if (modsName) {
     const mainSubModules = join(mainRepoRoot, modsName, 'node_modules');
     const wtSubDir = join(wtPath, modsName);
     const wtSubModules = join(wtSubDir, 'node_modules');
-    if (existsSync(mainSubModules) && existsSync(wtSubDir) && !pathEntryExists(wtSubModules)) {
-      try {
-        symlinkSync(mainSubModules, wtSubModules, linkType);
-        linked += 1;
-      } catch {}
+    if (existsSync(mainSubModules) && existsSync(wtSubDir)) {
+      const subRes = await cloneSingleNodeModules(mainSubModules, wtSubModules, options);
+      if (subRes.ok) {
+        count += 1;
+        if (!mode) mode = subRes.mode;
+        if (subRes.upgraded) upgraded = true;
+      }
+    }
+    // 将旧软链升级为实体克隆目录时，顺带清理子包下可能残留的旧构建缓存
+    if (upgraded && existsSync(join(wtSubDir, '.cache'))) {
+      await removeDirFast(join(wtSubDir, '.cache'));
     }
   }
-  if (linked > 0 || pathEntryExists(wtModules)) {
+  if (count > 0 || pathEntryExists(wtModules)) {
     ensureExcludeNodeModules(mainRepoRoot, modsName);
   }
-  return linked;
+  return { count, mode, upgraded };
 }
 
-function unlinkWorktreeNodeModulesSymlinks(wtPath, modsName = '') {
-  const candidates = [
-    join(wtPath, 'node_modules'),
-    ...LOCAL_SYMLINK_DIRS.map((d) => join(wtPath, d)),
-  ];
-  if (modsName) candidates.push(join(wtPath, modsName, 'node_modules'));
-  for (const target of candidates) {
+async function cleanupWorktreeDepsAndLinks(wtPath, mainRepoRoot, modsName = '') {
+  if (!wtPath || !mainRepoRoot || samePath(wtPath, mainRepoRoot)) return;
+  const nmTargets = [join(wtPath, 'node_modules')];
+  if (modsName) nmTargets.push(join(wtPath, modsName, 'node_modules'));
+  for (const target of nmTargets) {
+    await removeDirFast(target);
+  }
+  for (const d of LOCAL_SYMLINK_DIRS) {
+    const target = join(wtPath, d);
     try {
-      const st = lstatSync(target);
+      const st = lstatSync(fsPath(target));
       if (st.isSymbolicLink()) {
-        try {
-          unlinkSync(target);
-        } catch {
-          rmdirSync(target);
-        }
+        removeSymlinkSync(target);
       }
     } catch {}
   }
@@ -1012,15 +1337,11 @@ async function getWorktreesState(repoRoot) {
   if (!rawList.length) return [];
 
   const mainRoot = rawList[0].path;
-  const hasSymlinkWt = rawList.some((wt, idx) => {
+  const hasSubWtNodeModules = rawList.some((wt, idx) => {
     if (idx === 0 || !existsSync(wt.path)) return false;
-    try {
-      return lstatSync(join(wt.path, 'node_modules')).isSymbolicLink();
-    } catch {
-      return false;
-    }
+    return pathEntryExists(join(wt.path, 'node_modules'));
   });
-  if (hasSymlinkWt) {
+  if (hasSubWtNodeModules) {
     ensureExcludeNodeModules(mainRoot);
   }
 
@@ -1089,10 +1410,26 @@ async function getWorktreesState(repoRoot) {
       const nmPath = join(wt.path, 'node_modules');
       let hasNodeModules = false;
       let isNodeModulesSymlink = false;
+      let nodeModulesMode = '';
       try {
-        const st = lstatSync(nmPath);
+        const st = lstatSync(fsPath(nmPath));
         isNodeModulesSymlink = st.isSymbolicLink();
         hasNodeModules = existsSync(nmPath);
+        if (isNodeModulesSymlink) {
+          nodeModulesMode = 'symlink';
+        } else if (hasNodeModules) {
+          const metaPath = join(nmPath, '.gb-deps-meta.json');
+          if (existsSync(metaPath)) {
+            try {
+              const meta = JSON.parse(readFileSync(metaPath, 'utf-8'));
+              nodeModulesMode = meta?.mode === 'cow' || meta?.mode === 'hardlink' ? meta.mode : 'cloned';
+            } catch {
+              nodeModulesMode = 'cloned';
+            }
+          } else {
+            nodeModulesMode = 'independent';
+          }
+        }
       } catch {}
       return {
         ...wt,
@@ -1104,6 +1441,7 @@ async function getWorktreesState(repoRoot) {
         subject,
         hasNodeModules,
         isNodeModulesSymlink,
+        nodeModulesMode,
         unpushedCount,
         isMergedToMain,
         isMerging,
@@ -1197,7 +1535,7 @@ async function getRepoState(workspaceInput, prevEtag = '') {
     hash.update('\0').update(sub.rawStatus);
   }
   for (const wt of worktrees) {
-    hash.update('\0').update(`${wt.path}|${wt.branch}|${wt.shortHash}|${wt.changesCount}|${wt.conflictsCount}|${wt.unpushedCount}|${wt.isMergedToMain ? 1 : 0}|${wt.isMerging ? 1 : 0}|${wt.hasNodeModules ? 1 : 0}|${wt.prunable ? 1 : 0}|${wt.conflictTarget?.targetEnv || ''}`);
+    hash.update('\0').update(`${wt.path}|${wt.branch}|${wt.shortHash}|${wt.changesCount}|${wt.conflictsCount}|${wt.unpushedCount}|${wt.isMergedToMain ? 1 : 0}|${wt.isMerging ? 1 : 0}|${wt.hasNodeModules ? 1 : 0}|${wt.nodeModulesMode || ''}|${wt.prunable ? 1 : 0}|${wt.conflictTarget?.targetEnv || ''}`);
   }
   const etag = hash.digest('hex').slice(0, 16);
 
@@ -3177,10 +3515,10 @@ app.api('/api/worktree/create', async (data) => {
 
     await initWorktreeSubmodules(mainRepoRoot, wtPath).catch(() => {});
 
-    let linkedCount = 0;
+    let depsRes = { count: 0, mode: '' };
     if (linkDeps) {
       const modsName = detectMrModsName(mainRepoRoot, []);
-      linkedCount = linkSharedNodeModules(mainRepoRoot, wtPath, modsName);
+      depsRes = await linkSharedNodeModules(mainRepoRoot, wtPath, modsName);
     }
     syncLocalEnvAndAiConfigs(mainRepoRoot, wtPath);
 
@@ -3204,7 +3542,13 @@ app.api('/api/worktree/create', async (data) => {
     }
 
     const state = await getRepoState(repoRoot);
-    const depsTip = linkedCount > 0 ? '（已共享 node_modules）' : '';
+    const depsTip = depsRes.count > 0
+      ? (depsRes.mode === 'cow'
+        ? '（已零拷贝克隆 node_modules）'
+        : depsRes.mode === 'hardlink'
+          ? '（已硬链克隆 node_modules）'
+          : '（已软链共享 node_modules）')
+      : '';
     return {
       ok: true,
       message: `已创建工作树 ${basename(wtPath)} [${label}]${depsTip}${autoDetachedTip}${carryTip}`,
@@ -3280,7 +3624,9 @@ app.api('/api/worktree/remove', async (data) => {
 
     const modsName = detectMrModsName(mainRepoRoot, []);
     if (existsSync(wtPath)) {
-      unlinkWorktreeNodeModulesSymlinks(wtPath, modsName);
+      if (pathEntryExists(join(wtPath, 'node_modules'))) {
+        ensureExcludeNodeModules(mainRepoRoot, modsName);
+      }
       const subPaths = await getSubmodulePaths(mainRepoRoot);
       if (!force) {
         const wtStatus = await runGit(wtPath, ['status', '--porcelain=v1']).catch(() => ({ stdout: '' }));
@@ -3301,6 +3647,8 @@ app.api('/api/worktree/remove', async (data) => {
           };
         }
       }
+      // 仅在确认允许移除后再清理 node_modules 与软链（避免被 dirty 拦截时误删依赖）
+      await cleanupWorktreeDepsAndLinks(wtPath, mainRepoRoot, modsName);
       if (subPaths.length) {
         await runGit(wtPath, ['submodule', 'deinit', '--all', '-f'], 30000).catch(() => {});
       }
@@ -3425,7 +3773,7 @@ app.api('/api/worktree/clean-merged', async (data) => {
         );
         if (subDirty.some(Boolean)) continue;
 
-        unlinkWorktreeNodeModulesSymlinks(wt.path, modsName);
+        await cleanupWorktreeDepsAndLinks(wt.path, mainRepoRoot, modsName);
         if (subPaths.length) {
           await runGit(wt.path, ['submodule', 'deinit', '--all', '-f'], 30000).catch(() => {});
         }
@@ -3476,11 +3824,27 @@ app.api('/api/worktree/link-deps', async (data) => {
     const wtPath = String(data.worktreePath || '').trim();
     if (!wtPath || !existsSync(wtPath)) return { ok: false, error: '工作树目录不存在' };
     const modsName = detectMrModsName(mainRepoRoot, []);
-    const linked = linkSharedNodeModules(mainRepoRoot, wtPath, modsName);
+    const depsRes = await linkSharedNodeModules(mainRepoRoot, wtPath, modsName, { upgradeSymlink: true });
     const state = await getRepoState(repoRoot);
+    let msg = '未执行克隆（主仓库无依赖或目标已是实体目录）';
+    if (depsRes.count > 0) {
+      if (depsRes.mode === 'cow') {
+        msg = depsRes.upgraded
+          ? '已将软链升级为零拷贝克隆（0 额外空间，已清理旧缓存）'
+          : '已零拷贝克隆主仓库 node_modules（0 额外空间，兼容 Webpack/Vite HMR）';
+      } else if (depsRes.mode === 'hardlink') {
+        msg = depsRes.upgraded
+          ? '已将软链升级为硬链克隆（0 额外空间，已清理旧缓存）'
+          : '已硬链克隆主仓库 node_modules（0 额外空间，兼容 Webpack/Vite HMR）';
+      } else {
+        msg = '已软链共享主仓库 node_modules 依赖';
+      }
+    }
     return {
       ok: true,
-      message: linked > 0 ? '已共享主仓库 node_modules 依赖' : '未创建新软链（主仓库无依赖或目标已存在）',
+      mode: depsRes.mode,
+      upgraded: depsRes.upgraded,
+      message: msg,
       state,
     };
   } catch (err) {
@@ -3575,7 +3939,7 @@ app.api('/api/worktree/conflict-resolve', async (data) => {
     await runGit(mainRepoRoot, ['worktree', 'add', '--detach', wtPath, `origin/${targetEnv}`], 60000);
     await initWorktreeSubmodules(mainRepoRoot, wtPath).catch(() => {});
     const modsName = detectMrModsName(mainRepoRoot, []);
-    linkSharedNodeModules(mainRepoRoot, wtPath, modsName);
+    await linkSharedNodeModules(mainRepoRoot, wtPath, modsName, { preferSymlink: true });
     syncLocalEnvAndAiConfigs(mainRepoRoot, wtPath);
 
     await writeWorktreeConflictMeta(wtPath, {
@@ -3641,7 +4005,7 @@ async function cleanupConflictWorktreeAfterMerge(wtPath, options = {}) {
   const tempBranch = String(options.tempBranch || wtInfo?.branch || (/^resolve-/.test(wtBase) ? wtBase : '')).trim();
 
   const modsName = detectMrModsName(mainRepoRoot, []);
-  unlinkWorktreeNodeModulesSymlinks(wtPath, modsName);
+  await cleanupWorktreeDepsAndLinks(wtPath, mainRepoRoot, modsName);
   const subPaths = await getSubmodulePaths(mainRepoRoot);
   if (subPaths.length) {
     await runGit(wtPath, ['submodule', 'deinit', '--all', '-f'], 30000).catch(() => {});

@@ -1732,9 +1732,9 @@
           <div class="wt-path-preview" id="wtPathPreview">路径预览：-</div>
         </div>
         <div class="wt-opts">
-          <label class="checkbox-label" title="软链接主仓库 node_modules，免重装依赖">
+          <label class="checkbox-label" title="零拷贝/硬链克隆主仓库 node_modules（0 额外空间，免重装且兼容 Webpack/Vite HMR）">
             <input type="checkbox" id="wtLinkDeps" checked />
-            共享主仓库 node_modules
+            克隆主仓库 node_modules
           </label>
           <label class="checkbox-label" title="创建后自动为其建独立项目/会话并切换过去">
             <input type="checkbox" id="wtOpenSession" checked />
@@ -2934,9 +2934,17 @@
             badges.push('<span class="badge badge-green" title="该分支提交已合入主干，可安全清理">✅ 已合入主干</span>');
           }
           if (!wt.isMain && wt.exists) {
-            badges.push(wt.hasNodeModules
-              ? `<span class="badge" title="${wt.isNodeModulesSymlink ? '已软链共享主仓库 node_modules' : '独立 node_modules'}">${wt.isNodeModulesSymlink ? '🔗 依赖已共享' : '📦 独立依赖'}</span>`
-              : '<span class="badge badge-amber">未装依赖</span>');
+            if (!wt.hasNodeModules) {
+              badges.push('<span class="badge badge-amber">未装依赖</span>');
+            } else if (wt.isNodeModulesSymlink || wt.nodeModulesMode === 'symlink') {
+              badges.push('<span class="badge badge-amber" title="旧软链共享模式可能导致 Webpack 5 热更新/懒编译卡死，建议点击「转克隆」修复">⚠️ 软链依赖</span>');
+            } else if (wt.nodeModulesMode === 'cow') {
+              badges.push('<span class="badge" title="APFS/ReFS 零拷贝克隆（0 额外磁盘空间，与主仓库完全隔离，兼容 Webpack/Vite HMR）">⚡ 零拷贝依赖</span>');
+            } else if (wt.nodeModulesMode === 'hardlink') {
+              badges.push('<span class="badge" title="实体目录 + 硬链接克隆（0 额外磁盘空间，兼容 Webpack/Vite HMR）">⚡ 硬链克隆</span>');
+            } else {
+              badges.push('<span class="badge" title="独立实体 node_modules 目录">📦 独立依赖</span>');
+            }
           }
 
           const canFinishConflict = Boolean(wt.conflictTarget?.targetEnv && wt.exists && !wt.isMerging && wt.changesCount === 0);
@@ -2978,7 +2986,8 @@
               ${wt.exists ? `<button class="btn btn-sm" data-act="wt-new-session" data-wt-path="${escapeHtml(wt.path)}" data-branch="${escapeHtml(wt.branch || '')}" data-tip="为该工作树新建一个 Antigravity 会话窗口">+会话</button>` : ''}
               ${wt.exists ? `<button class="btn btn-sm" data-act="wt-open" data-wt-path="${escapeHtml(wt.path)}" data-target="terminal" data-tip="在终端中打开该目录">终端</button>` : ''}
               ${wt.exists ? `<button class="btn btn-sm" data-act="wt-open" data-wt-path="${escapeHtml(wt.path)}" data-target="finder" data-tip="${folderBtnTip}">${folderBtnLabel}</button>` : ''}
-              ${!wt.isMain && wt.exists && !wt.hasNodeModules ? `<button class="btn btn-sm btn-green" data-act="wt-link-deps" data-wt-path="${escapeHtml(wt.path)}" data-tip="软链接主仓库的 node_modules（免 npm install）">链依赖</button>` : ''}
+              ${!wt.isMain && wt.exists && !wt.hasNodeModules ? `<button class="btn btn-sm btn-green" data-act="wt-link-deps" data-wt-path="${escapeHtml(wt.path)}" data-tip="零拷贝/硬链克隆主仓库 node_modules（0 额外空间，免 npm install）">克隆依赖</button>` : ''}
+              ${!wt.isMain && wt.exists && (wt.isNodeModulesSymlink || wt.nodeModulesMode === 'symlink') ? `<button class="btn btn-sm btn-green" data-act="wt-link-deps" data-wt-path="${escapeHtml(wt.path)}" data-tip="将软链替换为零拷贝/硬链实体目录并清理旧缓存，修复 Webpack 卡死">转克隆</button>` : ''}
               ${!wt.isMain ? `<button class="btn btn-sm btn-danger" data-act="wt-ask-remove" data-wt-path="${escapeHtml(wt.path)}" data-tip="移除工作树目录">移除</button>` : ''}`;
           }
 
