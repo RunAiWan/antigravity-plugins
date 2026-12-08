@@ -1699,6 +1699,7 @@
       <div class="field-row">
         <label class="field-label" for="baseBranchSelect">基于分支（基线）</label>
         <select class="select" id="baseBranchSelect"></select>
+        <div class="hidden" id="createBaseWarn" style="font-size:11px;color:#fbbf24;margin-top:2px"></div>
       </div>
       <div class="panel-actions">
         <span class="field-label" id="createTargetHint"></span>
@@ -2420,7 +2421,20 @@
       return (state.repo?.submodules || []).find((s) => s.path === ws) || state.repo;
     }
 
-    function populateBaseSelect(preselect, targetWs = '') {
+    function updateCreateBaseWarn() {
+      const warnEl = $('createBaseWarn');
+      if (!warnEl) return;
+      const base = $('baseBranchSelect')?.value || '';
+      if (base && !['origin/master', 'origin/main', 'master', 'main'].includes(base)) {
+        warnEl.textContent = `⚠️ 当前基于非主干分支「${base}」切出，新分支将包含该分支的现有提交`;
+        warnEl.classList.remove('hidden');
+      } else {
+        warnEl.textContent = '';
+        warnEl.classList.add('hidden');
+      }
+    }
+
+    function populateBaseSelect(preselect, targetWs = '', resetDefault = false) {
       const sel = $('baseBranchSelect');
       const ws = targetWs || state.createTargetWorkspace || state.activeWorkspace;
       const targetRepo = getRepoByWorkspace(ws);
@@ -2431,18 +2445,31 @@
         hint.textContent = repoLabel ? `目标仓库：${repoLabel}` : '';
       }
       const cur = targetRepo.currentBranch;
-      const prevVal = preselect || sel.value;
+      const prevVal = preselect || (resetDefault ? '' : sel.value);
       const opts = [];
-      if (!targetRepo.detached && cur) {
-        opts.push(`<option value="${escapeHtml(cur)}">当前分支 (${escapeHtml(cur)})</option>`);
+      const allRemotes = targetRepo.remoteBranches || [];
+      const allLocals = targetRepo.localBranches || [];
+      // 优先把主干远端 origin/master / origin/main（无远端时回退本地 master / main）放在最前作为默认基线
+      const preferredRemotes = allRemotes.filter((b) => b.name === 'origin/master' || b.name === 'origin/main');
+      const preferredLocals = preferredRemotes.length
+        ? []
+        : allLocals.filter((b) => b.name === 'master' || b.name === 'main');
+      if (preferredRemotes.length) {
+        opts.push(`<optgroup label="推荐主干基线（自动拉最新）">${preferredRemotes.map((b) => `<option value="${escapeHtml(b.name)}">${escapeHtml(b.name)}（推荐）</option>`).join('')}</optgroup>`);
+      } else if (preferredLocals.length) {
+        opts.push(`<optgroup label="推荐主干基线">${preferredLocals.map((b) => `<option value="${escapeHtml(b.name)}">${escapeHtml(b.name)}（推荐）</option>`).join('')}</optgroup>`);
       }
-      const locals = (targetRepo.localBranches || []).filter((b) => b.name !== cur);
+      const preferredLocalSet = new Set(preferredLocals.map((b) => b.name));
+      if (!targetRepo.detached && cur && !preferredLocalSet.has(cur)) {
+        opts.push(`<optgroup label="当前工作区"><option value="${escapeHtml(cur)}">当前分支 (${escapeHtml(cur)})</option></optgroup>`);
+      }
+      const locals = allLocals.filter((b) => b.name !== cur && !preferredLocalSet.has(b.name));
       if (locals.length) {
         opts.push(`<optgroup label="本地分支">${locals.map((b) => `<option value="${escapeHtml(b.name)}">${escapeHtml(b.name)}</option>`).join('')}</optgroup>`);
       }
-      const remotes = (targetRepo.remoteBranches || []).slice(0, 60);
-      if (remotes.length) {
-        opts.push(`<optgroup label="最近更新的远程分支">${remotes.map((b) => `<option value="${escapeHtml(b.name)}">${escapeHtml(b.name)}</option>`).join('')}</optgroup>`);
+      const restRemotes = allRemotes.filter((b) => b.name !== 'origin/master' && b.name !== 'origin/main').slice(0, 60);
+      if (restRemotes.length) {
+        opts.push(`<optgroup label="最近更新的远程分支">${restRemotes.map((b) => `<option value="${escapeHtml(b.name)}">${escapeHtml(b.name)}</option>`).join('')}</optgroup>`);
       }
       sel.innerHTML = opts.join('');
       if (prevVal && [...sel.options].some((o) => o.value === prevVal)) {
@@ -2454,6 +2481,7 @@
         sel.prepend(opt);
         sel.value = preselect;
       }
+      updateCreateBaseWarn();
     }
 
     function switchTab(tab) {
@@ -3398,11 +3426,13 @@
     // Event bindings
     $('btnToggleCreate').addEventListener('click', () => {
       const box = $('createBox');
+      const opening = box.classList.contains('hidden');
       state.createTargetWorkspace = state.activeWorkspace;
-      populateBaseSelect('', state.activeWorkspace);
+      populateBaseSelect('', state.activeWorkspace, opening);
       box.classList.toggle('hidden');
       if (!box.classList.contains('hidden')) $('newBranchName').focus();
     });
+    $('baseBranchSelect').addEventListener('change', updateCreateBaseWarn);
 
     $('btnCancelCreate').addEventListener('click', () => {
       $('createBox').classList.add('hidden');
@@ -4353,7 +4383,7 @@
           state.createTargetWorkspace = targetWs;
           $('createBox').classList.remove('hidden');
           $('mrBox').classList.add('hidden');
-          populateBaseSelect('', targetWs);
+          populateBaseSelect('', targetWs, true);
           $('newBranchName').focus();
           return;
         }
@@ -4702,7 +4732,8 @@
       const prevVal = preselect || sel.value;
       const opts = [];
       const locals = repo.localBranches || [];
-      const remotes = (repo.remoteBranches || []).slice(0, 80);
+      const allRemotes = repo.remoteBranches || [];
+      const remotes = allRemotes.slice(0, 80);
       if (state.wtMode === 'existing') {
         const availableLocals = locals.filter((b) => !b.worktreePath && !b.isCurrent);
         if (availableLocals.length) {
@@ -4713,8 +4744,8 @@
         }
       } else {
         // 新建分支模式优先把主干远端 origin/master / origin/main 放在最前，防误基于开发分支切出串代码
-        const preferredRemotes = remotes.filter((b) => b.name === 'origin/master' || b.name === 'origin/main');
-        const restRemotes = remotes.filter((b) => b.name !== 'origin/master' && b.name !== 'origin/main');
+        const preferredRemotes = allRemotes.filter((b) => b.name === 'origin/master' || b.name === 'origin/main');
+        const restRemotes = allRemotes.filter((b) => b.name !== 'origin/master' && b.name !== 'origin/main').slice(0, 80);
         if (preferredRemotes.length) {
           opts.push(`<optgroup label="推荐主干基线（自动拉最新）">${preferredRemotes.map((b) => `<option value="${escapeHtml(b.name)}">${escapeHtml(b.name)}（推荐）</option>`).join('')}</optgroup>`);
         }
