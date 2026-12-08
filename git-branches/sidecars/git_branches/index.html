@@ -5294,13 +5294,17 @@
         const wsPath = targetPath;
         hideIdeMenu();
         if (ideId) localStorage.setItem('gb_preferred_ide', ideId);
-        const res = await apiPost('/api/worktree/open', {
-          worktreePath: wsPath,
-          target: 'ide',
-          ideId,
-        });
-        if (res?.ok) showToast(res.message || '已在 IDE 中打开', 'ok');
-        else showToast(res?.error || '打开 IDE 失败', 'err');
+        try {
+          const res = await apiPost('/api/worktree/open', {
+            worktreePath: wsPath,
+            target: 'ide',
+            ideId,
+          });
+          if (res?.ok) showToast(res.message || '已在 IDE 中打开', 'ok');
+          else showToast(res?.error || '打开 IDE 失败', 'err');
+        } catch (err) {
+          showToast(err?.message || '打开 IDE 失败', 'err');
+        }
       });
 
       document.addEventListener('mousedown', (e) => {

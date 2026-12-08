@@ -1207,22 +1207,22 @@ function detectInstalledIdes() {
   if (process.platform === 'darwin') {
     const appRoots = ['/Applications', join(homedir(), 'Applications')];
     const candidates = [
-      { id: 'antigravity', name: 'Antigravity', apps: ['Antigravity.app'] },
-      { id: 'antigravity-ide', name: 'Antigravity IDE', apps: ['Antigravity IDE.app'] },
-      { id: 'antigravity-code', name: 'Antigravity Code', apps: ['Antigravity Code.app'] },
-      { id: 'cursor', name: 'Cursor', apps: ['Cursor.app'] },
-      { id: 'vscode', name: 'VS Code', apps: ['Visual Studio Code.app'] },
-      { id: 'vscode-insiders', name: 'VS Code Insiders', apps: ['Visual Studio Code - Insiders.app'] },
-      { id: 'trae', name: 'Trae', apps: ['Trae.app'] },
-      { id: 'windsurf', name: 'Windsurf', apps: ['Windsurf.app'] },
-      { id: 'kiro', name: 'Kiro', apps: ['Kiro.app'] },
+      { id: 'antigravity-ide', name: 'Antigravity IDE', apps: ['Antigravity IDE.app'], cli: 'Contents/Resources/app/bin/antigravity-ide' },
+      { id: 'antigravity-code', name: 'Antigravity Code', apps: ['Antigravity Code.app'], cli: 'Contents/Resources/app/bin/antigravity-ide' },
+      { id: 'antigravity', name: 'Antigravity', apps: ['Antigravity.app'], cli: 'Contents/Resources/app/bin/antigravity', requireCli: true },
+      { id: 'cursor', name: 'Cursor', apps: ['Cursor.app'], cli: 'Contents/Resources/app/bin/cursor' },
+      { id: 'vscode', name: 'VS Code', apps: ['Visual Studio Code.app'], cli: 'Contents/Resources/app/bin/code' },
+      { id: 'vscode-insiders', name: 'VS Code Insiders', apps: ['Visual Studio Code - Insiders.app'], cli: 'Contents/Resources/app/bin/code-insiders' },
+      { id: 'trae', name: 'Trae', apps: ['Trae.app'], cli: 'Contents/Resources/app/bin/trae' },
+      { id: 'windsurf', name: 'Windsurf', apps: ['Windsurf.app'], cli: 'Contents/Resources/app/bin/windsurf' },
+      { id: 'kiro', name: 'Kiro', apps: ['Kiro.app'], cli: 'Contents/Resources/app/bin/kiro' },
       { id: 'zed', name: 'Zed', apps: ['Zed.app'] },
       { id: 'webstorm', name: 'WebStorm', apps: ['WebStorm.app'] },
       { id: 'idea', name: 'IntelliJ IDEA', apps: ['IntelliJ IDEA.app', 'IntelliJ IDEA CE.app'] },
       { id: 'pycharm', name: 'PyCharm', apps: ['PyCharm.app', 'PyCharm CE.app'] },
       { id: 'goland', name: 'GoLand', apps: ['GoLand.app'] },
       { id: 'fleet', name: 'Fleet', apps: ['Fleet.app'] },
-      { id: 'sublime', name: 'Sublime Text', apps: ['Sublime Text.app'] },
+      { id: 'sublime', name: 'Sublime Text', apps: ['Sublime Text.app'], cli: 'Contents/SharedSupport/bin/subl' },
       { id: 'xcode', name: 'Xcode', apps: ['Xcode.app'] },
     ];
     const found = [];
@@ -1238,7 +1238,10 @@ function detectInstalledIdes() {
         }
         if (matchedPath) break;
       }
-      if (matchedPath) found.push({ id: item.id, name: item.name, path: matchedPath });
+      if (!matchedPath) continue;
+      const cliPath = item.cli && existsSync(join(matchedPath, item.cli)) ? join(matchedPath, item.cli) : '';
+      if (item.requireCli && !cliPath) continue;
+      found.push({ id: item.id, name: item.name, path: matchedPath, cliPath });
     }
     return found;
   }
@@ -1288,7 +1291,23 @@ function openWorktreeTarget(worktreePath, target = 'finder', ideId = '') {
       }
       const chosen = (ideId && ides.find((i) => i.id === ideId)) || ides[0];
       if (process.platform === 'darwin') {
-        execFile('open', ['-a', chosen.path, absPath], (err) => (err ? rejectOpen(err) : resolveOpen(`已在 ${chosen.name} 中打开`)));
+        if (chosen.cliPath) {
+          let settled = false;
+          const done = (msg) => {
+            if (!settled) {
+              settled = true;
+              resolveOpen(msg);
+            }
+          };
+          const child = spawn(chosen.cliPath, ['-n', absPath], { detached: true, stdio: 'ignore' });
+          child.on('error', () => {
+            execFile('open', ['-a', chosen.path, absPath], (err) => (err ? rejectOpen(err) : done(`已在 ${chosen.name} 中打开`)));
+          });
+          child.unref();
+          setTimeout(() => done(`已在 ${chosen.name} 中打开`), 220);
+        } else {
+          execFile('open', ['-a', chosen.path, absPath], (err) => (err ? rejectOpen(err) : resolveOpen(`已在 ${chosen.name} 中打开`)));
+        }
       } else if (process.platform === 'win32') {
         let settled = false;
         const done = (msg) => {
