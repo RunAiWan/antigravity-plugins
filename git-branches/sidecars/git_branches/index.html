@@ -554,6 +554,11 @@
       border-color: color-mix(in srgb, var(--gb-info) 36%, transparent);
       background: color-mix(in srgb, var(--gb-info) 12%, transparent);
     }
+    .badge-purple {
+      color: color-mix(in srgb, #a855f7 82%, var(--gb-fg));
+      border-color: rgba(168, 85, 247, 0.38);
+      background: rgba(168, 85, 247, 0.14);
+    }
 
     /* Collapsible panels */
     .collapse-arrow {
@@ -2757,9 +2762,9 @@
               const isProtected = ['master', 'main', 'uat', 'test', 'demo', 'stage', 'pre_prod'].includes(b.name);
               const needsPush = !isProtected && (b.ahead > 0 || !b.upstream || b.gone);
               actionsHtml = `
+                ${hasRemoteTrack ? `<button class="btn btn-sm btn-primary" data-act="ask-fetch-merge" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="选择仅拉取更新或拉取并合并到当前分支">拉取</button>` : ''}
                 <button class="btn btn-sm" data-act="checkout" ${wsAttr} data-branch="${escapeHtml(b.name)}">切换</button>
                 <button class="btn btn-sm" data-act="wt-from-local" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="用此分支新建独立工作树目录（不影响当前分支）">+树</button>
-                ${hasRemoteTrack ? `<button class="btn btn-sm btn-primary" data-act="ask-fetch-merge" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="选择仅拉取更新或拉取并合并到当前分支">拉取</button>` : ''}
                 ${needsPush ? `<button class="btn btn-sm btn-green" data-act="push-branch" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="${b.ahead > 0 ? `推送 ${b.ahead} 个提交到远端` : `发布并推送 ${escapeHtml(b.name)} 到远端`}">${b.ahead > 0 ? `推↑${b.ahead}` : '推送'}</button>` : ''}
                 <button class="btn btn-sm btn-danger" data-act="ask-del" ${wsAttr} data-branch="${escapeHtml(b.name)}" title="删除分支">删</button>`;
             }
@@ -3140,7 +3145,9 @@
           groupPrefix: ws,
         });
 
-        const subBadges = [];
+        const subBadges = [
+          '<span class="badge badge-purple">子仓库</span>',
+        ];
         if (sub.headHash) subBadges.push(`<span class="badge">${escapeHtml(sub.headHash)}</span>`);
         if (changesTotal > 0) subBadges.push(`<span class="badge badge-amber">更改 ${changesTotal}</span>`);
         else subBadges.push('<span class="badge badge-green">工作区干净</span>');
