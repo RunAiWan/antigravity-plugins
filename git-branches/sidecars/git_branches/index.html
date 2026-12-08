@@ -207,7 +207,7 @@
     }
     .btn-sm { padding: 3px 7px; font-size: 11.5px; }
     .btn-xs { padding: 1px 6px; font-size: 11px; border-radius: 4px; }
-    .hidden { display: none !important; }
+    .hidden:not(.mainrepo-body):not(.subdock-body):not(.group-body):not(.panel-box):not(.conflict-panel) { display: none !important; }
 
     /* Merge alert banner */
     .merge-banner {
@@ -373,15 +373,17 @@
       opacity: 1;
       transform: translateY(0);
       overflow-y: auto;
+      contain: layout paint;
+      will-change: height, opacity;
       transition:
-        height 0.24s var(--gb-ease),
-        opacity 0.22s var(--gb-ease),
-        transform 0.24s var(--gb-ease),
-        padding-top 0.24s var(--gb-ease),
-        padding-bottom 0.24s var(--gb-ease),
-        border-width 0.24s var(--gb-ease),
-        margin-top 0.24s var(--gb-ease),
-        display 0.24s allow-discrete;
+        height 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+        transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+        padding-top 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+        padding-bottom 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+        border-width 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+        margin-top 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+        display 0.2s allow-discrete;
     }
     @starting-style {
       .conflict-panel:not(.hidden) {
@@ -396,7 +398,7 @@
       }
     }
     .conflict-panel.hidden {
-      display: none !important;
+      display: none;
       height: 0;
       opacity: 0;
       transform: translateY(-4px);
@@ -577,15 +579,17 @@
       opacity: 1;
       transform: translateY(0);
       overflow: hidden;
+      contain: layout paint;
+      will-change: height, opacity;
       transition:
-        height 0.24s var(--gb-ease),
-        opacity 0.22s var(--gb-ease),
-        transform 0.24s var(--gb-ease),
-        padding-top 0.24s var(--gb-ease),
-        padding-bottom 0.24s var(--gb-ease),
-        border-width 0.24s var(--gb-ease),
-        margin-top 0.24s var(--gb-ease),
-        display 0.24s allow-discrete;
+        height 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+        transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+        padding-top 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+        padding-bottom 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+        border-width 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+        margin-top 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+        display 0.2s allow-discrete;
     }
     @starting-style {
       .panel-box:not(.hidden) {
@@ -599,7 +603,7 @@
       }
     }
     .panel-box.hidden {
-      display: none !important;
+      display: none;
       height: 0;
       opacity: 0;
       transform: translateY(-4px);
@@ -858,6 +862,11 @@
     .list > * {
       flex-shrink: 0;
     }
+    .list .item,
+    .subdock-list .item {
+      content-visibility: auto;
+      contain-intrinsic-size: auto 44px;
+    }
     .item {
       display: flex;
       align-items: center;
@@ -1014,13 +1023,15 @@
       height: auto;
       opacity: 1;
       overflow: hidden;
+      contain: layout paint;
+      will-change: height, opacity;
       transition:
-        height 0.24s var(--gb-ease),
-        opacity 0.22s var(--gb-ease),
-        padding-top 0.24s var(--gb-ease),
-        padding-bottom 0.24s var(--gb-ease),
-        border-top-width 0.24s var(--gb-ease),
-        display 0.24s allow-discrete;
+        height 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+        padding-top 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+        padding-bottom 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+        border-top-width 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+        display 0.2s allow-discrete;
     }
     @starting-style {
       .subdock-body:not(.hidden) {
@@ -1032,7 +1043,7 @@
       }
     }
     .subdock-body.hidden {
-      display: none !important;
+      display: none;
       height: 0;
       opacity: 0;
       padding-top: 0;
@@ -1056,11 +1067,13 @@
       height: auto;
       opacity: 1;
       overflow: hidden;
+      contain: layout paint;
+      will-change: height, opacity;
       transition:
-        height 0.24s var(--gb-ease),
-        opacity 0.2s var(--gb-ease),
-        margin-top 0.24s var(--gb-ease),
-        display 0.24s allow-discrete;
+        height 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+        margin-top 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+        display 0.2s allow-discrete;
     }
     @starting-style {
       .mainrepo-body:not(.hidden) {
@@ -1070,7 +1083,7 @@
       }
     }
     .mainrepo-body.hidden {
-      display: none !important;
+      display: none;
       height: 0;
       opacity: 0;
       margin-top: -8px;
@@ -1095,10 +1108,12 @@
       height: auto;
       opacity: 1;
       overflow: hidden;
+      contain: layout paint;
+      will-change: height, opacity;
       transition:
-        height 0.22s var(--gb-ease),
-        opacity 0.2s var(--gb-ease),
-        display 0.22s allow-discrete;
+        height 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+        display 0.2s allow-discrete;
     }
     @starting-style {
       .group-body:not(.hidden) {
@@ -1107,7 +1122,7 @@
       }
     }
     .group-body.hidden {
-      display: none !important;
+      display: none;
       height: 0;
       opacity: 0;
     }
