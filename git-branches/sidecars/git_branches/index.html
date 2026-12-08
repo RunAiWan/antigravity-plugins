@@ -64,6 +64,7 @@
       height: 100vh;
       padding: 10px 12px;
       gap: 8px;
+      overflow: hidden;
     }
 
     /* Header */
@@ -71,13 +72,15 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      flex-wrap: wrap;
       gap: 6px;
+      flex-shrink: 0;
     }
     .repo-select-wrap {
       display: flex;
       align-items: center;
       gap: 6px;
-      min-width: 0;
+      min-width: 120px;
       flex: 1;
     }
     .repo-name {
@@ -220,6 +223,7 @@
       justify-content: space-between;
       gap: 8px;
       flex-wrap: wrap;
+      flex-shrink: 0;
       font-size: 12px;
       color: color-mix(in srgb, var(--gb-red) 38%, var(--gb-fg));
     }
@@ -483,6 +487,7 @@
       display: flex;
       flex-direction: column;
       gap: 7px;
+      flex-shrink: 0;
     }
     .current-row {
       display: flex;
@@ -581,9 +586,11 @@
       gap: 7px;
       flex-shrink: 0;
       height: auto;
+      max-height: 55vh;
       opacity: 1;
       transform: translateY(0);
-      overflow: hidden;
+      overflow-y: auto;
+      overflow-x: hidden;
       contain: layout paint;
       will-change: height, opacity;
       transition:
@@ -599,23 +606,27 @@
     @starting-style {
       .panel-box:not(.hidden) {
         height: 0;
+        max-height: 0;
         opacity: 0;
         transform: translateY(-4px);
         padding-top: 0;
         padding-bottom: 0;
         border-width: 0;
         margin-top: -8px;
+        overflow: hidden;
       }
     }
     .panel-box.hidden {
       display: none;
       height: 0;
+      max-height: 0;
       opacity: 0;
       transform: translateY(-4px);
       padding-top: 0;
       padding-bottom: 0;
       border-width: 0;
       margin-top: -8px;
+      overflow: hidden;
     }
     .field-row {
       display: flex;
@@ -762,11 +773,14 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      flex-wrap: wrap;
       gap: 6px;
     }
     .panel-actions-right {
       display: flex;
       gap: 6px;
+      margin-left: auto;
+      flex-shrink: 0;
     }
 
     /* Tabs + search */
@@ -904,12 +918,19 @@
     .item-name {
       font-weight: 500;
       font-size: 12.5px;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      min-width: 0;
       display: flex;
       align-items: center;
       gap: 6px;
+    }
+    .item-name-text {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .item-name .badge {
+      flex-shrink: 0;
     }
     .item-sub {
       font-size: 11px;
@@ -983,13 +1004,13 @@
       padding: 4px 8px;
     }
     .subrepos-dock {
-      flex: 0 1 auto;
+      flex: 0 0 auto;
       min-height: 0;
       display: flex;
       flex-direction: column;
       gap: 6px;
       margin-top: 2px;
-      max-height: 54vh;
+      max-height: 46vh;
       overflow-y: auto;
     }
     .subrepos-dock.hidden { display: none; }
@@ -999,8 +1020,9 @@
       border-radius: var(--gb-radius);
       display: flex;
       flex-direction: column;
-      flex: 0 1 auto;
+      flex: 0 0 auto;
       min-height: 0;
+      max-height: 46vh;
       overflow: hidden;
     }
     .subdock-head {
@@ -1010,6 +1032,7 @@
       padding: 8px 10px;
       cursor: pointer;
       user-select: none;
+      flex-shrink: 0;
     }
     .subdock-row1 {
       display: flex;
@@ -1111,7 +1134,7 @@
       max-height: none;
     }
     .subrepos-dock.expanded-full .subdock-card {
-      flex: 0 1 auto;
+      flex: 1 1 auto;
       min-height: 0;
       max-height: 100%;
     }
@@ -1348,7 +1371,7 @@
       pointer-events: none;
       transform: translateY(8px);
       transition: opacity 0.2s var(--gb-ease), transform 0.2s var(--gb-ease);
-      z-index: 50;
+      z-index: 9990;
       word-break: break-word;
       max-height: 120px;
       overflow-y: auto;
@@ -2794,7 +2817,7 @@
               <div class="item-main">
                 <div class="item-name" title="${escapeHtml(b.name)}">
                   ${b.isCurrent ? '<span class="branch-dot"></span>' : ''}
-                  <span style="overflow:hidden;text-overflow:ellipsis">${escapeHtml(b.name)}</span>
+                  <span class="item-name-text">${escapeHtml(b.name)}</span>
                   ${trackParts.join('')}
                 </div>
                 <div class="item-sub" title="${escapeHtml(b.subject)}">${escapeHtml(b.hash)} · ${escapeHtml(b.relTime)} · ${escapeHtml(b.subject)}</div>
@@ -2838,7 +2861,7 @@
                  ${!isProtectedRemote ? `<button class="btn btn-sm btn-danger" data-act="ask-del-remote-only" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="删除远程分支 ${escapeHtml(b.name)}">删</button>` : ''}`;
             return `<div class="item">
               <div class="item-main">
-                <div class="item-name" title="${escapeHtml(b.name)}">${escapeHtml(b.name)}</div>
+                <div class="item-name" title="${escapeHtml(b.name)}"><span class="item-name-text">${escapeHtml(b.name)}</span></div>
                 <div class="item-sub" title="${escapeHtml(b.subject)}">${escapeHtml(b.hash)} · ${escapeHtml(b.relTime)} · ${escapeHtml(b.subject)}</div>
               </div>
               <div class="item-actions">${actionsHtml}</div>
@@ -2965,8 +2988,8 @@
               <div class="item-main">
                 <div class="item-name" title="${escapeHtml(titleBranch)}">
                   ${wt.isActive ? '<span class="branch-dot"></span>' : ''}
-                  <span style="overflow:hidden;text-overflow:ellipsis">${escapeHtml(titleBranch)}</span>
-                  <span style="font-size:11px;color:var(--gb-subtle);font-weight:400">(${escapeHtml(wt.name)})</span>
+                  <span class="item-name-text">${escapeHtml(titleBranch)}</span>
+                  <span style="font-size:11px;color:var(--gb-subtle);font-weight:400;flex-shrink:0">(${escapeHtml(wt.name)})</span>
                 </div>
                 <div class="wt-card-path" title="${escapeHtml(wt.path)}">${escapeHtml(wt.path)}</div>
                 <div class="item-sub" title="${escapeHtml(wt.subject)}">${escapeHtml(wt.shortHash || '-')} · ${escapeHtml(wt.relTime || '-')} · ${escapeHtml(wt.subject || '')}</div>
@@ -2996,7 +3019,7 @@
         return topBar + list
           .map((s) => `<div class="item">
             <div class="item-main">
-              <div class="item-name" title="${escapeHtml(s.message)}">${escapeHtml(s.ref)} · ${escapeHtml(s.message)}</div>
+              <div class="item-name" title="${escapeHtml(s.message)}"><span class="item-name-text">${escapeHtml(s.ref)} · ${escapeHtml(s.message)}</span></div>
               <div class="item-sub">${escapeHtml(s.relTime)}</div>
             </div>
             <div class="item-actions">
@@ -3067,8 +3090,8 @@
             <div class="item ${isHead ? 'is-current' : ''}" style="border:none;border-radius:0;cursor:pointer" data-act="toggle-commit" ${wsAttr} data-hash="${escapeHtml(c.hash)}">
               <div class="item-main">
                 <div class="item-name" data-tip="点击展开查看提交详情与改动文件">
-                  <span>${isExpanded ? '▾' : '▸'}</span>
-                  <span>${escapeHtml(c.subject)}</span>
+                  <span style="flex-shrink:0">${isExpanded ? '▾' : '▸'}</span>
+                  <span class="item-name-text">${escapeHtml(c.subject)}</span>
                 </div>
                 <div class="item-sub">${escapeHtml(c.hash)} · ${escapeHtml(c.author)} · ${escapeHtml(c.relTime)}</div>
               </div>
