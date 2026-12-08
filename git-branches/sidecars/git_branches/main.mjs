@@ -718,21 +718,21 @@ async function ensureConversationForWorkspace(wtPath, titleHint = '', forceNew =
     return { projectId, conversationId: existing[0].id, created: false };
   }
 
-  const rawTitle = String(titleHint || '').trim() || basename(targetAbs);
-  const wtPrefix = options.isConflict ? '⚡' : '🌿';
-  const baseTitle = (isSubWt && !/^(?:🌿|⚡)/.test(rawTitle)) ? `${wtPrefix} ${rawTitle}` : rawTitle;
-  const existingTitles = new Set(existing.map((c) => String(c?.annotations?.title || '').trim()).filter(Boolean));
-  let finalTitle = baseTitle;
-  if (existingTitles.has(finalTitle)) {
-    let seq = 2;
-    while (existingTitles.has(`${baseTitle} #${seq}`)) seq += 1;
-    finalTitle = `${baseTitle} #${seq}`;
+  const createPayload = { projectId };
+  if (options.isConflict) {
+    const rawTitle = String(titleHint || '').trim() || basename(targetAbs);
+    const baseTitle = !/^(?:🌿|⚡)/.test(rawTitle) ? `⚡ ${rawTitle}` : rawTitle;
+    const existingTitles = new Set(existing.map((c) => String(c?.annotations?.title || '').trim()).filter(Boolean));
+    let finalTitle = baseTitle;
+    if (existingTitles.has(finalTitle)) {
+      let seq = 2;
+      while (existingTitles.has(`${baseTitle} #${seq}`)) seq += 1;
+      finalTitle = `${baseTitle} #${seq}`;
+    }
+    createPayload.title = finalTitle;
   }
 
-  const createRes = await callAntigravityLs('product.v1.ConversationService/CreateConversation', {
-    projectId,
-    title: finalTitle,
-  });
+  const createRes = await callAntigravityLs('product.v1.ConversationService/CreateConversation', createPayload);
   const conversationId = createRes?.conversation?.id;
   if (!conversationId) {
     throw new Error('创建 Antigravity 会话失败');
