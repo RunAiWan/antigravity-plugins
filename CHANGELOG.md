@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## v1.4.4 (2026-12-08)
+- macOS Electron 类 IDE 改用 open -n -a --args -n 以支持已运行实例新开目录
+
 ## v1.4.3 (2026-12-08)
 - macOS 统一使用 open -a 启动 IDE，修复 antigravity-ide CLI 报错退出导致无反应的问题
 

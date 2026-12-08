@@ -1291,7 +1291,10 @@ function openWorktreeTarget(worktreePath, target = 'finder', ideId = '') {
       }
       const chosen = (ideId && ides.find((i) => i.id === ideId)) || ides[0];
       if (process.platform === 'darwin') {
-        execFile('open', ['-a', chosen.path, absPath], (err) => (err ? rejectOpen(err) : resolveOpen(`已在 ${chosen.name} 中打开`)));
+        const openArgs = chosen.cliPath
+          ? ['-n', '-a', chosen.path, '--args', '-n', absPath]
+          : ['-a', chosen.path, absPath];
+        execFile('open', openArgs, (err) => (err ? rejectOpen(err) : resolveOpen(`已在 ${chosen.name} 中打开`)));
       } else if (process.platform === 'win32') {
         let settled = false;
         const done = (msg) => {
