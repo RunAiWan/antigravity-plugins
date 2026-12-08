@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## v1.4.3 (2026-12-08)
+- macOS 统一使用 open -a 启动 IDE，修复 antigravity-ide CLI 报错退出导致无反应的问题
+
 ## v1.4.2 (2026-12-08)
 - 过滤非IDE宿主应用并优先通过IDE CLI(-n)打开工作区目录
 
