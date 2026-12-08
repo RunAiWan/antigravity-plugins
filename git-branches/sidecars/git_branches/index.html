@@ -856,83 +856,11 @@
     }
     .ctx-sub { font-size: 10.5px; color: var(--gb-subtle); flex-shrink: 0; }
     .ctx-sep { height: 1px; background: var(--gb-border); margin: 4px 2px; }
-    .gb-more-menu {
-      min-width: 210px;
-      max-width: 270px;
-      padding: 5px;
-      border-radius: 8px;
-      transform-origin: top right;
-      animation: gb-pop-in 0.14s var(--gb-ease);
-    }
-    .gb-more-menu .ctx-item {
-      padding: 6px 9px;
-      gap: 8px;
-    }
-    .gb-more-menu .ctx-info {
-      padding: 5px 9px 4px;
-      font-size: 11px;
-      color: var(--gb-subtle);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      user-select: none;
-    }
-    .gb-more-menu .ctx-item.is-confirming {
-      background: color-mix(in srgb, var(--gb-primary) 18%, transparent);
-      color: var(--gb-primary-text);
-      font-weight: 600;
-      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gb-primary) 48%, transparent);
-    }
-    .gb-more-menu .ctx-item.danger.is-confirming {
+    .ctx-item.is-confirming {
       background: color-mix(in srgb, var(--gb-danger) 18%, transparent);
       color: color-mix(in srgb, var(--gb-danger) 92%, var(--gb-fg));
       font-weight: 600;
       box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gb-danger) 50%, transparent);
-    }
-    .gb-more-menu .ctx-item:disabled {
-      cursor: not-allowed;
-    }
-    .gb-more-menu .ctx-item:disabled:not(.is-loading) {
-      opacity: 0.42;
-      pointer-events: none;
-    }
-    .gb-more-menu .ctx-item.is-loading {
-      cursor: wait;
-      opacity: 1;
-      background: color-mix(in srgb, var(--gb-primary) 14%, transparent);
-      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gb-primary) 42%, transparent);
-    }
-    .gb-more-menu .ctx-item.danger.is-loading {
-      background: color-mix(in srgb, var(--gb-danger) 16%, transparent);
-      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gb-danger) 46%, transparent);
-    }
-    .gb-more-menu .ctx-item.is-loading .ctx-item-left svg {
-      display: none;
-    }
-    .gb-more-menu .ctx-item.is-loading .ctx-item-left::before {
-      content: "";
-      display: inline-block;
-      width: 12px;
-      height: 12px;
-      border: 1.8px solid currentColor;
-      border-right-color: transparent;
-      border-radius: 50%;
-      animation: gb-spin 0.65s linear infinite;
-      flex-shrink: 0;
-    }
-    .ctx-item-left {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      min-width: 0;
-    }
-    .ctx-item-left svg {
-      flex-shrink: 0;
-      opacity: 0.82;
-    }
-    @keyframes gb-pop-in {
-      from { opacity: 0; transform: translateY(-4px) scale(0.97); }
-      to { opacity: 1; transform: translateY(0) scale(1); }
     }
 
     .search-input {
@@ -1026,51 +954,6 @@
       gap: 4px;
       flex-shrink: 0;
       flex-wrap: nowrap;
-    }
-    .btn-row-primary {
-      min-width: 44px;
-      height: 24px;
-      padding: 0 9px;
-      font-size: 11.5px;
-      border-radius: 5px;
-      font-weight: 500;
-    }
-    .btn-more-dots {
-      height: 24px;
-      padding: 0 8px;
-      border-radius: 5px;
-      font-size: 11.5px;
-      font-weight: 500;
-      color: var(--gb-muted);
-      background: var(--gb-card);
-      border-color: var(--gb-border);
-      white-space: nowrap;
-    }
-    .btn-more-dots:hover:not(:disabled),
-    .btn-more-dots.is-open {
-      background: var(--gb-card-hover);
-      border-color: var(--gb-border);
-      color: var(--gb-fg);
-    }
-    .btn-more-dots.is-open {
-      color: var(--gb-primary-text);
-      border-color: color-mix(in srgb, var(--gb-primary) 40%, transparent);
-      background: color-mix(in srgb, var(--gb-primary) 12%, transparent);
-    }
-    .branch-current-pill {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 5px;
-      height: 24px;
-      min-width: 72px;
-      padding: 0 10px;
-      border-radius: 5px;
-      font-size: 11px;
-      font-weight: 600;
-      color: color-mix(in srgb, var(--gb-green) 80%, var(--gb-fg));
-      background: color-mix(in srgb, var(--gb-green) 11%, transparent);
-      border: 1px solid color-mix(in srgb, var(--gb-green) 32%, transparent);
     }
 
     /* VS Code style Change Group */
@@ -2899,15 +2782,15 @@
             const isForceDelRemote = matchPending('force-del-remote', b.name);
             const isFetchMerge = matchPending('fetch-merge', b.name);
             const isConfirmFetchMerge = matchPending('confirm-fetch-merge', b.name);
+            const isPushBranch = matchPending('push-branch', b.name);
             const hasRemoteTrack = Boolean(b.upstream && !b.gone);
-            const moreBtn = (kind) => `<button class="btn btn-more-dots" data-act="open-branch-menu" data-menu-kind="${kind}" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-wt-path="${escapeHtml(b.worktreePath || '')}" data-has-remote="${hasRemoteTrack ? '1' : '0'}" data-ahead="${b.ahead || 0}" data-upstream="${escapeHtml(b.upstream || '')}" data-gone="${b.gone ? '1' : '0'}" title="展开全部更多操作">更多</button>`;
             let actionsHtml = '';
             if (b.isCurrent) {
-              actionsHtml = '<span class="branch-current-pill"><span class="branch-dot" style="width:6px;height:6px"></span>当前</span>';
+              actionsHtml = '<span class="badge badge-green">当前</span>';
             } else if (b.worktreePath) {
               actionsHtml = `
-                <button class="btn btn-row-primary btn-primary" data-act="switch-workspace" data-workspace="${escapeHtml(b.worktreePath)}" data-tip="切入该分支所在的工作树及对应会话窗口">切入</button>
-                ${moreBtn('local-wt')}`;
+                <button class="btn btn-sm btn-primary" data-act="switch-workspace" data-workspace="${escapeHtml(b.worktreePath)}" data-tip="切入该分支所在的工作树及对应会话窗口">切入</button>
+                <button class="btn btn-sm" data-act="wt-new-session" data-wt-path="${escapeHtml(b.worktreePath)}" data-branch="${escapeHtml(b.name)}" data-tip="在该分支工作树下创建新会话窗口">+会话</button>`;
             } else if (isForceDel || isForceDelRemote) {
               actionsHtml = `<button class="btn btn-sm btn-danger" data-act="${isForceDelRemote ? 'confirm-force-del-remote' : 'confirm-force-del'}" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="使用 git branch -D 强制删除未完全合并的分支">强制删除</button>
                  <button class="btn btn-sm" data-act="cancel-pending">取消</button>`;
@@ -2919,6 +2802,9 @@
                 : `<button class="btn btn-sm" data-act="confirm-del" ${wsAttr} data-branch="${escapeHtml(b.name)}">仅删本地</button>
                    <button class="btn btn-sm btn-danger" data-act="confirm-del-remote" ${wsAttr} data-branch="${escapeHtml(b.name)}">删本地+远程</button>
                    <button class="btn btn-sm" data-act="cancel-pending">取消</button>`;
+            } else if (isPushBranch) {
+              actionsHtml = `<button class="btn btn-sm btn-green" data-act="push-branch" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="确认将 ${escapeHtml(b.name)} 推送到远端 origin">确认推送</button>
+                 <button class="btn btn-sm" data-act="cancel-pending">取消</button>`;
             } else if (isConfirmFetchMerge && hasRemoteTrack) {
               actionsHtml = `
                 <button class="btn btn-sm btn-primary" data-act="confirm-fetch-merge" ${wsAttr} data-branch="${escapeHtml(b.upstream)}" data-local-branch="${escapeHtml(b.name)}" data-tip="确认拉取 ${escapeHtml(b.upstream)} 并合并到当前分支，无冲突则自动推送">确认拉并合并</button>
@@ -2929,9 +2815,14 @@
                 <button class="btn btn-sm btn-primary" data-act="ask-confirm-fetch-merge" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="先拉取 ${escapeHtml(b.upstream)} 最新代码并合并到当前分支，无冲突则自动推送">拉并合并</button>
                 <button class="btn btn-sm" data-act="cancel-pending">取消</button>`;
             } else {
+              const isProtected = ['master', 'main', 'uat', 'test', 'demo', 'stage', 'pre_prod'].includes(b.name);
+              const needsPush = !isProtected && (b.ahead > 0 || !b.upstream || b.gone);
               actionsHtml = `
-                <button class="btn btn-row-primary" data-act="checkout" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="切换到分支 ${escapeHtml(b.name)}">切换</button>
-                ${moreBtn('local')}`;
+                ${hasRemoteTrack ? `<button class="btn btn-sm btn-primary" data-act="ask-fetch-merge" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="选择仅拉取更新或拉取并合并到当前分支">拉取</button>` : ''}
+                <button class="btn btn-sm" data-act="checkout" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="切换到分支 ${escapeHtml(b.name)}">切换</button>
+                <button class="btn btn-sm" data-act="wt-from-local" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="用此分支新建独立工作树目录（不影响当前分支）">+树</button>
+                ${needsPush ? `<button class="btn btn-sm btn-green" data-act="ask-push-branch" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="${b.ahead > 0 ? `推送 ${b.ahead} 个提交到远端` : `发布并推送 ${escapeHtml(b.name)} 到远端`}">${b.ahead > 0 ? `推↑${b.ahead}` : '推送'}</button>` : ''}
+                <button class="btn btn-sm btn-danger" data-act="ask-del" ${wsAttr} data-branch="${escapeHtml(b.name)}" title="删除分支">删</button>`;
             }
             const trackParts = [];
             if (b.behind > 0) {
@@ -2987,8 +2878,11 @@
               ? `<button class="btn btn-sm" data-act="fetch-remote" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="仅拉取 ${escapeHtml(b.name)} 的远程更新 (git fetch)">仅拉取</button>
                  <button class="btn btn-sm btn-primary" data-act="ask-confirm-fetch-merge" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="先拉取 ${escapeHtml(b.name)} 最新代码并合并到当前分支，无冲突则自动推送">拉并合并</button>
                  <button class="btn btn-sm" data-act="cancel-pending">取消</button>`
-              : `<button class="btn btn-row-primary btn-primary" data-act="ask-fetch-merge" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="选择仅拉取或拉取并合并到当前分支">拉取</button>
-                 <button class="btn btn-more-dots" data-act="open-branch-menu" data-menu-kind="remote" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-protected="${isProtectedRemote ? '1' : '0'}" title="展开全部更多操作">更多</button>`;
+              : `<button class="btn btn-sm btn-primary" data-act="ask-fetch-merge" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="选择仅拉取或拉取并合并到当前分支">拉取</button>
+                 <button class="btn btn-sm" data-act="checkout-remote" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="检出该远程分支到本地并跟踪">检出</button>
+                 <button class="btn btn-sm" data-act="branch-from" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="基于此远程分支新建分支">+分支</button>
+                 <button class="btn btn-sm" data-act="wt-from-remote" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="基于此远程分支一键新建独立工作树">+树</button>
+                 ${!isProtectedRemote ? `<button class="btn btn-sm btn-danger" data-act="ask-del-remote-only" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="删除远程分支 ${escapeHtml(b.name)}">删</button>` : ''}`;
             return `<div class="item">
               <div class="item-main">
                 <div class="item-name" title="${escapeHtml(b.name)}"><span class="item-name-text">${escapeHtml(b.name)}</span></div>
@@ -3045,6 +2939,7 @@
           const isRemoveForce = matchPending('wt-force-remove', wt.path);
           const isRemoveForceDelBranch = matchPending('wt-force-remove-del-branch', wt.path);
           const isRemoveForceDelRemote = matchPending('wt-force-remove-del-remote', wt.path);
+          const isFinishConflictAsk = matchPending('wt-conflict-finish', wt.path);
           const titleBranch = wt.branch || (wt.detached ? `detached @ ${wt.shortHash}` : wt.name);
           const badges = [];
           if (wt.isMain) {
@@ -3108,14 +3003,24 @@
                 ${!canDelRemote && remoteTempBranch ? `<button class="btn btn-sm btn-danger" data-act="wt-confirm-remove" data-wt-path="${escapeHtml(wt.path)}" data-del-branch="1" data-del-remote="1" data-branch="${escapeHtml(remoteTempBranch)}" data-tip="移除工作树并删除远端临时分支 origin/${escapeHtml(remoteTempBranch)}">删除本地及远程</button>` : ''}
                 <button class="btn btn-sm" data-act="cancel-pending">取消</button>`;
             }
-          } else {
-            const isConflictWt = Boolean(wt.conflictTarget?.targetEnv || /^resolve-/.test(wt.name || ''));
-            const nmMode = wt.isNodeModulesSymlink ? 'symlink' : (wt.nodeModulesMode || '');
+          } else if (isFinishConflictAsk && canFinishConflict) {
             actionsHtml = `
-              ${canFinishConflict ? `<button class="btn btn-sm btn-green" data-act="wt-conflict-finish" data-wt-path="${escapeHtml(wt.path)}" data-target-env="${escapeHtml(wt.conflictTarget.targetEnv)}" data-tip="推送合并结果到 origin/${escapeHtml(wt.conflictTarget.targetEnv)} 并销毁临时工作树（若目标分支受保护，将自动推送临时分支并打开目标为 ${escapeHtml(wt.conflictTarget.targetEnv)} 的 MR）">推送至 ${escapeHtml(wt.conflictTarget.targetEnv)} 并销毁</button>` : ''}
-              ${!wt.isActive && wt.exists ? `<button class="btn btn-row-primary btn-primary" data-act="switch-workspace" data-workspace="${escapeHtml(wt.path)}" data-tip="切入此工作树并自动切换/创建对应会话窗口">切入</button>` : ''}
-              ${!wt.isMain && wt.exists && nmMode === 'symlink' ? `<button class="btn btn-sm btn-green" data-act="wt-link-deps" data-wt-path="${escapeHtml(wt.path)}" data-tip="将软链替换为零拷贝/硬链实体目录并清理旧缓存，修复 Webpack 卡死">转克隆</button>` : ''}
-              <button class="btn btn-more-dots" data-act="open-branch-menu" data-menu-kind="worktree" ${wsAttr} data-wt-path="${escapeHtml(wt.path)}" data-wt-name="${escapeHtml(wt.name)}" data-branch="${escapeHtml(wt.branch || '')}" data-is-main="${wt.isMain ? '1' : '0'}" data-exists="${wt.exists ? '1' : '0'}" data-has-nm="${wt.hasNodeModules ? '1' : '0'}" data-nm-mode="${escapeHtml(nmMode)}" data-is-conflict="${isConflictWt ? '1' : '0'}" data-has-remote="${wt.hasRemote ? '1' : '0'}" data-unpushed="${wt.unpushedCount || 0}" data-remote-temp="${escapeHtml(wt.remoteTempBranch || '')}" title="展开全部工作树操作">更多</button>`;
+              <button class="btn btn-sm btn-green" data-act="wt-conflict-finish" data-wt-path="${escapeHtml(wt.path)}" data-target-env="${escapeHtml(wt.conflictTarget.targetEnv)}" data-tip="确认推送合并结果至 origin/${escapeHtml(wt.conflictTarget.targetEnv)} 并销毁此临时工作树">确认推送并销毁</button>
+              <button class="btn btn-sm" data-act="cancel-pending">取消</button>`;
+          } else {
+            const folderBtnLabel = isMacPlatform() ? '访达' : '目录';
+            const folderBtnTip = isMacPlatform()
+              ? '在访达中显示目录'
+              : (isWinPlatform() ? '在文件资源管理器中打开目录' : '在文件管理器中打开目录');
+            actionsHtml = `
+              ${canFinishConflict ? `<button class="btn btn-sm btn-green" data-act="wt-ask-conflict-finish" data-wt-path="${escapeHtml(wt.path)}" data-target-env="${escapeHtml(wt.conflictTarget.targetEnv)}" data-tip="推送合并结果到 origin/${escapeHtml(wt.conflictTarget.targetEnv)} 并销毁临时工作树（需二次确认）">推送至 ${escapeHtml(wt.conflictTarget.targetEnv)} 并销毁</button>` : ''}
+              ${!wt.isActive && wt.exists ? `<button class="btn btn-sm btn-primary" data-act="switch-workspace" data-workspace="${escapeHtml(wt.path)}" data-tip="切入此工作树并自动切换/创建对应会话窗口">切入</button>` : ''}
+              ${wt.exists ? `<button class="btn btn-sm" data-act="wt-new-session" data-wt-path="${escapeHtml(wt.path)}" data-branch="${escapeHtml(wt.branch || '')}" data-tip="为该工作树新建一个 Antigravity 会话窗口">+会话</button>` : ''}
+              ${wt.exists ? `<button class="btn btn-sm" data-act="wt-open" data-wt-path="${escapeHtml(wt.path)}" data-target="terminal" data-tip="在终端中打开该目录">终端</button>` : ''}
+              ${wt.exists ? `<button class="btn btn-sm" data-act="wt-open" data-wt-path="${escapeHtml(wt.path)}" data-target="finder" data-tip="${folderBtnTip}">${folderBtnLabel}</button>` : ''}
+              ${!wt.isMain && wt.exists && !wt.hasNodeModules ? `<button class="btn btn-sm btn-green" data-act="wt-link-deps" data-wt-path="${escapeHtml(wt.path)}" data-tip="零拷贝/硬链克隆主仓库 node_modules（0 额外空间，免 npm install）">克隆依赖</button>` : ''}
+              ${!wt.isMain && wt.exists && (wt.isNodeModulesSymlink || wt.nodeModulesMode === 'symlink') ? `<button class="btn btn-sm btn-green" data-act="wt-link-deps" data-wt-path="${escapeHtml(wt.path)}" data-tip="将软链替换为零拷贝/硬链实体目录并清理旧缓存，修复 Webpack 卡死">转克隆</button>` : ''}
+              ${!wt.isMain ? `<button class="btn btn-sm btn-danger" data-act="wt-ask-remove" data-wt-path="${escapeHtml(wt.path)}" data-tip="移除工作树目录">移除</button>` : ''}`;
           }
 
           const cardTitleHtml = wt.isMain
@@ -3154,17 +3059,22 @@
           return topBar + `<div class="empty">暂无 Stash 贮藏记录</div>`;
         }
         return topBar + list
-          .map((s) => `<div class="item">
+          .map((s) => {
+            const isDropAsk = matchPending('stash-drop', s.ref);
+            const actionsHtml = isDropAsk
+              ? `<button class="btn btn-sm btn-danger" data-act="stash-drop" ${wsAttr} data-ref="${escapeHtml(s.ref)}" data-tip="确认永久丢弃贮藏记录 ${escapeHtml(s.ref)}（不可恢复）">确认丢弃</button>
+                 <button class="btn btn-sm" data-act="cancel-pending">取消</button>`
+              : `<button class="btn btn-sm btn-primary" data-act="stash-pop" ${wsAttr} data-ref="${escapeHtml(s.ref)}" title="恢复并删除此记录">Pop</button>
+                 <button class="btn btn-sm" data-act="stash-apply" ${wsAttr} data-ref="${escapeHtml(s.ref)}" title="恢复但保留记录">应用</button>
+                 <button class="btn btn-sm btn-danger" data-act="ask-stash-drop" ${wsAttr} data-ref="${escapeHtml(s.ref)}" title="丢弃此记录（需二次确认）">删</button>`;
+            return `<div class="item">
             <div class="item-main">
               <div class="item-name" title="${escapeHtml(s.message)}"><span class="item-name-text">${escapeHtml(s.ref)} · ${escapeHtml(s.message)}</span></div>
               <div class="item-sub">${escapeHtml(s.relTime)}</div>
             </div>
-            <div class="item-actions">
-              <button class="btn btn-sm btn-primary" data-act="stash-pop" ${wsAttr} data-ref="${escapeHtml(s.ref)}" title="恢复并删除此记录">Pop</button>
-              <button class="btn btn-sm" data-act="stash-apply" ${wsAttr} data-ref="${escapeHtml(s.ref)}" title="恢复但保留记录">应用</button>
-              <button class="btn btn-sm btn-danger" data-act="stash-drop" ${wsAttr} data-ref="${escapeHtml(s.ref)}" title="丢弃此记录">删</button>
-            </div>
-          </div>`)
+            <div class="item-actions">${actionsHtml}</div>
+          </div>`;
+          })
           .join('');
       }
 
@@ -4202,8 +4112,23 @@
     $('btnFinishMerge').addEventListener('click', () => doCommit(false, $('btnFinishMerge')));
     $('btnFinishMergePush').addEventListener('click', () => doCommit(true, $('btnFinishMergePush')));
 
+    let abortMergeConfirmTimer = null;
     $('btnAbortMerge').addEventListener('click', async () => {
-      setBusy(true, $('btnAbortMerge'));
+      const btn = $('btnAbortMerge');
+      if (btn.dataset.confirming !== '1') {
+        btn.dataset.confirming = '1';
+        btn.textContent = '确认中止？';
+        clearTimeout(abortMergeConfirmTimer);
+        abortMergeConfirmTimer = setTimeout(() => {
+          btn.dataset.confirming = '0';
+          btn.textContent = '中止合并';
+        }, 3500);
+        return;
+      }
+      clearTimeout(abortMergeConfirmTimer);
+      btn.dataset.confirming = '0';
+      btn.textContent = '中止合并';
+      setBusy(true, btn);
       try {
         const res = await apiPost('/api/merge', { workspace: state.activeWorkspace, action: 'abort' });
         if (!res.ok) return showToast(res.error || '中止合并失败', 'err');
@@ -4298,12 +4223,14 @@
         const targetWs = btn.dataset.workspace || state.activeWorkspace;
         const isMain = targetWs === state.activeWorkspace;
 
-        if (act === 'open-branch-menu') {
-          window.__gbToggleBranchMenu?.(btn);
-          return;
-        }
         if (act === 'wt-toggle-create') {
           toggleWtForm(!state.wtFormOpen);
+          return;
+        }
+        if (act === 'wt-ask-conflict-finish') {
+          const wtPath = btn.dataset.wtPath || '';
+          state.pendingAction = { type: 'wt-conflict-finish', target: `${targetWs}:${wtPath}`, wtPath };
+          refreshListsUI();
           return;
         }
         if (act === 'wt-toggle-conflict') {
@@ -4374,6 +4301,16 @@
         }
         if (act === 'ask-del') {
           state.pendingAction = { type: 'del', target: `${targetWs}:${branch}` };
+          refreshListsUI();
+          return;
+        }
+        if (act === 'ask-push-branch') {
+          state.pendingAction = { type: 'push-branch', target: `${targetWs}:${branch}` };
+          refreshListsUI();
+          return;
+        }
+        if (act === 'ask-stash-drop') {
+          state.pendingAction = { type: 'stash-drop', target: `${targetWs}:${ref}` };
           refreshListsUI();
           return;
         }
@@ -5146,241 +5083,6 @@
 
     // File context menu (right-click on conflict / changed files)
     (() => {
-      const branchMenu = document.createElement('div');
-      branchMenu.id = 'branchMoreMenu';
-      branchMenu.className = 'ctx-menu gb-more-menu hidden';
-      document.body.appendChild(branchMenu);
-
-      let activeAnchorBtn = null;
-      let menuBusy = false;
-
-      function hideBranchMenu(force = false) {
-        if (menuBusy && !force) return;
-        branchMenu.classList.add('hidden');
-        if (activeAnchorBtn) {
-          activeAnchorBtn.classList.remove('is-open');
-          activeAnchorBtn = null;
-        }
-      }
-
-      const menuIcons = {
-        fetch: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 17 12 21 16 17"/><line x1="12" y1="12" x2="12" y2="21"/><path d="M20.88 18.09A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.29"/></svg>',
-        merge: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></svg>',
-        tree: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>',
-        push: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>',
-        session: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
-        terminal: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
-        folder: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
-        deps: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>',
-        checkout: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>',
-        branch: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
-        trash: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>',
-      };
-
-      window.__gbToggleBranchMenu = (btn) => {
-        if (menuBusy) return;
-        if (activeAnchorBtn === btn && !branchMenu.classList.contains('hidden')) {
-          hideBranchMenu();
-          return;
-        }
-        hideBranchMenu();
-
-        const kind = btn.dataset.menuKind || 'local';
-        const branch = btn.dataset.branch || '';
-        const ws = btn.dataset.workspace || state.activeWorkspace;
-        const wtPath = btn.dataset.wtPath || '';
-        const wtName = btn.dataset.wtName || (wtPath ? wtPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() : '');
-        const hasRemote = btn.dataset.hasRemote === '1';
-        const ahead = Number(btn.dataset.ahead || 0);
-        const upstream = btn.dataset.upstream || '';
-        const gone = btn.dataset.gone === '1';
-        const isProtectedRemote = btn.dataset.protected === '1';
-
-        const wsAttr = `data-workspace="${escapeHtml(ws)}"`;
-        const bAttr = `data-branch="${escapeHtml(branch)}"`;
-        const folderLabel = isMacPlatform() ? '在访达中显示' : (isWinPlatform() ? '在资源管理器打开' : '打开目录');
-        const rows = [];
-
-        if (kind === 'local-wt') {
-          if (wtName) {
-            rows.push(`<div class="ctx-info" title="${escapeHtml(wtPath)}">占用工作树：${escapeHtml(wtName)}</div>`);
-          }
-          rows.push(`<button class="ctx-item primary" data-act="wt-new-session" data-wt-path="${escapeHtml(wtPath)}" ${bAttr}><span class="ctx-item-left">${menuIcons.session}<span>新建会话窗口</span></span><span class="ctx-sub">+会话</span></button>`);
-          rows.push(`<button class="ctx-item" data-act="wt-open" data-wt-path="${escapeHtml(wtPath)}" data-target="terminal"><span class="ctx-item-left">${menuIcons.terminal}<span>在终端中打开</span></span></button>`);
-          rows.push(`<button class="ctx-item" data-act="wt-open" data-wt-path="${escapeHtml(wtPath)}" data-target="finder"><span class="ctx-item-left">${menuIcons.folder}<span>${folderLabel}</span></span></button>`);
-          rows.push('<div class="ctx-sep"></div>');
-          rows.push(`<button class="ctx-item danger" data-act="wt-confirm-remove" ${wsAttr} data-wt-path="${escapeHtml(wtPath)}" ${bAttr} data-confirm-label="再次点击确认仅移目录（保留分支）"><span class="ctx-item-left">${menuIcons.trash}<span class="ctx-label">仅移工作树目录（释放分支）</span></span></button>`);
-        } else if (kind === 'local') {
-          const isProtected = ['master', 'main', 'uat', 'test', 'demo', 'stage', 'pre_prod'].includes(branch);
-          const needsPush = !isProtected && (ahead > 0 || !upstream || gone);
-          if (hasRemote && upstream) {
-            rows.push(`<button class="ctx-item primary" data-act="fetch-remote" ${wsAttr} data-branch="${escapeHtml(upstream)}" data-local-branch="${escapeHtml(branch)}"><span class="ctx-item-left">${menuIcons.fetch}<span>仅拉取远程更新</span></span><span class="ctx-sub">Fetch</span></button>`);
-            rows.push(`<button class="ctx-item primary" data-act="confirm-fetch-merge" ${wsAttr} data-branch="${escapeHtml(upstream)}" data-local-branch="${escapeHtml(branch)}" data-confirm-label="再次点击确认拉取并合并"><span class="ctx-item-left">${menuIcons.merge}<span class="ctx-label">拉取并合并到当前分支</span></span><span class="ctx-sub">Merge</span></button>`);
-          }
-          rows.push(`<button class="ctx-item" data-act="wt-from-local" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.tree}<span>基于此新建工作树</span></span><span class="ctx-sub">+工作树</span></button>`);
-          if (needsPush) {
-            rows.push(`<button class="ctx-item" data-act="push-branch" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.push}<span>${ahead > 0 ? `推送 ${ahead} 个提交` : '推送到远端'}</span></span><span class="ctx-sub">${ahead > 0 ? `↑${ahead}` : 'Push'}</span></button>`);
-          }
-          rows.push('<div class="ctx-sep"></div>');
-          rows.push(`<button class="ctx-item danger" data-act="confirm-del" ${wsAttr} ${bAttr} data-confirm-label="再次点击确认仅删本地"><span class="ctx-item-left">${menuIcons.trash}<span class="ctx-label">仅删除本地分支</span></span></button>`);
-          if (!isProtected) {
-            rows.push(`<button class="ctx-item danger" data-act="confirm-del-remote" ${wsAttr} ${bAttr} data-confirm-label="再次点击确认删本地+远程"><span class="ctx-item-left">${menuIcons.trash}<span class="ctx-label">删除本地及远程分支</span></span></button>`);
-          }
-        } else if (kind === 'remote') {
-          rows.push(`<button class="ctx-item primary" data-act="fetch-remote" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.fetch}<span>仅拉取更新</span></span><span class="ctx-sub">Fetch</span></button>`);
-          rows.push(`<button class="ctx-item primary" data-act="confirm-fetch-merge" ${wsAttr} ${bAttr} data-confirm-label="再次点击确认拉取并合并"><span class="ctx-item-left">${menuIcons.merge}<span class="ctx-label">拉取并合并到当前分支</span></span><span class="ctx-sub">Merge</span></button>`);
-          rows.push(`<button class="ctx-item" data-act="checkout-remote" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.checkout}<span>检出到本地</span></span><span class="ctx-sub">Checkout</span></button>`);
-          rows.push(`<button class="ctx-item" data-act="branch-from" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.branch}<span>基于此新建分支</span></span><span class="ctx-sub">+分支</span></button>`);
-          rows.push(`<button class="ctx-item" data-act="wt-from-remote" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.tree}<span>基于此新建工作树</span></span><span class="ctx-sub">+工作树</span></button>`);
-          if (!isProtectedRemote) {
-            rows.push('<div class="ctx-sep"></div>');
-            rows.push(`<button class="ctx-item danger" data-act="confirm-del-remote-only" ${wsAttr} ${bAttr} data-confirm-label="再次点击确认删除远程分支"><span class="ctx-item-left">${menuIcons.trash}<span class="ctx-label">删除远程分支</span></span></button>`);
-          }
-        } else if (kind === 'worktree') {
-          const isMainWt = btn.dataset.isMain === '1';
-          const wtExists = btn.dataset.exists === '1';
-          const hasNm = btn.dataset.hasNm === '1';
-          const nmMode = btn.dataset.nmMode || '';
-          const isConflictWt = btn.dataset.isConflict === '1';
-          const wtHasRemote = btn.dataset.hasRemote === '1';
-          const unpushed = Number(btn.dataset.unpushed || 0);
-          const remoteTemp = btn.dataset.remoteTemp || (isConflictWt ? wtName : '');
-          const canDelBranch = Boolean(branch && !['master', 'main', 'uat', 'test', 'demo', 'stage', 'pre_prod'].includes(branch));
-          const canDelRemote = Boolean(canDelBranch && wtHasRemote);
-
-          if (wtExists) {
-            rows.push(`<button class="ctx-item primary" data-act="wt-new-session" data-wt-path="${escapeHtml(wtPath)}" ${bAttr}><span class="ctx-item-left">${menuIcons.session}<span>新建会话窗口</span></span><span class="ctx-sub">+会话</span></button>`);
-            rows.push(`<button class="ctx-item" data-act="wt-open" data-wt-path="${escapeHtml(wtPath)}" data-target="terminal"><span class="ctx-item-left">${menuIcons.terminal}<span>在终端中打开</span></span></button>`);
-            rows.push(`<button class="ctx-item" data-act="wt-open" data-wt-path="${escapeHtml(wtPath)}" data-target="finder"><span class="ctx-item-left">${menuIcons.folder}<span>${folderLabel}</span></span></button>`);
-          }
-          if (!isMainWt && wtExists && !hasNm) {
-            rows.push(`<button class="ctx-item primary" data-act="wt-link-deps" ${wsAttr} data-wt-path="${escapeHtml(wtPath)}"><span class="ctx-item-left">${menuIcons.deps}<span>克隆主仓库 node_modules</span></span></button>`);
-          } else if (!isMainWt && wtExists && nmMode === 'symlink') {
-            rows.push(`<button class="ctx-item primary" data-act="wt-link-deps" ${wsAttr} data-wt-path="${escapeHtml(wtPath)}"><span class="ctx-item-left">${menuIcons.deps}<span>软链转零拷贝/硬链克隆</span></span></button>`);
-          }
-          if (isMainWt) {
-            rows.push('<div class="ctx-sep"></div>');
-            rows.push('<div class="ctx-info">主工作区不可移除（换分支请去「本地」）</div>');
-          } else {
-            rows.push('<div class="ctx-sep"></div>');
-            if (isConflictWt) {
-              const delTarget = branch || remoteTemp;
-              rows.push(`<button class="ctx-item danger" data-act="wt-confirm-remove" ${wsAttr} data-wt-path="${escapeHtml(wtPath)}" data-del-branch="1" data-branch="${escapeHtml(delTarget)}" data-confirm-label="再次点击确认删除本地工作树"><span class="ctx-item-left">${menuIcons.trash}<span class="ctx-label">删除本地（含临时分支）</span></span></button>`);
-              rows.push(`<button class="ctx-item danger" data-act="wt-confirm-remove" ${wsAttr} data-wt-path="${escapeHtml(wtPath)}" data-del-branch="1" data-del-remote="1" data-branch="${escapeHtml(delTarget)}" data-confirm-label="再次点击确认删本地及远端"><span class="ctx-item-left">${menuIcons.trash}<span class="ctx-label">删除本地及远端临时分支</span></span></button>`);
-            } else {
-              rows.push(`<button class="ctx-item" data-act="wt-confirm-remove" ${wsAttr} data-wt-path="${escapeHtml(wtPath)}" ${bAttr} data-confirm-label="再次点击确认仅移目录（保留分支）"><span class="ctx-item-left">${menuIcons.trash}<span class="ctx-label">仅移工作树目录（保留分支）</span></span></button>`);
-              if (canDelBranch) {
-                const warn = unpushed > 0 ? '⚠️ ' : '';
-                rows.push(`<button class="ctx-item danger" data-act="wt-confirm-remove" ${wsAttr} data-wt-path="${escapeHtml(wtPath)}" data-del-branch="1" ${bAttr} data-confirm-label="再次点击确认移目录+删本地分支"><span class="ctx-item-left">${menuIcons.trash}<span class="ctx-label">${warn}移除目录并删本地分支</span></span></button>`);
-              }
-              if (canDelRemote) {
-                const warn = unpushed > 0 ? '⚠️ ' : '';
-                rows.push(`<button class="ctx-item danger" data-act="wt-confirm-remove" ${wsAttr} data-wt-path="${escapeHtml(wtPath)}" data-del-branch="1" data-del-remote="1" ${bAttr} data-confirm-label="再次点击确认删本地及远程"><span class="ctx-item-left">${menuIcons.trash}<span class="ctx-label">${warn}移除目录并删本地与远程</span></span></button>`);
-              } else if (remoteTemp) {
-                rows.push(`<button class="ctx-item danger" data-act="wt-confirm-remove" ${wsAttr} data-wt-path="${escapeHtml(wtPath)}" data-del-branch="1" data-del-remote="1" data-branch="${escapeHtml(remoteTemp)}" data-confirm-label="再次点击确认删本地及远程"><span class="ctx-item-left">${menuIcons.trash}<span class="ctx-label">移除目录并删远端临时分支</span></span></button>`);
-              }
-            }
-          }
-        }
-
-        branchMenu.innerHTML = rows.join('');
-        branchMenu.classList.remove('hidden');
-        btn.classList.add('is-open');
-        activeAnchorBtn = btn;
-
-        const rect = btn.getBoundingClientRect();
-        const menuRect = branchMenu.getBoundingClientRect();
-        const pad = 8;
-        const left = Math.max(pad, Math.min(rect.right - menuRect.width, window.innerWidth - menuRect.width - pad));
-        const spaceBelow = window.innerHeight - rect.bottom - pad;
-        const top = spaceBelow >= menuRect.height + 4
-          ? rect.bottom + 4
-          : Math.max(pad, rect.top - menuRect.height - 4);
-        branchMenu.style.left = `${left}px`;
-        branchMenu.style.top = `${top}px`;
-      };
-
-      const SYNC_MENU_ACTS = new Set(['wt-from-local', 'wt-from-remote', 'branch-from']);
-      const LOADING_LABEL_MAP = {
-        'fetch-remote': '正在拉取更新...',
-        'confirm-fetch-merge': '正在拉取并合并...',
-        'push-branch': '正在推送到远端...',
-        'checkout-remote': '正在检出到本地...',
-        'confirm-del': '正在删除本地分支...',
-        'confirm-del-remote': '正在删除本地及远程分支...',
-        'confirm-del-remote-only': '正在删除远程分支...',
-        'wt-new-session': '正在打开会话窗口...',
-        'wt-open': '正在打开...',
-        'wt-link-deps': '正在零拷贝克隆依赖...',
-        'wt-confirm-remove': '正在移除工作树...',
-      };
-
-      branchMenu.addEventListener('click', async (e) => {
-        const itemBtn = e.target.closest('button[data-act]');
-        if (!itemBtn || menuBusy) return;
-        e.stopPropagation();
-        const confirmLabel = itemBtn.dataset.confirmLabel || '';
-        if (confirmLabel && !itemBtn.classList.contains('is-confirming')) {
-          branchMenu.querySelectorAll('.ctx-item.is-confirming').forEach((other) => {
-            other.classList.remove('is-confirming');
-            const lbl = other.querySelector('.ctx-label');
-            if (lbl && other.dataset.origLabel) lbl.textContent = other.dataset.origLabel;
-          });
-          const lbl = itemBtn.querySelector('.ctx-label');
-          if (lbl) {
-            itemBtn.dataset.origLabel = lbl.textContent || '';
-            lbl.textContent = confirmLabel;
-          }
-          itemBtn.classList.add('is-confirming');
-          return;
-        }
-
-        const act = itemBtn.dataset.act || '';
-        if (SYNC_MENU_ACTS.has(act)) {
-          hideBranchMenu(true);
-          handleRepoContainerClick({
-            target: itemBtn,
-            stopPropagation() {},
-          });
-          return;
-        }
-
-        // 异步操作保持面板展开并展示 loading，待执行完毕再关闭
-        menuBusy = true;
-        branchMenu.querySelectorAll('button[data-act]').forEach((b) => {
-          b.disabled = true;
-        });
-        itemBtn.classList.remove('is-confirming');
-        itemBtn.classList.add('is-loading');
-        const labelEl = itemBtn.querySelector('.ctx-label') || itemBtn.querySelector('.ctx-item-left > span:last-child');
-        if (labelEl) {
-          labelEl.textContent = LOADING_LABEL_MAP[act] || '正在处理...';
-        }
-        const subEl = itemBtn.querySelector('.ctx-sub');
-        if (subEl) subEl.textContent = '';
-
-        try {
-          await handleRepoContainerClick({
-            target: itemBtn,
-            stopPropagation() {},
-          });
-        } finally {
-          menuBusy = false;
-          hideBranchMenu(true);
-        }
-      });
-
-      document.addEventListener('click', (e) => {
-        if (!menuBusy && !branchMenu.contains(e.target) && !e.target.closest('button[data-act="open-branch-menu"]')) {
-          hideBranchMenu();
-        }
-      });
-      window.addEventListener('scroll', () => hideBranchMenu(), true);
-      window.addEventListener('resize', () => hideBranchMenu());
-      document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') hideBranchMenu();
-      });
-
       const menu = document.createElement('div');
       menu.id = 'fileContextMenu';
       menu.className = 'ctx-menu hidden';
@@ -5438,6 +5140,12 @@
         if (!btn || !ctxTarget) return;
         const act = btn.dataset.ctx;
         const { file, isUntracked } = ctxTarget;
+        if (act === 'discard' && !btn.classList.contains('is-confirming')) {
+          btn.classList.add('is-confirming');
+          const span = btn.querySelector('span');
+          if (span) span.textContent = isUntracked ? '再次点击确认删除文件' : '再次点击确认撤销更改';
+          return;
+        }
         hideMenu();
 
         if (act === 'resolve-ours') {
