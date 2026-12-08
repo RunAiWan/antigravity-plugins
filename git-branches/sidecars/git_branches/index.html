@@ -889,6 +889,37 @@
       font-weight: 600;
       box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gb-danger) 50%, transparent);
     }
+    .gb-more-menu .ctx-item:disabled {
+      cursor: not-allowed;
+    }
+    .gb-more-menu .ctx-item:disabled:not(.is-loading) {
+      opacity: 0.42;
+      pointer-events: none;
+    }
+    .gb-more-menu .ctx-item.is-loading {
+      cursor: wait;
+      opacity: 1;
+      background: color-mix(in srgb, var(--gb-primary) 14%, transparent);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gb-primary) 42%, transparent);
+    }
+    .gb-more-menu .ctx-item.danger.is-loading {
+      background: color-mix(in srgb, var(--gb-danger) 16%, transparent);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gb-danger) 46%, transparent);
+    }
+    .gb-more-menu .ctx-item.is-loading .ctx-item-left svg {
+      display: none;
+    }
+    .gb-more-menu .ctx-item.is-loading .ctx-item-left::before {
+      content: "";
+      display: inline-block;
+      width: 12px;
+      height: 12px;
+      border: 1.8px solid currentColor;
+      border-right-color: transparent;
+      border-radius: 50%;
+      animation: gb-spin 0.65s linear infinite;
+      flex-shrink: 0;
+    }
     .ctx-item-left {
       display: inline-flex;
       align-items: center;
@@ -1989,6 +2020,14 @@
       const listBtns = $('listContainer')?.querySelectorAll('.btn') || [];
       listBtns.forEach((el) => {
         el.disabled = v;
+      });
+      const subBtns = $('subreposDock')?.querySelectorAll('.btn') || [];
+      subBtns.forEach((el) => {
+        el.disabled = v;
+      });
+      ['btnDoCreateWt', 'btnDoCreateConflict'].forEach((id) => {
+        const el = $(id);
+        if (el) el.disabled = v;
       });
       if (!v && state.repo) {
         const totalChanges = state.repo.changes?.total || 0;
@@ -4291,13 +4330,23 @@
           return;
         }
         if (act === 'switch-workspace') {
-          switchWorkspace(targetWs);
+          setBusy(true, btn);
+          try {
+            await switchWorkspace(targetWs);
+          } finally {
+            setBusy(false);
+          }
           return;
         }
         if (act === 'wt-new-session') {
           const wtPath = btn.dataset.wtPath || '';
           const wtBranch = btn.dataset.branch || '';
-          openWorktreeSession(wtPath, wtBranch, true);
+          setBusy(true, btn);
+          try {
+            await openWorktreeSession(wtPath, wtBranch, true);
+          } finally {
+            setBusy(false);
+          }
           return;
         }
         if (act === 'sub-tab') {
@@ -5103,8 +5152,10 @@
       document.body.appendChild(branchMenu);
 
       let activeAnchorBtn = null;
+      let menuBusy = false;
 
-      function hideBranchMenu() {
+      function hideBranchMenu(force = false) {
+        if (menuBusy && !force) return;
         branchMenu.classList.add('hidden');
         if (activeAnchorBtn) {
           activeAnchorBtn.classList.remove('is-open');
@@ -5127,6 +5178,7 @@
       };
 
       window.__gbToggleBranchMenu = (btn) => {
+        if (menuBusy) return;
         if (activeAnchorBtn === btn && !branchMenu.classList.contains('hidden')) {
           hideBranchMenu();
           return;
@@ -5248,9 +5300,24 @@
         branchMenu.style.top = `${top}px`;
       };
 
-      branchMenu.addEventListener('click', (e) => {
+      const SYNC_MENU_ACTS = new Set(['wt-from-local', 'wt-from-remote', 'branch-from']);
+      const LOADING_LABEL_MAP = {
+        'fetch-remote': '正在拉取更新...',
+        'confirm-fetch-merge': '正在拉取并合并...',
+        'push-branch': '正在推送到远端...',
+        'checkout-remote': '正在检出到本地...',
+        'confirm-del': '正在删除本地分支...',
+        'confirm-del-remote': '正在删除本地及远程分支...',
+        'confirm-del-remote-only': '正在删除远程分支...',
+        'wt-new-session': '正在打开会话窗口...',
+        'wt-open': '正在打开...',
+        'wt-link-deps': '正在零拷贝克隆依赖...',
+        'wt-confirm-remove': '正在移除工作树...',
+      };
+
+      branchMenu.addEventListener('click', async (e) => {
         const itemBtn = e.target.closest('button[data-act]');
-        if (!itemBtn) return;
+        if (!itemBtn || menuBusy) return;
         e.stopPropagation();
         const confirmLabel = itemBtn.dataset.confirmLabel || '';
         if (confirmLabel && !itemBtn.classList.contains('is-confirming')) {
@@ -5267,20 +5334,49 @@
           itemBtn.classList.add('is-confirming');
           return;
         }
-        hideBranchMenu();
-        handleRepoContainerClick({
-          target: itemBtn,
-          stopPropagation() {},
+
+        const act = itemBtn.dataset.act || '';
+        if (SYNC_MENU_ACTS.has(act)) {
+          hideBranchMenu(true);
+          handleRepoContainerClick({
+            target: itemBtn,
+            stopPropagation() {},
+          });
+          return;
+        }
+
+        // 异步操作保持面板展开并展示 loading，待执行完毕再关闭
+        menuBusy = true;
+        branchMenu.querySelectorAll('button[data-act]').forEach((b) => {
+          b.disabled = true;
         });
+        itemBtn.classList.remove('is-confirming');
+        itemBtn.classList.add('is-loading');
+        const labelEl = itemBtn.querySelector('.ctx-label') || itemBtn.querySelector('.ctx-item-left > span:last-child');
+        if (labelEl) {
+          labelEl.textContent = LOADING_LABEL_MAP[act] || '正在处理...';
+        }
+        const subEl = itemBtn.querySelector('.ctx-sub');
+        if (subEl) subEl.textContent = '';
+
+        try {
+          await handleRepoContainerClick({
+            target: itemBtn,
+            stopPropagation() {},
+          });
+        } finally {
+          menuBusy = false;
+          hideBranchMenu(true);
+        }
       });
 
       document.addEventListener('click', (e) => {
-        if (!branchMenu.contains(e.target) && !e.target.closest('button[data-act="open-branch-menu"]')) {
+        if (!menuBusy && !branchMenu.contains(e.target) && !e.target.closest('button[data-act="open-branch-menu"]')) {
           hideBranchMenu();
         }
       });
-      window.addEventListener('scroll', hideBranchMenu, true);
-      window.addEventListener('resize', hideBranchMenu);
+      window.addEventListener('scroll', () => hideBranchMenu(), true);
+      window.addEventListener('resize', () => hideBranchMenu());
       document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') hideBranchMenu();
       });
