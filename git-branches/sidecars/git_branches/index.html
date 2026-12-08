@@ -1033,6 +1033,8 @@
       opacity: 1;
       overflow: hidden;
       contain: layout paint;
+    }
+    .subdock-body.is-animating {
       will-change: height, opacity;
       transition:
         height 0.2s cubic-bezier(0.22, 1, 0.36, 1),
@@ -1043,7 +1045,7 @@
         display 0.2s allow-discrete;
     }
     @starting-style {
-      .subdock-body:not(.hidden) {
+      .subdock-body.is-animating:not(.hidden) {
         height: 0;
         opacity: 0;
         padding-top: 0;
@@ -1058,6 +1060,9 @@
       padding-top: 0;
       padding-bottom: 0;
       border-top-width: 0;
+    }
+    .subdock-body .panel-box {
+      transition: none;
     }
     .subdock-list {
       flex: 1 1 auto;
@@ -1131,6 +1136,8 @@
       opacity: 1;
       overflow: hidden;
       contain: layout paint;
+    }
+    .group-body.is-animating {
       will-change: height, opacity;
       transition:
         height 0.2s cubic-bezier(0.22, 1, 0.36, 1),
@@ -1138,7 +1145,7 @@
         display 0.2s allow-discrete;
     }
     @starting-style {
-      .group-body:not(.hidden) {
+      .group-body.is-animating:not(.hidden) {
         height: 0;
         opacity: 0;
       }
@@ -4106,8 +4113,11 @@
           const body = card?.querySelector('.subdock-body');
           const arrow = card?.querySelector('.subdock-arrow');
           if (body) {
+            clearTimeout(body._animTimer);
+            body.classList.add('is-animating');
             body.classList.toggle('hidden', !isOpen);
             arrow?.classList.toggle('collapsed', !isOpen);
+            body._animTimer = setTimeout(() => body.classList.remove('is-animating'), 260);
           } else {
             renderSubreposDock();
           }
@@ -4176,8 +4186,11 @@
           const body = groupEl?.querySelector('.group-body');
           const arrow = btn.querySelector('.collapse-arrow');
           if (body) {
+            clearTimeout(body._animTimer);
+            body.classList.add('is-animating');
             body.classList.toggle('hidden', collapsed);
             arrow?.classList.toggle('collapsed', collapsed);
+            body._animTimer = setTimeout(() => body.classList.remove('is-animating'), 260);
           } else {
             refreshListsUI();
           }
