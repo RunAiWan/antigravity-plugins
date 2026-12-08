@@ -17,7 +17,7 @@ function resolvePortFile() {
 }
 
 const PORT_FILE = resolvePortFile();
-const INJECT_VERSION = '8';
+const INJECT_VERSION = '9';
 
 function connectWS(wsUrl) {
   const u = new URL(wsUrl);
@@ -161,10 +161,11 @@ function buildInjectScript(port, token) {
             min-height: 240px;
             max-width: calc(100vw - 32px);
             max-height: calc(100vh - 64px);
-            background: #181825;
-            border: 1px solid rgba(205, 214, 244, 0.16);
-            border-radius: 10px;
-            box-shadow: 0 20px 56px rgba(0, 0, 0, 0.55);
+            background: #18181c;
+            border: 1px solid rgba(255, 255, 255, 0.11);
+            border-radius: 8px;
+            box-shadow: 0 6px 16px -9px rgba(0, 0, 0, 0.48), 0 9px 28px 0 rgba(0, 0, 0, 0.36), 0 12px 48px 16px rgba(0, 0, 0, 0.24);
+            font-family: v-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
             display: none;
             flex-direction: column;
             overflow: hidden;
@@ -181,14 +182,14 @@ function buildInjectScript(port, token) {
             z-index: 10;
           }
           .gt-resize-w {
-            top: 32px;
+            top: 36px;
             left: 0;
             bottom: 10px;
             width: 6px;
             cursor: ew-resize;
           }
           .gt-resize-e {
-            top: 32px;
+            top: 36px;
             right: 0;
             bottom: 10px;
             width: 6px;
@@ -216,15 +217,15 @@ function buildInjectScript(port, token) {
             cursor: nwse-resize;
           }
           #gt-float-header {
-            height: 32px;
-            padding: 0 10px;
+            height: 36px;
+            padding: 0 12px;
             display: flex;
             align-items: center;
             justify-content: space-between;
-            background: #11111b;
-            border-bottom: 1px solid rgba(205, 214, 244, 0.09);
-            color: #cdd6f4;
-            font-size: 12px;
+            background: #141418;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+            color: rgba(255, 255, 255, 0.86);
+            font-size: 12.5px;
             font-weight: 500;
             user-select: none;
             cursor: move;
@@ -241,21 +242,26 @@ function buildInjectScript(port, token) {
             gap: 4px;
           }
           .gt-float-hbtn {
-            width: 22px;
-            height: 22px;
+            width: 24px;
+            height: 24px;
             border: none;
-            border-radius: 5px;
+            border-radius: 4px;
             background: transparent;
-            color: #a6adc8;
+            color: rgba(255, 255, 255, 0.56);
             cursor: pointer;
             display: inline-flex;
             align-items: center;
             justify-content: center;
             font-size: 13px;
+            transition: background-color 0.2s cubic-bezier(0.4, 0, 0.2, 1), color 0.2s cubic-bezier(0.4, 0, 0.2, 1);
           }
           .gt-float-hbtn:hover {
-            background: rgba(205, 214, 244, 0.12);
-            color: #fff;
+            background: rgba(255, 255, 255, 0.09);
+            color: rgba(255, 255, 255, 0.92);
+          }
+          #gt-float-close:hover {
+            background: rgba(232, 128, 128, 0.16);
+            color: #e88080;
           }
           #gt-float-iframe {
             flex: 1;
@@ -266,7 +272,7 @@ function buildInjectScript(port, token) {
           }
           #gt-float-loading {
             position: absolute;
-            top: 32px;
+            top: 36px;
             left: 0;
             right: 0;
             bottom: 0;
@@ -276,7 +282,7 @@ function buildInjectScript(port, token) {
             align-items: center;
             justify-content: center;
             gap: 10px;
-            color: #a6adc8;
+            color: rgba(255, 255, 255, 0.62);
             font-size: 12px;
             z-index: 5;
             pointer-events: none;
@@ -287,8 +293,8 @@ function buildInjectScript(port, token) {
           .gt-float-spinner {
             width: 20px;
             height: 20px;
-            border: 2px solid rgba(205, 214, 244, 0.16);
-            border-top-color: #89b4fa;
+            border: 2px solid rgba(255, 255, 255, 0.12);
+            border-top-color: #63e2b7;
             border-radius: 50%;
             animation: gt-spin 0.75s linear infinite;
           }
@@ -304,7 +310,7 @@ function buildInjectScript(port, token) {
       box.innerHTML = \`
         <div id="gt-float-header">
           <div id="gt-float-title">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#89b4fa" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#63e2b7" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="4 17 10 11 4 5"></polyline>
               <line x1="12" y1="19" x2="20" y2="19"></line>
             </svg>
