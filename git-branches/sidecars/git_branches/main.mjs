@@ -1929,24 +1929,73 @@ function formatShortModelName(model) {
     .trim();
 }
 
-function readAiPrefModel() {
+function normalizeAiCustomConfig(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const protocol = src.protocol === 'openai' ? 'openai' : 'anthropic';
+  const authField = src.authField === 'ANTHROPIC_API_KEY' ? 'ANTHROPIC_API_KEY' : 'ANTHROPIC_AUTH_TOKEN';
+  return {
+    protocol,
+    baseUrl: String(src.baseUrl || '').trim().replace(/\/+$/, ''),
+    apiKey: String(src.apiKey || '').trim(),
+    authField,
+    models: String(src.models || '').trim(),
+    selectedModel: String(src.selectedModel || '').trim(),
+  };
+}
+
+function readAiPrefState() {
+  const def = {
+    mode: 'claude-code',
+    selectedModel: '',
+    custom: normalizeAiCustomConfig({}),
+  };
   try {
     if (existsSync(AI_PREF_FILE)) {
       const data = JSON.parse(readFileSync(AI_PREF_FILE, 'utf-8'));
-      return String(data?.selectedModel || '').trim();
+      return {
+        mode: data?.mode === 'custom' ? 'custom' : 'claude-code',
+        selectedModel: String(data?.selectedModel || '').trim(),
+        custom: normalizeAiCustomConfig(data?.custom),
+      };
     }
   } catch {}
-  return '';
+  return def;
 }
 
-function writeAiPrefModel(model) {
+function writeAiPrefState(next) {
   try {
     mkdirSync(dirname(AI_PREF_FILE), { recursive: true });
-    writeFileSync(AI_PREF_FILE, JSON.stringify({ selectedModel: String(model || '').trim() }, null, 2), 'utf-8');
+    writeFileSync(AI_PREF_FILE, JSON.stringify(next, null, 2), { encoding: 'utf-8', mode: 0o600 });
   } catch {}
 }
 
-let selectedAiModel = readAiPrefModel();
+let aiPrefState = readAiPrefState();
+let selectedAiModel = aiPrefState.selectedModel;
+
+function writeAiPrefModel(model) {
+  const nextModel = String(model || '').trim();
+  if (aiPrefState.mode === 'custom') {
+    aiPrefState.custom.selectedModel = nextModel;
+  } else {
+    aiPrefState.selectedModel = nextModel;
+    selectedAiModel = nextModel;
+  }
+  writeAiPrefState(aiPrefState);
+}
+
+function maskApiKey(key) {
+  const k = String(key || '').trim();
+  if (!k) return '';
+  if (k.length <= 8) return `${k.slice(0, 2)}***`;
+  return `${k.slice(0, 6)}...${k.slice(-4)}`;
+}
+
+function parseCustomModelList(modelsStr) {
+  return String(modelsStr || '')
+    .split(/[\r\n,，]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
 
 function loadCandidateModelItems() {
   const items = [];
@@ -1962,6 +2011,15 @@ function loadCandidateModelItems() {
       label: label ? String(label).replace(/（Claude）$/, '').trim() : shortName,
     });
   };
+  if (aiPrefState.mode === 'custom') {
+    for (const m of parseCustomModelList(aiPrefState.custom.models)) {
+      push(m, m);
+    }
+    if (aiPrefState.custom.selectedModel && !seen.has(aiPrefState.custom.selectedModel)) {
+      push(aiPrefState.custom.selectedModel, aiPrefState.custom.selectedModel);
+    }
+    return items;
+  }
   try {
     const settingsPath = join(homedir(), '.claude', 'settings.json');
     if (existsSync(settingsPath)) {
@@ -1988,6 +2046,11 @@ function loadCandidateModelItems() {
 
 function getSelectedAiModel() {
   const items = loadCandidateModelItems();
+  if (aiPrefState.mode === 'custom') {
+    const cur = aiPrefState.custom.selectedModel;
+    if (cur && items.some((m) => m.id === cur)) return cur;
+    return items[0]?.id || cur || '';
+  }
   if (selectedAiModel) return selectedAiModel;
   if (lastWorkingModel) return lastWorkingModel;
   return items[0]?.id || '';
@@ -2025,6 +2088,116 @@ function decodeCliBuffer(buf) {
     } catch {}
   }
   return utf8;
+}
+
+function buildCustomEndpointUrl(baseUrl, protocol) {
+  const raw = String(baseUrl || '').trim().replace(/\/+$/, '');
+  if (!raw) throw new Error('请先填写自定义 API Base URL');
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error('Base URL 格式无效，请填写完整的 http(s):// 地址');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Base URL 仅支持 http:// 或 https:// 协议');
+  }
+  if (protocol === 'openai') {
+    if (/\/chat\/completions$/i.test(raw)) return raw;
+    if (/\/v\d+(?:alpha|beta)?$/i.test(raw)) return `${raw}/chat/completions`;
+    return `${raw}/v1/chat/completions`;
+  }
+  if (/\/v\d+\/messages$/i.test(raw)) return raw;
+  if (/\/v\d+$/i.test(raw)) return `${raw}/messages`;
+  return `${raw}/v1/messages`;
+}
+
+async function runCustomApiPrompt(prompt, timeoutMs = 20000, model = '', customCfg = null, onSpawn = null) {
+  const cfg = normalizeAiCustomConfig(customCfg || aiPrefState.custom);
+  const useModel = String(model || cfg.selectedModel || parseCustomModelList(cfg.models)[0] || '').trim();
+  if (!useModel) throw new Error('请先在自定义配置中填写模型名称');
+  const url = buildCustomEndpointUrl(cfg.baseUrl, cfg.protocol);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('AI 请求超时（模型未及时响应）')), timeoutMs);
+  if (typeof onSpawn === 'function') {
+    try {
+      onSpawn({
+        kill: () => controller.abort(new Error('已中止 AI 请求')),
+      });
+    } catch {}
+  }
+
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    let body;
+    if (cfg.protocol === 'openai') {
+      if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
+      body = {
+        model: useModel,
+        messages: [{ role: 'user', content: String(prompt || '') }],
+      };
+    } else {
+      headers['anthropic-version'] = '2023-06-01';
+      if (cfg.apiKey) {
+        if (cfg.authField === 'ANTHROPIC_API_KEY') {
+          headers['x-api-key'] = cfg.apiKey;
+        } else {
+          headers.Authorization = `Bearer ${cfg.apiKey}`;
+        }
+      }
+      body = {
+        model: useModel,
+        max_tokens: 4096,
+        messages: [{ role: 'user', content: String(prompt || '') }],
+      };
+    }
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    let json = null;
+    try { json = JSON.parse(text); } catch {}
+    if (!res.ok) {
+      const msg = json?.error?.message || json?.message || text.slice(0, 160) || `HTTP ${res.status}`;
+      throw new Error(`API ${res.status}: ${msg}`);
+    }
+    if (cfg.protocol === 'openai') {
+      const content = json?.choices?.[0]?.message?.content;
+      if (typeof content === 'string') return content;
+      if (Array.isArray(content)) {
+        return content.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('');
+      }
+      throw new Error('OpenAI 兼容接口未返回有效文本内容');
+    }
+    const blocks = Array.isArray(json?.content) ? json.content : [];
+    const out = blocks
+      .filter((b) => b?.type === 'text' && typeof b?.text === 'string')
+      .map((b) => b.text)
+      .join('');
+    if (out) return out;
+    if (typeof json?.completion === 'string') return json.completion;
+    throw new Error('Anthropic 接口未返回有效文本内容');
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw new Error(controller.signal.reason?.message || 'AI 请求已超时或中止');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function runAiPrompt(prompt, cwd, timeoutMs = 20000, model = '', onSpawn = null, overrideConfig = null) {
+  const activeMode = overrideConfig?.mode || aiPrefState.mode;
+  if (activeMode === 'custom') {
+    return runCustomApiPrompt(prompt, timeoutMs, model, overrideConfig?.custom || aiPrefState.custom, onSpawn);
+  }
+  return runClaudePrompt(prompt, cwd, timeoutMs, model, onSpawn);
 }
 
 function runClaudePrompt(prompt, cwd, timeoutMs = 20000, model = '', onSpawn = null) {
@@ -2360,7 +2533,7 @@ ${diffText}`;
   let aiError = '';
   for (const model of tryModels) {
     try {
-      const raw = await runClaudePrompt(prompt, repoRoot, 20000, model);
+      const raw = await runAiPrompt(prompt, repoRoot, 20000, model);
       const cleaned = sanitizeCommitMessage(raw);
       if (cleaned) {
         lastWorkingModel = model;
@@ -4540,7 +4713,7 @@ ${isMemoryDoc ? '注意：这是团队记忆索引/文档，请做内容级并�
 
 ${conflictDesc}`;
 
-  const rawOut = await runClaudePrompt(prompt, repoRoot, 45000, model, onSpawn);
+  const rawOut = await runAiPrompt(prompt, repoRoot, 45000, model, onSpawn);
   const resolvedMap = extractResolvedBlocks(rawOut, blocks.length);
   const summaryMatch = String(rawOut || '').match(/<summary>\s*([\s\S]*?)\s*<\/summary>/i);
   const summary = summaryMatch ? summaryMatch[1].trim().slice(0, 200) : `已合并 ${blocks.length} 处冲突`;
@@ -4579,6 +4752,7 @@ app.api('/api/ai/models', async () => {
   const selected = getSelectedAiModel();
   return {
     ok: true,
+    mode: aiPrefState.mode,
     selectedModel: selected,
     selectedShortName: formatShortModelName(selected),
     lastWorkingModel,
@@ -4586,31 +4760,129 @@ app.api('/api/ai/models', async () => {
   };
 }, 'GET');
 
+app.api('/api/ai/config', async () => {
+  const c = aiPrefState.custom;
+  return {
+    ok: true,
+    mode: aiPrefState.mode,
+    custom: {
+      protocol: c.protocol,
+      baseUrl: c.baseUrl,
+      hasApiKey: Boolean(c.apiKey),
+      apiKeyMasked: maskApiKey(c.apiKey),
+      authField: c.authField,
+      models: c.models,
+      selectedModel: c.selectedModel,
+    },
+  };
+}, 'GET');
+
+app.api('/api/ai/config', async (data) => {
+  const nextMode = data?.mode === 'custom' ? 'custom' : 'claude-code';
+  const prevCustom = aiPrefState.custom;
+  const incoming = data?.custom && typeof data.custom === 'object' ? data.custom : {};
+  const clearApiKey = Boolean(incoming.clearApiKey);
+  const rawKey = typeof incoming.apiKey === 'string' ? incoming.apiKey.trim() : '';
+  const finalApiKey = clearApiKey ? '' : (rawKey || prevCustom.apiKey);
+
+  const nextCustom = normalizeAiCustomConfig({
+    protocol: incoming.protocol ?? prevCustom.protocol,
+    baseUrl: incoming.baseUrl ?? prevCustom.baseUrl,
+    apiKey: finalApiKey,
+    authField: incoming.authField ?? prevCustom.authField,
+    models: incoming.models ?? prevCustom.models,
+    selectedModel: incoming.selectedModel ?? prevCustom.selectedModel,
+  });
+
+  if (nextMode === 'custom') {
+    buildCustomEndpointUrl(nextCustom.baseUrl, nextCustom.protocol);
+    const list = parseCustomModelList(nextCustom.models);
+    if (!list.length) throw new Error('请至少填写一个模型名称');
+    if (!nextCustom.selectedModel || !list.includes(nextCustom.selectedModel)) {
+      nextCustom.selectedModel = list[0];
+    }
+  }
+
+  aiPrefState = {
+    ...aiPrefState,
+    mode: nextMode,
+    custom: nextCustom,
+  };
+  writeAiPrefState(aiPrefState);
+  lastWorkingModel = '';
+
+  const models = loadCandidateModelItems();
+  const selected = getSelectedAiModel();
+  return {
+    ok: true,
+    mode: aiPrefState.mode,
+    selectedModel: selected,
+    selectedShortName: formatShortModelName(selected),
+    models,
+    custom: {
+      protocol: nextCustom.protocol,
+      baseUrl: nextCustom.baseUrl,
+      hasApiKey: Boolean(nextCustom.apiKey),
+      apiKeyMasked: maskApiKey(nextCustom.apiKey),
+      authField: nextCustom.authField,
+      models: nextCustom.models,
+      selectedModel: nextCustom.selectedModel,
+    },
+  };
+}, 'POST');
+
 app.api('/api/ai/model', async (data) => {
   const model = String(data?.model || '').trim();
   if (!model) return { ok: false, error: '请选择有效的模型' };
-  selectedAiModel = model;
   writeAiPrefModel(model);
   return {
     ok: true,
-    selectedModel: selectedAiModel,
-    selectedShortName: formatShortModelName(selectedAiModel),
+    mode: aiPrefState.mode,
+    selectedModel: getSelectedAiModel(),
+    selectedShortName: formatShortModelName(getSelectedAiModel()),
     models: loadCandidateModelItems(),
   };
 }, 'POST');
 
 app.api('/api/ai/test', async (data) => {
   const started = Date.now();
-  const targetModel = String(data?.model || getSelectedAiModel() || '').trim();
-  if (!targetModel) {
-    return { ok: false, error: '未检测到可用 AI 模型配置（~/.claude/settings.json）' };
+  const useMode = data?.mode ? (data.mode === 'custom' ? 'custom' : 'claude-code') : aiPrefState.mode;
+  let overrideConfig = null;
+  let targetModel = String(data?.model || '').trim();
+
+  if (useMode === 'custom') {
+    const incoming = data?.custom && typeof data.custom === 'object' ? data.custom : {};
+    const prevCustom = aiPrefState.custom;
+    const rawKey = typeof incoming.apiKey === 'string' ? incoming.apiKey.trim() : '';
+    const mergedCustom = normalizeAiCustomConfig({
+      protocol: incoming.protocol ?? prevCustom.protocol,
+      baseUrl: incoming.baseUrl ?? prevCustom.baseUrl,
+      apiKey: incoming.clearApiKey ? '' : (rawKey || prevCustom.apiKey),
+      authField: incoming.authField ?? prevCustom.authField,
+      models: incoming.models ?? prevCustom.models,
+      selectedModel: incoming.selectedModel ?? prevCustom.selectedModel,
+    });
+    overrideConfig = { mode: 'custom', custom: mergedCustom };
+    if (!targetModel) {
+      targetModel = mergedCustom.selectedModel || parseCustomModelList(mergedCustom.models)[0] || '';
+    }
+    if (!targetModel) {
+      return { ok: false, error: '请先在自定义配置中填写模型名称' };
+    }
+  } else {
+    overrideConfig = { mode: 'claude-code' };
+    if (!targetModel) targetModel = getSelectedAiModel() || '';
+    if (!targetModel) {
+      return { ok: false, error: '未检测到可用 AI 模型配置（~/.claude/settings.json）' };
+    }
   }
+
   let cwd = homedir();
   try {
     if (data?.workspace) cwd = await resolveRepoRoot(data.workspace);
   } catch {}
   try {
-    const reply = await runClaudePrompt('请只回复 OK，不要输出其他任何内容。', cwd, 15000, targetModel);
+    const reply = await runAiPrompt('请只回复 OK，不要输出其他任何内容。', cwd, 15000, targetModel, null, overrideConfig);
     const latencyMs = Date.now() - started;
     lastWorkingModel = targetModel;
     return {
@@ -4629,6 +4901,93 @@ app.api('/api/ai/test', async (data) => {
       error: err?.message || '模型测试失败',
     };
   }
+}, 'POST');
+
+function buildCustomModelsUrl(baseUrl) {
+  const raw = String(baseUrl || '').trim().replace(/\/+$/, '');
+  if (!raw) throw new Error('请先填写自定义 API Base URL');
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error('Base URL 格式无效，请填写完整的 http(s):// 地址');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Base URL 仅支持 http:// 或 https:// 协议');
+  }
+  const stripped = raw
+    .replace(/\/chat\/completions$/i, '')
+    .replace(/\/messages$/i, '')
+    .replace(/\/models$/i, '');
+  if (/\/v\d+(?:alpha|beta)?$/i.test(stripped)) return `${stripped}/models`;
+  return `${stripped}/v1/models`;
+}
+
+async function fetchCustomProviderModels(customCfg) {
+  const cfg = normalizeAiCustomConfig(customCfg);
+  const url = buildCustomModelsUrl(cfg.baseUrl);
+  const doReq = async (useXApiKey) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error('获取模型列表超时')), 12000);
+    try {
+      const headers = { Accept: 'application/json' };
+      if (cfg.protocol === 'anthropic') {
+        headers['anthropic-version'] = '2023-06-01';
+      }
+      if (cfg.apiKey) {
+        if (useXApiKey) headers['x-api-key'] = cfg.apiKey;
+        else headers.Authorization = `Bearer ${cfg.apiKey}`;
+      }
+      const res = await fetch(url, { method: 'GET', headers, signal: controller.signal });
+      const text = await res.text();
+      let json = null;
+      try { json = JSON.parse(text); } catch {}
+      return { res, text, json };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const primaryXApiKey = cfg.protocol === 'anthropic' && cfg.authField === 'ANTHROPIC_API_KEY';
+  let { res, text, json } = await doReq(primaryXApiKey);
+  if ((res.status === 401 || res.status === 403) && cfg.apiKey) {
+    const fallback = await doReq(!primaryXApiKey);
+    if (fallback.res.ok) ({ res, text, json } = fallback);
+  }
+  if (!res.ok) {
+    const msg = json?.error?.message || json?.message || text.slice(0, 140) || `HTTP ${res.status}`;
+    throw new Error(`获取模型失败 (${res.status}): ${msg}`);
+  }
+  const rawList = Array.isArray(json?.data)
+    ? json.data
+    : (Array.isArray(json?.models) ? json.models : (Array.isArray(json) ? json : []));
+  const seen = new Set();
+  const models = [];
+  for (const item of rawList) {
+    const id = String(typeof item === 'string' ? item : (item?.id || item?.name || '')).trim().replace(/^models\//, '');
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const displayName = String(item?.display_name || item?.displayName || '').trim();
+    const meta = String(item?.owned_by || item?.type || '').trim();
+    models.push({ id, displayName, meta });
+  }
+  return models;
+}
+
+app.api('/api/ai/fetch-models', async (data) => {
+  const incoming = data?.custom && typeof data.custom === 'object' ? data.custom : {};
+  const prevCustom = aiPrefState.custom;
+  const rawKey = typeof incoming.apiKey === 'string' ? incoming.apiKey.trim() : '';
+  const mergedCustom = normalizeAiCustomConfig({
+    protocol: incoming.protocol ?? prevCustom.protocol,
+    baseUrl: incoming.baseUrl ?? prevCustom.baseUrl,
+    apiKey: incoming.clearApiKey ? '' : (rawKey || prevCustom.apiKey),
+    authField: incoming.authField ?? prevCustom.authField,
+    models: incoming.models ?? prevCustom.models,
+    selectedModel: incoming.selectedModel ?? prevCustom.selectedModel,
+  });
+  const models = await fetchCustomProviderModels(mergedCustom);
+  return { ok: true, models };
 }, 'POST');
 
 app.api('/api/ai-resolve-conflicts', async (data) => {

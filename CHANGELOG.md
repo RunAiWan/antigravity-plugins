@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## v1.4.14 (2026-12-09)
+- support custom AI API configuration and upstream model list fetching
+
 ## v1.4.13 (2026-12-09)
 - remove redundant top-bar Open IDE button
 

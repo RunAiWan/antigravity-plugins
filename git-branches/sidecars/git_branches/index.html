@@ -309,6 +309,156 @@
       white-space: nowrap;
       max-width: 240px;
     }
+    .gb-modal-mask {
+      position: fixed;
+      inset: 0;
+      z-index: 950;
+      background: rgba(0, 0, 0, 0.56);
+      backdrop-filter: blur(2px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 14px;
+    }
+    .gb-modal-mask.hidden { display: none; }
+    .gb-modal {
+      width: 100%;
+      max-width: 420px;
+      max-height: 88vh;
+      overflow-y: auto;
+      background: var(--gb-card);
+      border: 1px solid var(--gb-border);
+      border-radius: var(--gb-radius);
+      box-shadow: 0 18px 46px rgba(0, 0, 0, 0.48);
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      animation: gb-pop-in 0.14s var(--gb-ease);
+    }
+    .gb-modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--gb-border);
+    }
+    .gb-modal-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--gb-fg);
+    }
+    .gb-seg-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      background: var(--gb-bg);
+      padding: 3px;
+      border-radius: var(--gb-radius-sm);
+      border: 1px solid var(--gb-border);
+    }
+    .gb-seg-btn {
+      border: none;
+      background: transparent;
+      color: var(--gb-muted);
+      font-size: 12px;
+      padding: 5px 8px;
+      border-radius: 4px;
+      cursor: pointer;
+      transition: background 0.15s, color 0.15s;
+    }
+    .gb-seg-btn.active {
+      background: var(--gb-primary);
+      color: #fff;
+      font-weight: 500;
+    }
+    .gb-key-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .gb-key-wrap .input { flex: 1; }
+    .gb-hint {
+      font-size: 11px;
+      color: var(--gb-muted);
+      line-height: 1.4;
+    }
+    .gb-modal-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-top: 6px;
+      border-top: 1px solid var(--gb-border);
+      flex-wrap: wrap;
+    }
+    .gb-mp-toolbar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .gb-mp-toolbar .input { flex: 1; }
+    .gb-mp-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--gb-muted);
+    }
+    .gb-mp-list {
+      max-height: 280px;
+      overflow-y: auto;
+      border: 1px solid var(--gb-border);
+      border-radius: var(--gb-radius-sm);
+      background: var(--gb-bg);
+    }
+    .gb-mp-group {
+      padding: 5px 10px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--gb-muted);
+      background: rgba(255, 255, 255, 0.03);
+      border-bottom: 1px solid var(--gb-border);
+      position: sticky;
+      top: 0;
+      z-index: 1;
+    }
+    .gb-mp-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      cursor: pointer;
+      border-bottom: 1px solid color-mix(in srgb, var(--gb-border) 45%, transparent);
+      font-size: 12px;
+      user-select: none;
+    }
+    .gb-mp-item:last-child { border-bottom: none; }
+    .gb-mp-item:hover { background: var(--gb-card-hover); }
+    .gb-mp-item-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      flex: 1;
+    }
+    .gb-mp-item-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--gb-fg);
+    }
+    .gb-mp-item-meta {
+      font-size: 11px;
+      color: var(--gb-muted);
+      flex-shrink: 0;
+      max-width: 110px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
     .ai-model-status.ok { color: color-mix(in srgb, var(--gb-green) 65%, var(--gb-fg)); }
     .ai-model-status.err { color: color-mix(in srgb, var(--gb-red) 65%, var(--gb-fg)); }
     .ai-report-panel {
@@ -1667,6 +1817,7 @@
         <span>AI 模型:</span>
         <select class="ai-model-select" id="aiModelSelect" title="选择用于解决冲突与生成提交信息的 AI 模型"></select>
         <button class="btn btn-xs" id="btnTestAiModel" title="测试当前选中的 AI 模型是否可用">测试可用性</button>
+        <button class="btn btn-xs" id="btnAiConfig" title="切换本机 Claude Code 或自定义 API 配置">⚙ 配置</button>
         <span class="ai-model-status" id="aiModelStatusText">未测试</span>
       </div>
     </div>
@@ -1890,6 +2041,7 @@
             <span class="ai-model-dot" id="commitAiModelDot" title="模型可用性状态"></span>
             <select class="ai-model-select" id="commitAiModelSelect" title="切换生成提交信息的 AI 模型" style="max-width:140px"></select>
             <button class="btn btn-xs" id="btnTestCommitAiModel" title="测试当前选中的 AI 模型是否可用">测可用</button>
+            <button class="btn btn-xs" id="btnCommitAiConfig" title="切换本机 Claude Code 或自定义 API 配置">⚙ 配置</button>
             <span class="ai-model-status" id="commitAiModelStatusText" style="max-width:110px">未测试</span>
           </div>
           <div class="panel-actions-right">
@@ -1910,6 +2062,105 @@
 
     <!-- 子仓库独立折叠面板区 -->
     <div class="subrepos-dock hidden" id="subreposDock"></div>
+  </div>
+
+  <div class="gb-modal-mask hidden" id="aiConfigModal">
+    <div class="gb-modal" role="dialog" aria-modal="true" aria-labelledby="aiConfigModalTitle">
+      <div class="gb-modal-head">
+        <span class="gb-modal-title" id="aiConfigModalTitle">AI 模型配置</span>
+        <button class="btn btn-xs" id="btnCloseAiConfig">✕</button>
+      </div>
+      <div class="field-row">
+        <span class="field-label">配置来源</span>
+        <div class="gb-seg-tabs" id="aiModeTabs">
+          <button type="button" class="gb-seg-btn active" data-ai-mode="claude-code">本机 Claude Code（默认）</button>
+          <button type="button" class="gb-seg-btn" data-ai-mode="custom">自定义 API</button>
+        </div>
+      </div>
+      <div class="gb-hint" id="aiClaudeCodeHint">
+        自动读取本机 <code>~/.claude/settings.json</code> 中的模型列表与认证信息，并通过本机 <code>claude</code> CLI 执行。
+      </div>
+      <div id="aiCustomFields" class="hidden" style="display:flex;flex-direction:column;gap:8px">
+        <div class="field-row">
+          <label class="field-label" for="aiCustomProtocol">上游格式</label>
+          <select class="select" id="aiCustomProtocol">
+            <option value="anthropic">Anthropic Messages (原生)</option>
+            <option value="openai">OpenAI Chat Completions (兼容)</option>
+          </select>
+        </div>
+        <div class="field-row">
+          <label class="field-label" for="aiCustomBaseUrl">Base URL</label>
+          <input class="input" id="aiCustomBaseUrl" placeholder="https://api.anthropic.com" autocomplete="off" />
+        </div>
+        <div class="field-row">
+          <label class="field-label" for="aiCustomApiKey">API Key</label>
+          <div class="gb-key-wrap">
+            <input class="input" id="aiCustomApiKey" type="password" placeholder="输入 API Key" autocomplete="off" />
+            <button type="button" class="btn btn-xs" id="btnToggleApiKeyVis" title="显示/隐藏 API Key">👁</button>
+          </div>
+          <div class="gb-hint hidden" id="aiSavedKeyHint"></div>
+        </div>
+        <div class="field-row" id="aiCustomAuthFieldRow">
+          <label class="field-label" for="aiCustomAuthField">认证字段</label>
+          <select class="select" id="aiCustomAuthField">
+            <option value="ANTHROPIC_AUTH_TOKEN">ANTHROPIC_AUTH_TOKEN（默认）</option>
+            <option value="ANTHROPIC_API_KEY">ANTHROPIC_API_KEY</option>
+          </select>
+        </div>
+        <div class="field-row">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+            <label class="field-label" for="aiCustomModels">模型名称（多个用英文逗号分隔）</label>
+            <button type="button" class="btn btn-xs" id="btnFetchCustomModels" title="从上游 /v1/models 获取模型列表并勾选">↓ 获取模型列表</button>
+          </div>
+          <input class="input" id="aiCustomModels" placeholder="例如：claude-sonnet-4-20250514, qwen3.8-flash" autocomplete="off" />
+        </div>
+        <div class="gb-hint">
+          仅保存在本机 <code>~/.gemini/git-branches-ai.json</code>（权限 0600），不会修改 Claude Code 配置。
+        </div>
+      </div>
+      <div class="gb-modal-foot">
+        <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1">
+          <button type="button" class="btn btn-xs" id="btnTestCustomAiConfig">测试连接</button>
+          <span class="ai-model-status" id="aiConfigTestStatus" style="max-width:160px"></span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px">
+          <button type="button" class="btn btn-sm" id="btnCancelAiConfig">取消</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btnSaveAiConfig">保存并应用</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="gb-modal-mask hidden" id="aiModelPickerModal" style="z-index:960">
+    <div class="gb-modal" role="dialog" aria-modal="true" aria-labelledby="aiModelPickerTitle">
+      <div class="gb-modal-head">
+        <div>
+          <div class="gb-modal-title" id="aiModelPickerTitle">选择模型</div>
+          <div class="gb-hint">勾选的模型会加入列表，取消勾选会从列表中移除。</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:4px">
+          <button type="button" class="btn btn-xs" id="btnRefreshModelPicker" title="重新从供应商获取模型列表">↻</button>
+          <button type="button" class="btn btn-xs" id="btnCloseModelPicker">✕</button>
+        </div>
+      </div>
+      <div class="gb-mp-toolbar">
+        <input class="input" id="aiModelPickerSearch" placeholder="搜索模型..." autocomplete="off" />
+        <button type="button" class="btn btn-xs" id="btnModelPickerSelectAll">全选</button>
+        <button type="button" class="btn btn-xs" id="btnModelPickerSelectNone">全不选</button>
+      </div>
+      <div class="gb-mp-meta">
+        <span id="aiModelPickerCount">已选 0 / 共 0</span>
+        <label class="checkbox-label" style="font-size:11px">
+          <input type="checkbox" id="chkModelPickerOnlySelected" />
+          只看已选
+        </label>
+      </div>
+      <div class="gb-mp-list" id="aiModelPickerList"></div>
+      <div class="gb-modal-foot" style="justify-content:flex-end">
+        <button type="button" class="btn btn-sm" id="btnCancelModelPicker">取消</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btnApplyModelPicker">应用</button>
+      </div>
+    </div>
   </div>
 
   <div class="toast" id="toast"></div>
@@ -1947,6 +2198,7 @@
       mrConflictEnvs: [],
       aiResolvingByWs: {},
       aiModels: [],
+      aiMode: 'claude-code',
       selectedAiModel: '',
       aiModelHealth: {},
       aiModelsLoaded: false,
@@ -2080,6 +2332,7 @@
       try {
         const res = await apiGet('/api/ai/models');
         if (res?.ok) {
+          state.aiMode = res.mode === 'custom' ? 'custom' : 'claude-code';
           state.aiModels = Array.isArray(res.models) ? res.models : [];
           state.selectedAiModel = res.selectedModel || state.aiModels[0]?.id || '';
           state.aiModelsLoaded = true;
@@ -4112,6 +4365,331 @@
     $('commitAiModelSelect')?.addEventListener('change', (e) => switchAiModel(e.target.value));
     $('btnTestAiModel')?.addEventListener('click', (e) => testAiModel(e.currentTarget));
     $('btnTestCommitAiModel')?.addEventListener('click', (e) => testAiModel(e.currentTarget));
+
+    (function initAiConfigModal() {
+      const modal = $('aiConfigModal');
+      if (!modal) return;
+      const modeTabs = $('aiModeTabs');
+      const claudeHint = $('aiClaudeCodeHint');
+      const customBox = $('aiCustomFields');
+      const protoEl = $('aiCustomProtocol');
+      const baseUrlEl = $('aiCustomBaseUrl');
+      const apiKeyEl = $('aiCustomApiKey');
+      const toggleKeyBtn = $('btnToggleApiKeyVis');
+      const savedKeyHint = $('aiSavedKeyHint');
+      const authRow = $('aiCustomAuthFieldRow');
+      const authFieldEl = $('aiCustomAuthField');
+      const modelsEl = $('aiCustomModels');
+      const testStatusEl = $('aiConfigTestStatus');
+      let modalMode = 'claude-code';
+      let hasSavedKey = false;
+
+      function setBtnLoading(btn, loading, loadingText = '') {
+        if (!btn) return;
+        if (loading) {
+          if (btn.dataset.origText === undefined) btn.dataset.origText = btn.textContent;
+          btn.disabled = true;
+          btn.classList.add('is-loading');
+          if (loadingText) btn.textContent = loadingText;
+        } else {
+          btn.disabled = false;
+          btn.classList.remove('is-loading');
+          if (btn.dataset.origText !== undefined) {
+            btn.textContent = btn.dataset.origText;
+            delete btn.dataset.origText;
+          }
+        }
+      }
+
+      function syncModalUi() {
+        modeTabs?.querySelectorAll('.gb-seg-btn').forEach((b) => {
+          b.classList.toggle('active', b.dataset.aiMode === modalMode);
+        });
+        const isCustom = modalMode === 'custom';
+        claudeHint?.classList.toggle('hidden', isCustom);
+        customBox?.classList.toggle('hidden', !isCustom);
+        if (customBox) customBox.style.display = isCustom ? 'flex' : 'none';
+        const isAnthropic = (protoEl?.value || 'anthropic') === 'anthropic';
+        authRow?.classList.toggle('hidden', !isAnthropic);
+        if (baseUrlEl) {
+          baseUrlEl.placeholder = isAnthropic ? 'https://api.anthropic.com' : 'https://api.openai.com/v1';
+        }
+      }
+
+      async function openAiConfigModal() {
+        if (testStatusEl) { testStatusEl.textContent = ''; testStatusEl.className = 'ai-model-status'; }
+        if (apiKeyEl) { apiKeyEl.value = ''; apiKeyEl.type = 'password'; }
+        modal.classList.remove('hidden');
+        try {
+          const res = await apiGet('/api/ai/config');
+          if (res?.ok) {
+            modalMode = res.mode === 'custom' ? 'custom' : 'claude-code';
+            const c = res.custom || {};
+            if (protoEl) protoEl.value = c.protocol === 'openai' ? 'openai' : 'anthropic';
+            if (baseUrlEl) baseUrlEl.value = c.baseUrl || '';
+            if (authFieldEl) authFieldEl.value = c.authField === 'ANTHROPIC_API_KEY' ? 'ANTHROPIC_API_KEY' : 'ANTHROPIC_AUTH_TOKEN';
+            if (modelsEl) modelsEl.value = c.models || '';
+            hasSavedKey = Boolean(c.hasApiKey);
+            if (savedKeyHint) {
+              if (hasSavedKey) {
+                savedKeyHint.textContent = `当前已保存密钥：${c.apiKeyMasked || '******'}（留空则保持不变）`;
+                savedKeyHint.classList.remove('hidden');
+              } else {
+                savedKeyHint.textContent = '';
+                savedKeyHint.classList.add('hidden');
+              }
+            }
+          }
+        } catch {}
+        syncModalUi();
+      }
+
+      function closeAiConfigModal() {
+        modal.classList.add('hidden');
+      }
+
+      function buildPayload() {
+        return {
+          mode: modalMode,
+          custom: {
+            protocol: protoEl?.value || 'anthropic',
+            baseUrl: baseUrlEl?.value?.trim() || '',
+            apiKey: apiKeyEl?.value?.trim() || '',
+            authField: authFieldEl?.value || 'ANTHROPIC_AUTH_TOKEN',
+            models: modelsEl?.value?.trim() || '',
+          },
+        };
+      }
+
+      modeTabs?.addEventListener('click', (e) => {
+        const btn = e.target.closest('.gb-seg-btn');
+        if (!btn) return;
+        modalMode = btn.dataset.aiMode === 'custom' ? 'custom' : 'claude-code';
+        if (testStatusEl) { testStatusEl.textContent = ''; testStatusEl.className = 'ai-model-status'; }
+        syncModalUi();
+      });
+      protoEl?.addEventListener('change', syncModalUi);
+      toggleKeyBtn?.addEventListener('click', () => {
+        if (!apiKeyEl) return;
+        apiKeyEl.type = apiKeyEl.type === 'password' ? 'text' : 'password';
+      });
+      $('btnAiConfig')?.addEventListener('click', openAiConfigModal);
+      $('btnCommitAiConfig')?.addEventListener('click', openAiConfigModal);
+      $('btnCloseAiConfig')?.addEventListener('click', closeAiConfigModal);
+      $('btnCancelAiConfig')?.addEventListener('click', closeAiConfigModal);
+      modal.addEventListener('mousedown', (e) => {
+        if (e.target === modal) closeAiConfigModal();
+      });
+
+      $('btnTestCustomAiConfig')?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        const payload = buildPayload();
+        btn.disabled = true;
+        if (testStatusEl) { testStatusEl.className = 'ai-model-status'; testStatusEl.textContent = '连接测试中…'; }
+        try {
+          const res = await apiPost('/api/ai/test', {
+            workspace: state.activeWorkspace,
+            mode: payload.mode,
+            custom: payload.custom,
+          });
+          if (res?.ok) {
+            if (testStatusEl) {
+              testStatusEl.className = 'ai-model-status ok';
+              testStatusEl.textContent = `连接成功 (${res.latencyMs}ms)`;
+            }
+          } else {
+            if (testStatusEl) {
+              testStatusEl.className = 'ai-model-status err';
+              testStatusEl.textContent = res?.error || '连接失败';
+              testStatusEl.title = testStatusEl.textContent;
+            }
+          }
+        } catch (err) {
+          if (testStatusEl) {
+            testStatusEl.className = 'ai-model-status err';
+            testStatusEl.textContent = err?.message || '连接失败';
+          }
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      $('btnSaveAiConfig')?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        const payload = buildPayload();
+        setBtnLoading(btn, true, '保存中');
+        try {
+          const res = await apiPost('/api/ai/config', payload);
+          if (!res?.ok) {
+            showToast(res?.error || '保存配置失败', 'err');
+            return;
+          }
+          state.aiMode = res.mode === 'custom' ? 'custom' : 'claude-code';
+          state.aiModels = Array.isArray(res.models) ? res.models : [];
+          state.selectedAiModel = res.selectedModel || state.aiModels[0]?.id || '';
+          state.aiModelHealth = {};
+          state.aiModelsLoaded = true;
+          renderAiModelControls();
+          closeAiConfigModal();
+          showToast(state.aiMode === 'custom' ? '已切换到自定义 API 配置' : '已恢复使用本机 Claude Code 配置', 'ok');
+          if (state.selectedAiModel) testAiModel(null, true);
+        } catch (err) {
+          showToast(err?.message || '保存配置失败', 'err');
+        } finally {
+          setBtnLoading(btn, false);
+        }
+      });
+
+      const pickerModal = $('aiModelPickerModal');
+      const pickerSearchEl = $('aiModelPickerSearch');
+      const pickerListEl = $('aiModelPickerList');
+      const pickerCountEl = $('aiModelPickerCount');
+      const pickerOnlyChk = $('chkModelPickerOnlySelected');
+      let fetchedModels = [];
+      let extraSelectedIds = [];
+      let selectedSet = new Set();
+
+      function parseCurrentModelInput() {
+        return String(modelsEl?.value || '')
+          .split(/[\r\n,，]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+      }
+
+      function renderModelPickerList() {
+        if (!pickerListEl) return;
+        const q = String(pickerSearchEl?.value || '').trim().toLowerCase();
+        const onlySel = Boolean(pickerOnlyChk?.checked);
+        const fetchedIds = new Set(fetchedModels.map((m) => m.id));
+        const total = extraSelectedIds.length + fetchedModels.length;
+        const selectedTotal = extraSelectedIds.filter((id) => selectedSet.has(id)).length +
+          fetchedModels.filter((m) => selectedSet.has(m.id)).length;
+        if (pickerCountEl) pickerCountEl.textContent = `已选 ${selectedTotal} / 共 ${total}`;
+
+        const matchItem = (id, meta = '') => {
+          if (onlySel && !selectedSet.has(id)) return false;
+          if (!q) return true;
+          return id.toLowerCase().includes(q) || String(meta || '').toLowerCase().includes(q);
+        };
+
+        const renderRow = (id, meta = '') => `
+          <label class="gb-mp-item">
+            <span class="gb-mp-item-left">
+              <input type="checkbox" data-mp-id="${escapeHtml(id)}"${selectedSet.has(id) ? ' checked' : ''} />
+              <span class="gb-mp-item-name" title="${escapeHtml(id)}">${escapeHtml(id)}</span>
+            </span>
+            ${meta ? `<span class="gb-mp-item-meta" title="${escapeHtml(meta)}">${escapeHtml(meta)}</span>` : ''}
+          </label>
+        `;
+
+        const extraVisible = extraSelectedIds.filter((id) => !fetchedIds.has(id) && matchItem(id));
+        const fetchedVisible = fetchedModels.filter((m) => matchItem(m.id, m.meta || m.displayName));
+
+        let html = '';
+        if (extraVisible.length) {
+          html += `<div class="gb-mp-group">不在供应商列表中</div>`;
+          html += extraVisible.map((id) => renderRow(id)).join('');
+        }
+        if (fetchedVisible.length) {
+          html += `<div class="gb-mp-group">供应商返回的模型</div>`;
+          html += fetchedVisible.map((m) => renderRow(m.id, m.meta || '')).join('');
+        }
+        if (!html) {
+          html = '<div class="empty" style="padding:20px">没有匹配的模型</div>';
+        }
+        pickerListEl.innerHTML = html;
+      }
+
+      async function loadAndOpenModelPicker(btn) {
+        const payload = buildPayload();
+        if (!payload.custom.baseUrl) {
+          showToast('请先填写 Base URL', 'err');
+          baseUrlEl?.focus();
+          return;
+        }
+        setBtnLoading(btn, true, '获取中');
+        try {
+          const res = await apiPost('/api/ai/fetch-models', { custom: payload.custom });
+          if (!res?.ok) {
+            showToast(res?.error || '获取模型列表失败', 'err');
+            return;
+          }
+          fetchedModels = Array.isArray(res.models) ? res.models : [];
+          if (!fetchedModels.length) {
+            showToast('供应商返回的模型列表为空', 'err');
+            return;
+          }
+          const current = parseCurrentModelInput();
+          const fetchedIds = new Set(fetchedModels.map((m) => m.id));
+          extraSelectedIds = current.filter((id) => !fetchedIds.has(id));
+          selectedSet = new Set(current);
+          if (pickerSearchEl) pickerSearchEl.value = '';
+          if (pickerOnlyChk) pickerOnlyChk.checked = false;
+          renderModelPickerList();
+          pickerModal?.classList.remove('hidden');
+          pickerSearchEl?.focus();
+        } catch (err) {
+          showToast(err?.message || '获取模型列表失败', 'err');
+        } finally {
+          setBtnLoading(btn, false);
+        }
+      }
+
+      $('btnFetchCustomModels')?.addEventListener('click', (e) => loadAndOpenModelPicker(e.currentTarget));
+      $('btnRefreshModelPicker')?.addEventListener('click', (e) => loadAndOpenModelPicker(e.currentTarget));
+      $('btnCloseModelPicker')?.addEventListener('click', () => pickerModal?.classList.add('hidden'));
+      $('btnCancelModelPicker')?.addEventListener('click', () => pickerModal?.classList.add('hidden'));
+      pickerModal?.addEventListener('mousedown', (e) => {
+        if (e.target === pickerModal) pickerModal.classList.add('hidden');
+      });
+      pickerSearchEl?.addEventListener('input', renderModelPickerList);
+      pickerOnlyChk?.addEventListener('change', renderModelPickerList);
+      pickerListEl?.addEventListener('change', (e) => {
+        const chk = e.target.closest('input[data-mp-id]');
+        if (!chk) return;
+        const id = chk.dataset.mpId;
+        if (!id) return;
+        if (chk.checked) selectedSet.add(id);
+        else selectedSet.delete(id);
+        renderModelPickerList();
+      });
+      $('btnModelPickerSelectAll')?.addEventListener('click', () => {
+        const q = String(pickerSearchEl?.value || '').trim().toLowerCase();
+        for (const id of extraSelectedIds) {
+          if (!q || id.toLowerCase().includes(q)) selectedSet.add(id);
+        }
+        for (const m of fetchedModels) {
+          if (!q || m.id.toLowerCase().includes(q) || String(m.meta || '').toLowerCase().includes(q)) {
+            selectedSet.add(m.id);
+          }
+        }
+        renderModelPickerList();
+      });
+      $('btnModelPickerSelectNone')?.addEventListener('click', () => {
+        const q = String(pickerSearchEl?.value || '').trim().toLowerCase();
+        if (!q) {
+          selectedSet.clear();
+        } else {
+          for (const id of extraSelectedIds) {
+            if (id.toLowerCase().includes(q)) selectedSet.delete(id);
+          }
+          for (const m of fetchedModels) {
+            if (m.id.toLowerCase().includes(q) || String(m.meta || '').toLowerCase().includes(q)) {
+              selectedSet.delete(m.id);
+            }
+          }
+        }
+        renderModelPickerList();
+      });
+      $('btnApplyModelPicker')?.addEventListener('click', () => {
+        const ordered = [
+          ...extraSelectedIds.filter((id) => selectedSet.has(id)),
+          ...fetchedModels.map((m) => m.id).filter((id) => selectedSet.has(id)),
+        ];
+        if (modelsEl) modelsEl.value = ordered.join(', ');
+        pickerModal?.classList.add('hidden');
+      });
+    })();
     $('btnViewAiReport')?.addEventListener('click', () => {
       const panel = $('aiReportPanel');
       if (!panel) return;
