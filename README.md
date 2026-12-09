@@ -17,15 +17,15 @@
 
 **macOS / Linux：**
 ```bash
-curl -fsSL https://runaiwan.github.io/antigravity-plugins/install.sh | sh
+d="$HOME/.antigravity-plugins"; if [ -d "$d/.git" ]; then git -C "$d" pull; else rm -rf "$d" && git clone https://github.com/RunAiWan/antigravity-plugins.git "$d"; fi && node "$d/install.mjs"
 ```
 
 **Windows（PowerShell，兼容 Win10/11 默认 PowerShell 5.1+）：**
 ```powershell
-irm https://runaiwan.github.io/antigravity-plugins/install.ps1 | iex
+$d="$HOME\.antigravity-plugins"; if(Test-Path "$d\.git"){git -C $d pull}else{git clone https://github.com/RunAiWan/antigravity-plugins.git $d}; node "$d\install.mjs"
 ```
 
-> 无论之前是否安装过，直接复制上面这一行执行即可：脚本内部会自动检测本地仓库并拉取最新代码（若直连 `github.com` 失败会自动切换镜像），默认采用**复制模式**写入 `~/.gemini/config/plugins/`（确保 Antigravity 客户端稳定识别插件目录，避免 Windows Junction / 软链接不被扫描的问题）。
+> 无论之前是否安装过、目录是否已存在，直接复制上面这一行执行即可自动拉取最新代码并安装；默认采用**复制模式**写入 `~/.gemini/config/plugins/`（确保 Antigravity 客户端稳定识别插件目录，避免 Windows Junction / 软链接不被扫描的问题）。
 
 ### 方式 B：下载仓库压缩包双击安装（零命令行）
 1. 下载并解压本仓库。
