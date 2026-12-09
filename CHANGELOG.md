@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## v1.4.18 (2026-12-09)
+- exempt .gb-modal-mask from global .hidden display:none !important so modal transitions play smoothly
+
 ## v1.4.17 (2026-12-09)
 - sync AI config modal mode before opening to eliminate tab jump
 
