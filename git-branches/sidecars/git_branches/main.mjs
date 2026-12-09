@@ -5289,8 +5289,8 @@ app.api('/api/plugin/check-update', async (data) => {
 
 app.api('/api/plugin/apply-update', async () => {
   const repoDir = join(homedir(), '.antigravity-plugins');
-  const winCmd = "$u='https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/install.ps1'; try{irm $u -TimeoutSec 6|iex}catch{irm \"https://ghfast.top/$u\" -TimeoutSec 8|iex}";
-  const unixCmd = 'u=https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/install.sh; s=$(curl -fsSL -m 6 "$u" || curl -fsSL -m 8 "https://ghfast.top/$u") && sh -c "$s"';
+  const winCmd = 'irm https://runaiwan.github.io/antigravity-plugins/install.ps1 | iex';
+  const unixCmd = 'curl -fsSL https://runaiwan.github.io/antigravity-plugins/install.sh | sh';
   const fallbackCmd = process.platform === 'win32' ? winCmd : unixCmd;
   try {
     await new Promise((resolvePromise, rejectPromise) => {
