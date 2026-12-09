@@ -17,16 +17,15 @@
 
 **macOS / Linux：**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/install.sh | sh
+u=https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/install.sh; s=$(curl -fsSL -m 6 "$u" || curl -fsSL -m 8 "https://ghfast.top/$u") && sh -c "$s"
 ```
 
 **Windows（PowerShell，兼容 Win10/11 默认 PowerShell 5.1+）：**
 ```powershell
-irm https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/install.ps1 | iex
+$u='https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/install.ps1'; try{irm $u -TimeoutSec 6|iex}catch{irm "https://ghfast.top/$u" -TimeoutSec 8|iex}
 ```
 
-> 无论之前是否安装过，直接复制上面这一行执行即可自动克隆/更新并安装（已存在时自动 `git pull`）；默认采用**复制模式**写入 `~/.gemini/config/plugins/`（确保 Antigravity 客户端稳定识别插件目录，避免 Windows Junction / 软链接不被扫描的问题）。
-> 若部分网络环境无法访问 `raw.githubusercontent.com`，也可直接运行 `git clone --depth 1 https://github.com/RunAiWan/antigravity-plugins.git ~/.antigravity-plugins && node ~/.antigravity-plugins/install.mjs`。
+> 无论之前是否安装过，直接复制上面这一行执行即可：会优先直连 GitHub 官方源（6 秒超时），无法访问时自动切换国内镜像拉取并完成安装/更新；默认采用**复制模式**写入 `~/.gemini/config/plugins/`（确保 Antigravity 客户端稳定识别插件目录，避免 Windows Junction / 软链接不被扫描的问题）。
 
 ### 方式 B：下载仓库压缩包双击安装（零命令行）
 1. 下载并解压本仓库。

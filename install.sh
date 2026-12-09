@@ -2,6 +2,7 @@
 set -e
 
 REPO="https://github.com/RunAiWan/antigravity-plugins.git"
+MIRROR="https://ghfast.top/$REPO"
 DIR="$HOME/.antigravity-plugins"
 
 if [ -f "./install.mjs" ] && [ -d "./git-branches" ]; then
@@ -9,10 +10,18 @@ if [ -f "./install.mjs" ] && [ -d "./git-branches" ]; then
 fi
 
 if [ -d "$DIR/.git" ]; then
-  git -C "$DIR" pull --ff-only
+  if ! git -C "$DIR" pull --ff-only 2>/dev/null; then
+    echo "Direct git pull failed, retrying via mirror..."
+    git -C "$DIR" fetch --depth 1 "$MIRROR" main
+    git -C "$DIR" reset --hard FETCH_HEAD
+  fi
 else
   rm -rf "$DIR"
-  git clone --depth 1 "$REPO" "$DIR"
+  if ! git clone --depth 1 "$REPO" "$DIR" 2>/dev/null; then
+    echo "Direct git clone failed, retrying via mirror..."
+    rm -rf "$DIR"
+    git clone --depth 1 "$MIRROR" "$DIR"
+  fi
 fi
 
 exec node "$DIR/install.mjs" "$@"
