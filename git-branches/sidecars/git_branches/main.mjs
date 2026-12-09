@@ -4966,4 +4966,168 @@ app.api('/api/plugin/apply-update', async () => {
   }
 }, 'POST');
 
+let ideWorktreeSettingEnsured = false;
+
+function getIdeUserSettingsPaths() {
+  const home = homedir();
+  const appNames = ['Antigravity', 'Code', 'Code - Insiders', 'Cursor'];
+  if (process.platform === 'darwin') {
+    const base = join(home, 'Library', 'Application Support');
+    return appNames.map((n) => join(base, n, 'User', 'settings.json'));
+  }
+  if (process.platform === 'win32') {
+    const appData = process.env.APPDATA || join(home, 'AppData', 'Roaming');
+    return appNames.map((n) => join(appData, n, 'User', 'settings.json'));
+  }
+  const xdg = process.env.XDG_CONFIG_HOME || join(home, '.config');
+  return appNames.map((n) => join(xdg, n, 'User', 'settings.json'));
+}
+
+// JSONC 安全写入 "git.detectWorktrees": false（保留注释与行尾风格，尊重用户已有显式配置）
+function patchJsoncDisableDetectWorktrees(raw) {
+  const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+  if (!raw.trim()) {
+    return `{${eol}  "git.detectWorktrees": false${eol}}${eol}`;
+  }
+  let inString = false;
+  let escaped = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  let stripped = '';
+  let lastCloseBrace = -1;
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    const next = raw[i + 1];
+    if (inLineComment) {
+      if (ch === '\n') {
+        inLineComment = false;
+        stripped += '\n';
+      }
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i += 1;
+      }
+      continue;
+    }
+    if (inString) {
+      stripped += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      stripped += ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      inLineComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '}') {
+      lastCloseBrace = i;
+    }
+    stripped += ch;
+  }
+
+  if (/"git\.detectWorktrees"\s*:/.test(stripped)) return null;
+  if (lastCloseBrace < 0) return null;
+
+  inString = false;
+  escaped = false;
+  inLineComment = false;
+  inBlockComment = false;
+  let lastSigIdx = -1;
+  let lastSigChar = '';
+  for (let i = 0; i < lastCloseBrace; i += 1) {
+    const ch = raw[i];
+    const next = raw[i + 1];
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i += 1;
+      }
+      continue;
+    }
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      lastSigIdx = i;
+      lastSigChar = ch;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      lastSigIdx = i;
+      lastSigChar = ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      inLineComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      i += 1;
+      continue;
+    }
+    if (!/\s/.test(ch)) {
+      lastSigIdx = i;
+      lastSigChar = ch;
+    }
+  }
+
+  if (lastSigChar === '{') {
+    const before = raw.slice(0, lastCloseBrace).replace(/[ \t]*$/, '');
+    const prefix = before.endsWith('\n') ? before : `${before}${eol}`;
+    return `${prefix}  "git.detectWorktrees": false${eol}${raw.slice(lastCloseBrace)}`;
+  }
+
+  let head = raw.slice(0, lastCloseBrace);
+  if (lastSigIdx >= 0 && lastSigChar !== ',') {
+    head = `${head.slice(0, lastSigIdx + 1)},${head.slice(lastSigIdx + 1)}`;
+  }
+  const headTrimRight = head.replace(/[ \t]*$/, '');
+  const prefix = headTrimRight.endsWith('\n') ? headTrimRight : `${headTrimRight}${eol}`;
+  return `${prefix}  "git.detectWorktrees": false${eol}${raw.slice(lastCloseBrace)}`;
+}
+
+function ensureIdeWorktreeDetectionDisabled() {
+  if (ideWorktreeSettingEnsured) return;
+  ideWorktreeSettingEnsured = true;
+  for (const settingsPath of getIdeUserSettingsPaths()) {
+    try {
+      const userDir = dirname(settingsPath);
+      if (!existsSync(userDir)) continue;
+      const raw = existsSync(settingsPath) ? readFileSync(settingsPath, 'utf-8') : '';
+      const next = patchJsoncDisableDetectWorktrees(raw);
+      if (next !== null && next !== raw) {
+        writeFileSync(settingsPath, next, 'utf-8');
+      }
+    } catch {}
+  }
+}
+
+ensureIdeWorktreeDetectionDisabled();
 app.run();
