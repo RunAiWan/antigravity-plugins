@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## v1.4.15 (2026-12-09)
+- use opaque background for sticky model picker group header
+
 ## v1.4.14 (2026-12-09)
 - support custom AI API configuration and upstream model list fetching
 
