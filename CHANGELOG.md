@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## v1.4.20 (2026-12-09)
+- add host-window IDE-themed diff compare modal in git-branches and fix Windows IME/Ctrl+C/PSReadLine in ghostty-terminal
+
 ## v1.4.19 (2026-12-09)
 - isolate ConPTY stdio handles and enforce UTF-8 encoding on Windows
 

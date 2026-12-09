@@ -452,6 +452,190 @@
     .gb-no-trans, .gb-no-trans::before, .gb-no-trans * {
       transition: none !important;
     }
+    #diffCompareModal {
+      padding: 0;
+    }
+    body.gb-compare-standalone .app,
+    body.gb-compare-standalone #subreposDock {
+      display: none !important;
+    }
+    body.gb-compare-standalone #diffCompareModal {
+      background: transparent;
+      backdrop-filter: none;
+      transition: none;
+    }
+    body.gb-compare-standalone .gb-diff-modal {
+      transition: none;
+      transform: none;
+      opacity: 1;
+    }
+    .gb-diff-modal {
+      width: 100%;
+      max-width: 100%;
+      height: 100%;
+      max-height: 100%;
+      border-radius: 0;
+      border: none;
+      box-shadow: none;
+      padding: 10px 12px;
+      overflow: hidden;
+      background: #181818;
+      color: #CCCCCC;
+      --ide-bg: #1F1F1F;
+      --ide-head: #181818;
+      --ide-border: #2B2B2B;
+      --ide-ln: #6E7681;
+      --ide-fg: #CCCCCC;
+      --ide-cmt: #6A9955;
+      --ide-str: #CE9178;
+      --ide-kw: #C586C0;
+      --ide-decl: #569CD6;
+      --ide-fn: #DCDCAA;
+      --ide-type: #4EC9B0;
+      --ide-const: #4FC1FF;
+      --ide-attr: #9CDCFE;
+      --ide-num: #B5CEA8;
+      --ide-punct: #808080;
+    }
+    .gb-diff-modal.is-light {
+      background: #F8F8F8;
+      color: #3B3B3B;
+      --ide-bg: #FFFFFF;
+      --ide-head: #F8F8F8;
+      --ide-border: #E5E5E5;
+      --ide-ln: #6E7681;
+      --ide-fg: #3B3B3B;
+      --ide-cmt: #008000;
+      --ide-str: #A31515;
+      --ide-kw: #AF00DB;
+      --ide-decl: #0000FF;
+      --ide-fn: #795E26;
+      --ide-type: #267F99;
+      --ide-const: #0070C1;
+      --ide-attr: #001080;
+      --ide-num: #098658;
+      --ide-punct: #666666;
+    }
+    .gb-diff-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 11px;
+    }
+    .gb-diff-cols-head {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0;
+      border: 1px solid var(--ide-border);
+      border-bottom: none;
+      border-radius: var(--gb-radius-sm) var(--gb-radius-sm) 0 0;
+      background: var(--ide-head);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--gb-muted);
+      flex-shrink: 0;
+    }
+    .gb-diff-col-title {
+      padding: 5px 10px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .gb-diff-col-title:first-child {
+      border-right: 1px solid var(--ide-border);
+    }
+    .gb-diff-body {
+      flex: 1;
+      min-height: 0;
+      overflow: auto;
+      border: 1px solid var(--ide-border);
+      border-radius: 0 0 var(--gb-radius-sm) var(--gb-radius-sm);
+      background: var(--ide-bg);
+      font-family: "JetBrains Mono", "SF Mono", Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.55;
+    }
+    .gb-diff-body.unified {
+      border-radius: var(--gb-radius-sm);
+      padding: 6px 0;
+    }
+    .gb-sbs-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      border-bottom: 1px solid color-mix(in srgb, var(--ide-border) 50%, transparent);
+    }
+    .gb-sbs-row:last-child { border-bottom: none; }
+    .gb-sbs-row.is-hunk-focus {
+      box-shadow: inset 2px 0 0 #0078D4;
+    }
+    .gb-sbs-cell {
+      display: flex;
+      min-width: 0;
+      align-items: stretch;
+    }
+    .gb-sbs-cell:first-child {
+      border-right: 1px solid var(--ide-border);
+    }
+    .gb-sbs-ln {
+      width: 46px;
+      flex-shrink: 0;
+      text-align: right;
+      padding: 1px 8px 1px 4px;
+      color: var(--ide-ln);
+      user-select: none;
+      border-right: 1px solid color-mix(in srgb, var(--ide-border) 55%, transparent);
+      background: transparent;
+    }
+    .gb-sbs-code {
+      flex: 1;
+      min-width: 0;
+      padding: 1px 10px;
+      white-space: pre-wrap;
+      overflow-wrap: break-word;
+      word-break: normal;
+      tab-size: var(--ide-tab-size, 2);
+      color: var(--ide-fg);
+    }
+    .gb-diff-modal.no-wrap .gb-sbs-code {
+      white-space: pre;
+      overflow-x: auto;
+    }
+    .tok-cmt { color: var(--ide-cmt); font-style: italic; }
+    .tok-str { color: var(--ide-str); }
+    .tok-kw { color: var(--ide-kw); }
+    .tok-decl { color: var(--ide-decl); }
+    .tok-fn { color: var(--ide-fn); }
+    .tok-type { color: var(--ide-type); }
+    .tok-const { color: var(--ide-const); }
+    .tok-tag { color: var(--ide-decl); }
+    .tok-attr { color: var(--ide-attr); }
+    .tok-num { color: var(--ide-num); }
+    .tok-punct { color: var(--ide-punct); }
+    .gb-sbs-cell.is-del {
+      background: color-mix(in srgb, var(--gb-red) 16%, transparent);
+    }
+    .gb-sbs-cell.is-del .gb-sbs-ln {
+      color: color-mix(in srgb, var(--gb-red) 78%, var(--gb-fg));
+      background: color-mix(in srgb, var(--gb-red) 20%, transparent);
+    }
+    .gb-sbs-cell.is-add {
+      background: color-mix(in srgb, var(--gb-green) 16%, transparent);
+    }
+    .gb-sbs-cell.is-add .gb-sbs-ln {
+      color: color-mix(in srgb, var(--gb-green) 78%, var(--gb-fg));
+      background: color-mix(in srgb, var(--gb-green) 20%, transparent);
+    }
+    .gb-sbs-cell.is-empty {
+      background: repeating-linear-gradient(
+        -45deg,
+        transparent,
+        transparent 5px,
+        color-mix(in srgb, var(--gb-fg) 3.5%, transparent) 5px,
+        color-mix(in srgb, var(--gb-fg) 3.5%, transparent) 10px
+      );
+    }
     .gb-key-wrap {
       display: flex;
       align-items: center;
@@ -2254,6 +2438,38 @@
     </div>
   </div>
 
+  <div class="gb-modal-mask hidden" id="diffCompareModal" style="z-index:940">
+    <div class="gb-modal gb-diff-modal" role="dialog" aria-modal="true" aria-labelledby="diffCompareTitle">
+      <div class="gb-modal-head">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1">
+          <span class="gb-modal-title" id="diffCompareTitle" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">文件对比</span>
+          <span class="badge" id="diffCompareBadge"></span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+          <button type="button" class="btn btn-xs" id="btnDiffOpenEditor" title="在编辑器中打开并定位到当前修改行">↗ 打开并定位</button>
+          <button type="button" class="btn btn-xs" id="btnCloseDiffCompare">✕</button>
+        </div>
+      </div>
+      <div class="gb-diff-toolbar">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <button type="button" class="btn btn-xs btn-primary" id="btnDiffModeSbs">双栏对比</button>
+          <button type="button" class="btn btn-xs" id="btnDiffModeUnified">仅看 Diff</button>
+          <button type="button" class="btn btn-xs hidden" id="btnDiffConflictView">切换：Ours vs Theirs</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px">
+          <span class="gb-hint" id="diffHunkCounter"></span>
+          <button type="button" class="btn btn-xs" id="btnDiffPrevHunk" title="跳转到上一处改动">▲ 上一处</button>
+          <button type="button" class="btn btn-xs" id="btnDiffNextHunk" title="跳转到下一处改动">▼ 下一处</button>
+        </div>
+      </div>
+      <div class="gb-diff-cols-head" id="diffColsHead">
+        <div class="gb-diff-col-title" id="diffLeftTitle">原始文件</div>
+        <div class="gb-diff-col-title" id="diffRightTitle">修改后文件</div>
+      </div>
+      <div class="gb-diff-body" id="diffCompareBody"></div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
   <div class="gb-tooltip" id="gbTooltip"></div>
 
@@ -3131,13 +3347,16 @@
       const wsAttr = `data-workspace="${escapeHtml(targetWorkspace)}"`;
 
       let rightBtns = '';
+      const openAttrs = `${wsAttr} data-file="${escapeHtml(f.file)}" data-staged="${isStagedGroup ? '1' : '0'}" data-untracked="${f.isUntracked ? '1' : '0'}" data-conflict="${code === 'C' ? '1' : '0'}"`;
       if (isStagedGroup) {
         rightBtns = `
-          <button class="btn btn-xs" data-act="open-file" ${wsAttr} data-file="${escapeHtml(f.file)}" data-tip="打开对应文件">↗</button>
+          <button class="btn btn-xs" data-act="compare-file" ${openAttrs} data-tip="打开大窗口双栏对比">对比</button>
+          <button class="btn btn-xs" data-act="open-file" ${openAttrs} data-tip="打开文件并定位到修改位置">↗</button>
           <button class="btn btn-xs" data-act="unstage-file" ${wsAttr} data-file="${escapeHtml(f.file)}" data-tip="取消暂存">−</button>`;
       } else if (code === 'C') {
         rightBtns = `
-          <button class="btn btn-xs" data-act="open-file" ${wsAttr} data-file="${escapeHtml(f.file)}" data-tip="打开对应文件（右键可选我的/他们的版本）">↗</button>
+          <button class="btn btn-xs" data-act="compare-file" ${openAttrs} data-tip="打开大窗口双栏对比">对比</button>
+          <button class="btn btn-xs" data-act="open-file" ${openAttrs} data-tip="打开文件并定位到冲突位置（右键可选我的/他们的版本）">↗</button>
           <button class="btn btn-xs" data-act="stage-file" ${wsAttr} data-file="${escapeHtml(f.file)}" data-tip="标记为已解决并暂存">+</button>`;
       } else if (isConfirmDiscard) {
         const confirmLabel = f.resolvedConflict ? '确认恢复冲突' : '确认撤销';
@@ -3147,7 +3366,8 @@
       } else {
         const discardTip = f.isUntracked ? '删除未跟踪新文件' : (f.resolvedConflict ? '恢复到原始合并冲突状态' : '撤销此文件更改');
         rightBtns = `
-          <button class="btn btn-xs" data-act="open-file" ${wsAttr} data-file="${escapeHtml(f.file)}" data-tip="打开对应文件">↗</button>
+          <button class="btn btn-xs" data-act="compare-file" ${openAttrs} data-tip="打开大窗口双栏对比">对比</button>
+          <button class="btn btn-xs" data-act="open-file" ${openAttrs} data-tip="打开文件并定位到修改位置">↗</button>
           <button class="btn btn-xs btn-danger" data-act="ask-discard" ${wsAttr} data-file="${escapeHtml(f.file)}" data-tip="${discardTip}">↺</button>
           <button class="btn btn-xs" data-act="stage-file" ${wsAttr} data-file="${escapeHtml(f.file)}" data-tip="暂存更改">+</button>`;
       }
@@ -3572,7 +3792,7 @@
                       ${f.dir ? `<span class="file-dir">${escapeHtml(f.dir)}</span>` : ''}
                     </div>
                     <div class="file-right">
-                      <button class="btn btn-xs" data-act="open-file" ${wsAttr} data-file="${escapeHtml(f.file)}" data-tip="打开对应文件">↗</button>
+                      <button class="btn btn-xs" data-act="open-file" ${wsAttr} data-hash="${escapeHtml(c.hash)}" data-file="${escapeHtml(f.file)}" data-tip="打开文件并定位到修改位置">↗</button>
                       <span class="status-letter st-${escapeHtml(f.status)}">${escapeHtml(f.status)}</span>
                     </div>
                   </div>
@@ -4338,6 +4558,7 @@
                 <div class="conflict-file-head">
                   <span class="conflict-file-name" data-open-conflict="${escapeHtml(f.file)}" title="点击在编辑器中打开 ${escapeHtml(f.file)}">${escapeHtml(f.file)}</span>
                   <div style="display:flex;align-items:center;gap:6px">
+                    <button class="btn btn-xs" data-compare-conflict="${escapeHtml(f.file)}" title="弹窗双栏对比冲突差异">对比</button>
                     <button class="btn btn-xs btn-purple" data-ai-resolve-file="${escapeHtml(f.file)}" title="使用当前 AI 模型仅解决此文件的冲突">AI 解决</button>
                     <button class="btn btn-xs btn-primary" data-resolve-file="${escapeHtml(f.file)}" data-resolve-side="ours" title="使用“我的”版本解决（保留当前分支的更改）">用我的</button>
                     <button class="btn btn-xs" data-resolve-file="${escapeHtml(f.file)}" data-resolve-side="theirs" title="使用“他们的”版本解决（接受来自当前传入的更改）">用他们的</button>
@@ -4894,8 +5115,17 @@
           resolveBtn
         );
       }
+      const compareTarget = e.target.closest('[data-compare-conflict]');
+      if (compareTarget) {
+        diffCompareCtrl.openCompareSmart({
+          workspace: state.activeWorkspace,
+          file: compareTarget.dataset.compareConflict,
+          conflict: true,
+        });
+        return;
+      }
       const target = e.target.closest('[data-open-conflict]');
-      if (target) openFileInApp(target.dataset.openConflict);
+      if (target) openFileAtFirstChange({ file: target.dataset.openConflict, workspace: state.activeWorkspace, conflict: true });
     });
 
     $('btnFinishMerge').addEventListener('click', () => doCommit(false, $('btnFinishMerge')));
@@ -4946,7 +5176,14 @@
       renderList();
     });
 
-    function openFileInApp(relPath, baseRoot = '') {
+    function parseFirstDiffLine(diffText) {
+      const m = String(diffText || '').match(/^@@\s+-\d+(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/m);
+      if (!m) return 0;
+      const n = Number.parseInt(m[1], 10);
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    }
+
+    async function openFileInApp(relPath, baseRoot = '', line = 0) {
       const root = baseRoot || state.repo?.repoRoot || '';
       if (!root || !relPath) return showToast('无法定位文件路径', 'err');
       const cleanRoot = normalizeWsPath(root, false);
@@ -4957,13 +5194,600 @@
         .split('/')
         .map((seg, i) => (i === 0 && isWinAbs ? seg : encodeURIComponent(seg)))
         .join('/');
-      const uri = isWinAbs ? `file:///${encoded}` : `file://${encoded}`;
+      const baseUri = isWinAbs ? `file:///${encoded}` : `file://${encoded}`;
+      const targetLine = Number(line) > 0 ? Math.floor(Number(line)) : 0;
+      const uriWithLine = targetLine > 0 ? `${baseUri}#L${targetLine}` : baseUri;
       if (window.sidecar?.ui?.toggleAuxPane) {
-        window.sidecar.ui.toggleAuxPane({ tabType: 'fileView', uri });
+        try {
+          const res = await window.sidecar.ui.toggleAuxPane({ tabType: 'fileView', uri: uriWithLine });
+          if (res?.isError && uriWithLine !== baseUri) {
+            await window.sidecar.ui.toggleAuxPane({ tabType: 'fileView', uri: baseUri });
+          }
+        } catch {
+          if (uriWithLine !== baseUri) {
+            try { await window.sidecar.ui.toggleAuxPane({ tabType: 'fileView', uri: baseUri }); } catch {}
+          }
+        }
       } else {
         showToast('请在 Antigravity 客户端中打开文件', 'err');
       }
     }
+
+    async function openFileAtFirstChange({ file, workspace, staged = false, untracked = false, conflict = false, hash = '' }) {
+      const ws = workspace || state.activeWorkspace;
+      if (hash) {
+        const cfKey = `${ws}:${hash}:${file}`;
+        const cached = state.commitFileDiffCache?.[cfKey];
+        const line = parseFirstDiffLine(cached);
+        if (line > 0) return openFileInApp(file, ws, line);
+      }
+      const diffKey = `${ws}:${staged ? 1 : 0}:${file}`;
+      if (state.diffCache?.[diffKey]) {
+        const line = parseFirstDiffLine(state.diffCache[diffKey]);
+        if (line > 0) return openFileInApp(file, ws, line);
+      }
+      let line = 0;
+      try {
+        const res = await apiGet(`/api/file-change-line?workspace=${encodeURIComponent(ws)}&file=${encodeURIComponent(file)}&staged=${staged ? '1' : '0'}&untracked=${untracked ? '1' : '0'}&conflict=${conflict ? '1' : '0'}`);
+        if (res?.ok && res.line > 0) line = res.line;
+      } catch {}
+      return openFileInApp(file, ws, line);
+    }
+
+    const diffCompareCtrl = (function initDiffCompareModal() {
+      const modal = $('diffCompareModal');
+      const titleEl = $('diffCompareTitle');
+      const badgeEl = $('diffCompareBadge');
+      const leftTitleEl = $('diffLeftTitle');
+      const rightTitleEl = $('diffRightTitle');
+      const colsHead = $('diffColsHead');
+      const bodyEl = $('diffCompareBody');
+      const hunkCounterEl = $('diffHunkCounter');
+      const btnSbs = $('btnDiffModeSbs');
+      const btnUnified = $('btnDiffModeUnified');
+      const btnConflictView = $('btnDiffConflictView');
+      const btnPrev = $('btnDiffPrevHunk');
+      const btnNext = $('btnDiffNextHunk');
+      let ctx = null; // { workspace, file, staged, untracked, conflict, conflictView, viewMode, data }
+      let hunkLines = [];
+      let hunkIdx = 0;
+
+      function computeSideBySideRows(leftText, rightText) {
+        const a = String(leftText || '').split(/\r?\n/);
+        const b = String(rightText || '').split(/\r?\n/);
+        let start = 0;
+        while (start < a.length && start < b.length && a[start] === b[start]) start += 1;
+        let endA = a.length - 1;
+        let endB = b.length - 1;
+        while (endA >= start && endB >= start && a[endA] === b[endB]) {
+          endA -= 1;
+          endB -= 1;
+        }
+        const rows = [];
+        for (let i = 0; i < start; i += 1) {
+          rows.push({ leftNo: i + 1, left: a[i], rightNo: i + 1, right: b[i], kind: 'eq' });
+        }
+        const midA = a.slice(start, endA + 1);
+        const midB = b.slice(start, endB + 1);
+        const n = midA.length;
+        const m = midB.length;
+        const ops = [];
+        if (n * m <= 250000) {
+          const dp = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+          for (let i = n - 1; i >= 0; i -= 1) {
+            for (let j = m - 1; j >= 0; j -= 1) {
+              dp[i][j] = midA[i] === midB[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+            }
+          }
+          let i = 0;
+          let j = 0;
+          while (i < n && j < m) {
+            if (midA[i] === midB[j]) {
+              ops.push({ t: 'eq', l: start + i + 1, lt: midA[i], r: start + j + 1, rt: midB[j] });
+              i += 1;
+              j += 1;
+            } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+              ops.push({ t: 'del', l: start + i + 1, lt: midA[i] });
+              i += 1;
+            } else {
+              ops.push({ t: 'add', r: start + j + 1, rt: midB[j] });
+              j += 1;
+            }
+          }
+          while (i < n) { ops.push({ t: 'del', l: start + i + 1, lt: midA[i] }); i += 1; }
+          while (j < m) { ops.push({ t: 'add', r: start + j + 1, rt: midB[j] }); j += 1; }
+        } else {
+          for (let i = 0; i < n; i += 1) ops.push({ t: 'del', l: start + i + 1, lt: midA[i] });
+          for (let j = 0; j < m; j += 1) ops.push({ t: 'add', r: start + j + 1, rt: midB[j] });
+        }
+
+        for (let k = 0; k < ops.length; ) {
+          if (ops[k].t === 'eq') {
+            rows.push({ leftNo: ops[k].l, left: ops[k].lt, rightNo: ops[k].r, right: ops[k].rt, kind: 'eq' });
+            k += 1;
+            continue;
+          }
+          const dels = [];
+          const adds = [];
+          while (k < ops.length && ops[k].t !== 'eq') {
+            if (ops[k].t === 'del') dels.push(ops[k]);
+            else adds.push(ops[k]);
+            k += 1;
+          }
+          const len = Math.max(dels.length, adds.length);
+          for (let p = 0; p < len; p += 1) {
+            const d = dels[p];
+            const ad = adds[p];
+            rows.push({
+              leftNo: d ? d.l : null,
+              left: d ? d.lt : '',
+              rightNo: ad ? ad.r : null,
+              right: ad ? ad.rt : '',
+              kind: d && ad ? 'mod' : (d ? 'del' : 'add'),
+            });
+          }
+        }
+        const tailStartA = endA + 1;
+        const tailStartB = endB + 1;
+        const tailLen = a.length - tailStartA;
+        for (let i = 0; i < tailLen; i += 1) {
+          rows.push({
+            leftNo: tailStartA + i + 1,
+            left: a[tailStartA + i],
+            rightNo: tailStartB + i + 1,
+            right: b[tailStartB + i],
+            kind: 'eq',
+          });
+        }
+        return rows;
+      }
+
+      function focusHunk(nextIdx) {
+        if (!hunkLines.length || !bodyEl) return;
+        hunkIdx = ((nextIdx % hunkLines.length) + hunkLines.length) % hunkLines.length;
+        bodyEl.querySelectorAll('.is-hunk-focus').forEach((el) => el.classList.remove('is-hunk-focus'));
+        const target = hunkLines[hunkIdx];
+        if (target?.el) {
+          target.el.classList.add('is-hunk-focus');
+          target.el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        }
+        if (hunkCounterEl) hunkCounterEl.textContent = `第 ${hunkIdx + 1} / ${hunkLines.length} 处改动`;
+      }
+
+      const CTRL_KW = new Set([
+        'import', 'export', 'from', 'default', 'as', 'return', 'if', 'else', 'for', 'while', 'do',
+        'switch', 'case', 'break', 'continue', 'try', 'catch', 'finally', 'throw', 'await', 'yield',
+        'elif', 'pass', 'with', 'raise', 'in', 'of',
+      ]);
+      const DECL_KW = new Set([
+        'const', 'let', 'var', 'function', 'async', 'class', 'extends', 'super', 'this', 'new',
+        'typeof', 'instanceof', 'void', 'delete', 'true', 'false', 'null', 'undefined',
+        'interface', 'type', 'enum', 'implements', 'public', 'private', 'protected', 'readonly',
+        'def', 'lambda', 'None', 'True', 'False',
+      ]);
+      const BUILTIN_TYPES = new Set([
+        'Map', 'Set', 'WeakMap', 'WeakSet', 'Array', 'Object', 'String', 'Number', 'Boolean',
+        'Date', 'RegExp', 'Promise', 'Error', 'Symbol', 'BigInt', 'Math', 'JSON', 'URL',
+        'console', 'window', 'document', 'Buffer', 'Uint8Array', 'Uint32Array',
+      ]);
+
+      function getFileExt(filePath) {
+        const m = String(filePath || '').toLowerCase().match(/\.([a-z0-9]+)$/);
+        return m ? m[1] : '';
+      }
+
+      function createSyntaxHighlighter(ext) {
+        const isSfc = /^(vue|html|htm)$/.test(ext);
+        const isPureMarkup = /^(xml|svg|jsx|tsx)$/.test(ext);
+        const isMd = /^(md|markdown)$/.test(ext);
+        const isHashCmt = /^(py|sh|bash|zsh|yml|yaml|toml|conf|ini|env)$/.test(ext);
+        let section = isSfc ? 'template' : (/^(css|scss|less)$/.test(ext) ? 'style' : (isPureMarkup ? 'template' : 'script'));
+        let blockCmt = null; // '/*' | '<!--'
+
+        return function highlightLine(line) {
+          const src = String(line ?? '');
+          if (!src) return '';
+          const span = (cls, text) => `<span class="${cls}">${escapeHtml(text)}</span>`;
+
+          if (isMd) {
+            if (/^\s*#{1,6}\s/.test(src)) return span('tok-tag', src);
+            if (/^\s*```/.test(src)) return span('tok-cmt', src);
+            if (/^\s*>\s/.test(src)) return span('tok-cmt', src);
+            if (/^\s*[-*+]\s/.test(src)) {
+              const m = src.match(/^(\s*[-*+]\s)(.*)$/);
+              if (m) return span('tok-kw', m[1]) + escapeHtml(m[2]);
+            }
+          }
+
+          let nextSection = section;
+          if (isSfc) {
+            if (/^\s*<script\b/i.test(src) && !/<\/script>/i.test(src)) nextSection = 'script';
+            else if (/^\s*<\/script>/i.test(src)) { section = 'template'; nextSection = 'template'; }
+            else if (/^\s*<style\b/i.test(src) && !/<\/style>/i.test(src)) nextSection = 'style';
+            else if (/^\s*<\/style>/i.test(src)) { section = 'template'; nextSection = 'template'; }
+          }
+
+          const isMarkup = (isSfc && section === 'template') || isPureMarkup;
+          const isStyle = section === 'style';
+          let out = '';
+          let i = 0;
+          const len = src.length;
+          let justSawConst = false;
+
+          while (i < len) {
+            if (blockCmt === '<!--') {
+              const end = src.indexOf('-->', i);
+              if (end >= 0) {
+                out += span('tok-cmt', src.slice(i, end + 3));
+                i = end + 3;
+                blockCmt = null;
+                continue;
+              }
+              out += span('tok-cmt', src.slice(i));
+              break;
+            }
+            if (blockCmt === '/*') {
+              const end = src.indexOf('*/', i);
+              if (end >= 0) {
+                out += span('tok-cmt', src.slice(i, end + 2));
+                i = end + 2;
+                blockCmt = null;
+                continue;
+              }
+              out += span('tok-cmt', src.slice(i));
+              break;
+            }
+
+            const ch = src[i];
+
+            if ((isMarkup || isSfc) && src.startsWith('<!--', i)) {
+              const end = src.indexOf('-->', i + 4);
+              if (end >= 0) {
+                out += span('tok-cmt', src.slice(i, end + 3));
+                i = end + 3;
+              } else {
+                out += span('tok-cmt', src.slice(i));
+                blockCmt = '<!--';
+                break;
+              }
+              continue;
+            }
+
+            if ((!isMarkup && ch === '/' && src[i + 1] === '/') || (isHashCmt && ch === '#')) {
+              out += span('tok-cmt', src.slice(i));
+              break;
+            }
+
+            if (!isMarkup && ch === '/' && src[i + 1] === '*') {
+              const end = src.indexOf('*/', i + 2);
+              if (end >= 0) {
+                out += span('tok-cmt', src.slice(i, end + 2));
+                i = end + 2;
+              } else {
+                out += span('tok-cmt', src.slice(i));
+                blockCmt = '/*';
+                break;
+              }
+              continue;
+            }
+
+            if (ch === '"' || ch === "'" || ch === '`') {
+              const quote = ch;
+              let j = i + 1;
+              while (j < len) {
+                if (src[j] === '\\') { j += 2; continue; }
+                if (src[j] === quote) { j += 1; break; }
+                j += 1;
+              }
+              out += span('tok-str', src.slice(i, j));
+              i = j;
+              continue;
+            }
+
+            if (isMarkup && ch === '<' && (src[i + 1] === '/' || /[A-Za-z]/.test(src[i + 1] || ''))) {
+              let j = i + 1;
+              if (src[j] === '/') j += 1;
+              const nameStart = j;
+              while (j < len && /[\w.-]/.test(src[j])) j += 1;
+              const tagName = src.slice(nameStart, j);
+              out += span('tok-punct', src.slice(i, nameStart));
+              out += span(/^[A-Z]/.test(tagName) ? 'tok-type' : 'tok-tag', tagName);
+              i = j;
+              continue;
+            }
+
+            if (isMarkup && (ch === ':' || ch === '@' || ch === '#') && /[A-Za-z_]/.test(src[i + 1] || '')) {
+              let j = i + 1;
+              while (j < len && /[\w.:-]/.test(src[j])) j += 1;
+              out += span('tok-attr', src.slice(i, j));
+              i = j;
+              continue;
+            }
+
+            if (isMarkup && src.startsWith('{{', i)) {
+              out += span('tok-kw', '{{');
+              i += 2;
+              continue;
+            }
+            if (isMarkup && src.startsWith('}}', i)) {
+              out += span('tok-kw', '}}');
+              i += 2;
+              continue;
+            }
+
+            if (isStyle && ch === '#' && /[0-9a-fA-F]{3,8}/.test(src.slice(i + 1))) {
+              let j = i + 1;
+              while (j < len && /[0-9a-fA-F]/.test(src[j])) j += 1;
+              out += span('tok-num', src.slice(i, j));
+              i = j;
+              continue;
+            }
+
+            if (/\d/.test(ch) && (i === 0 || !/[A-Za-z_$]/.test(src[i - 1]))) {
+              let j = i;
+              while (j < len && /[\d.xXa-fA-F_]/.test(src[j])) j += 1;
+              if (j < len && /[a-zA-Z%]/.test(src[j])) {
+                while (j < len && /[a-zA-Z%]/.test(src[j])) j += 1;
+              }
+              out += span('tok-num', src.slice(i, j));
+              i = j;
+              continue;
+            }
+
+            if (/[A-Za-z_$]/.test(ch)) {
+              let j = i + 1;
+              while (j < len && /[\w$-]/.test(src[j])) j += 1;
+              const word = src.slice(i, j);
+              const prevCh = i > 0 ? src[i - 1] : '';
+              const nextCh = src[j] || '';
+              const restTrim = src.slice(j).trimStart();
+              if (!isMarkup && CTRL_KW.has(word) && prevCh !== '.') {
+                justSawConst = false;
+                out += span('tok-kw', word);
+              } else if (!isMarkup && DECL_KW.has(word) && prevCh !== '.') {
+                justSawConst = word === 'const';
+                out += span('tok-decl', word);
+              } else if (nextCh === '(' || restTrim.startsWith('(')) {
+                justSawConst = false;
+                out += span('tok-fn', word);
+              } else if (BUILTIN_TYPES.has(word) || (/^[A-Z][A-Za-z0-9]+$/.test(word) && prevCh !== '.')) {
+                justSawConst = false;
+                out += span('tok-type', word);
+              } else if (!isMarkup && (justSawConst || (/^[A-Z][A-Z0-9_]{1,}$/.test(word) && prevCh !== '.'))) {
+                justSawConst = false;
+                out += span('tok-const', word);
+              } else if (prevCh === '.' || nextCh === '=' || nextCh === ':' || (isMarkup && word.startsWith('v-'))) {
+                justSawConst = false;
+                out += span('tok-attr', word);
+              } else if (!isMarkup) {
+                justSawConst = false;
+                out += span('tok-attr', word);
+              } else {
+                justSawConst = false;
+                out += escapeHtml(word);
+              }
+              i = j;
+              continue;
+            }
+
+            if (/[<>{}()[\]=!+\-*/&|?:.,;]/.test(ch)) {
+              out += span('tok-punct', ch);
+              i += 1;
+              continue;
+            }
+
+            out += escapeHtml(ch);
+            i += 1;
+          }
+
+          section = nextSection;
+          return out;
+        };
+      }
+
+      function renderCompareBody() {
+        if (!ctx?.data || !bodyEl) return;
+        const d = ctx.data;
+        const diffBox = modal?.querySelector('.gb-diff-modal');
+        if (diffBox && d.editorSettings) {
+          if (d.editorSettings.tabSize) {
+            diffBox.style.setProperty('--ide-tab-size', String(d.editorSettings.tabSize));
+          }
+          diffBox.classList.toggle('no-wrap', d.editorSettings.wordWrap === 'off');
+        }
+        const isUnified = ctx.viewMode === 'unified';
+        btnSbs?.classList.toggle('btn-primary', !isUnified);
+        btnUnified?.classList.toggle('btn-primary', isUnified);
+        colsHead?.classList.toggle('hidden', isUnified);
+        bodyEl.classList.toggle('unified', isUnified);
+        if (leftTitleEl) leftTitleEl.textContent = d.leftTitle || '原始文件';
+        if (rightTitleEl) rightTitleEl.textContent = d.rightTitle || '修改后';
+        hunkLines = [];
+        hunkIdx = 0;
+
+        if (d.isBinary) {
+          bodyEl.innerHTML = '<div class="empty" style="padding:36px">二进制文件，暂不支持文本对比</div>';
+          if (hunkCounterEl) hunkCounterEl.textContent = '';
+          return;
+        }
+
+        if (isUnified) {
+          bodyEl.innerHTML = renderDiffHtml(d.diff || '（无文本差异）');
+          const targets = Array.from(bodyEl.querySelectorAll('.diff-hunk'));
+          hunkLines = targets.map((el) => ({ el, line: d.firstLine || 1 }));
+          if (hunkCounterEl) hunkCounterEl.textContent = hunkLines.length ? `共 ${hunkLines.length} 处` : '无差异';
+          return;
+        }
+
+        const rows = computeSideBySideRows(d.leftText, d.rightText);
+        const fileExt = getFileExt(ctx.file);
+        const hlLeft = createSyntaxHighlighter(fileExt);
+        const hlRight = createSyntaxHighlighter(fileExt);
+        let html = '';
+        let prevChanged = false;
+        const hunkFirstRowIndices = [];
+        for (let i = 0; i < rows.length; i += 1) {
+          const r = rows[i];
+          const isChanged = r.kind !== 'eq';
+          if (isChanged && !prevChanged) {
+            hunkFirstRowIndices.push({ idx: i, line: r.rightNo || r.leftNo || 1 });
+          }
+          prevChanged = isChanged;
+          const leftCls = r.kind === 'del' || r.kind === 'mod' ? 'is-del' : (r.leftNo === null ? 'is-empty' : '');
+          const rightCls = r.kind === 'add' || r.kind === 'mod' ? 'is-add' : (r.rightNo === null ? 'is-empty' : '');
+          html += `<div class="gb-sbs-row" data-row-idx="${i}">
+            <div class="gb-sbs-cell ${leftCls}">
+              <span class="gb-sbs-ln">${r.leftNo ?? ''}</span>
+              <span class="gb-sbs-code">${r.leftNo === null ? '' : hlLeft(r.left)}</span>
+            </div>
+            <div class="gb-sbs-cell ${rightCls}">
+              <span class="gb-sbs-ln">${r.rightNo ?? ''}</span>
+              <span class="gb-sbs-code">${r.rightNo === null ? '' : hlRight(r.right)}</span>
+            </div>
+          </div>`;
+        }
+        if (d.truncated) {
+          html += '<div class="diff-line diff-meta" style="padding:8px 12px">文件较大，已截断至前 256 KB 展示</div>';
+        }
+        bodyEl.innerHTML = html || '<div class="empty" style="padding:36px">文件内容完全一致</div>';
+        hunkLines = hunkFirstRowIndices
+          .map((h) => ({ el: bodyEl.querySelector(`.gb-sbs-row[data-row-idx="${h.idx}"]`), line: h.line }))
+          .filter((h) => h.el);
+        if (hunkLines.length) {
+          requestAnimationFrame(() => focusHunk(0));
+        } else if (hunkCounterEl) {
+          hunkCounterEl.textContent = '无差异';
+        }
+      }
+
+      function syncDiffThemeClass() {
+        const diffBox = modal?.querySelector('.gb-diff-modal');
+        if (!diffBox) return;
+        let isLight = false;
+        try {
+          const bg = getComputedStyle(document.documentElement).getPropertyValue('--gb-bg').trim();
+          const m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+          if (m) {
+            const lum = (Number(m[1]) * 299 + Number(m[2]) * 587 + Number(m[3]) * 114) / 1000;
+            isLight = lum > 140;
+          } else if (/^#([0-9a-f]{6})$/i.test(bg)) {
+            const hex = bg.slice(1);
+            const r = parseInt(hex.slice(0, 2), 16);
+            const g = parseInt(hex.slice(2, 4), 16);
+            const b = parseInt(hex.slice(4, 6), 16);
+            isLight = (r * 299 + g * 587 + b * 114) / 1000 > 140;
+          }
+        } catch {}
+        diffBox.classList.toggle('is-light', isLight);
+      }
+
+      async function openCompare(params) {
+        syncDiffThemeClass();
+        ctx = {
+          workspace: params.workspace || state.activeWorkspace,
+          file: params.file,
+          staged: Boolean(params.staged),
+          untracked: Boolean(params.untracked),
+          conflict: Boolean(params.conflict),
+          conflictView: params.conflictView || 'ours-working',
+          viewMode: ctx?.viewMode || 'sbs',
+          data: null,
+        };
+        if (titleEl) titleEl.textContent = ctx.file;
+        if (badgeEl) {
+          badgeEl.className = `badge ${ctx.conflict ? 'badge-red' : (ctx.staged ? 'badge-green' : 'badge-amber')}`;
+          badgeEl.textContent = ctx.conflict ? '冲突' : (ctx.staged ? '已暂存' : (ctx.untracked ? '未跟踪' : '工作区改动'));
+        }
+        if (btnConflictView) {
+          btnConflictView.classList.toggle('hidden', !ctx.conflict);
+          btnConflictView.textContent = ctx.conflictView === 'ours-theirs' ? '切换：Ours vs 工作区' : '切换：Ours vs Theirs';
+        }
+        if (bodyEl) bodyEl.innerHTML = '<div class="empty" style="padding:36px">正在加载文件对比…</div>';
+        if (hunkCounterEl) hunkCounterEl.textContent = '';
+        modal?.classList.remove('hidden');
+
+        try {
+          const res = await apiGet(`/api/file-compare?workspace=${encodeURIComponent(ctx.workspace)}&file=${encodeURIComponent(ctx.file)}&staged=${ctx.staged ? '1' : '0'}&untracked=${ctx.untracked ? '1' : '0'}&conflict=${ctx.conflict ? '1' : '0'}&conflictView=${ctx.conflictView}`);
+          if (!res?.ok) {
+            if (bodyEl) bodyEl.innerHTML = `<div class="empty" style="padding:36px">${escapeHtml(res?.error || '加载对比失败')}</div>`;
+            return;
+          }
+          ctx.data = res;
+          renderCompareBody();
+        } catch (err) {
+          if (bodyEl) bodyEl.innerHTML = `<div class="empty" style="padding:36px">${escapeHtml(err?.message || '加载对比失败')}</div>`;
+        }
+      }
+
+      const isStandaloneCompare = new URLSearchParams(location.search).get('compare') === '1';
+
+      function close() {
+        if (isStandaloneCompare) {
+          try { window.parent.postMessage({ type: 'gb-close-host-compare' }, '*'); } catch {}
+          return;
+        }
+        modal?.classList.add('hidden');
+      }
+
+      async function openCompareSmart(params) {
+        if (isStandaloneCompare) {
+          return openCompare(params);
+        }
+        try {
+          const u = new URL(location.href);
+          u.searchParams.set('compare', '1');
+          u.searchParams.set('workspace', params.workspace || state.activeWorkspace || '');
+          u.searchParams.set('file', params.file || '');
+          u.searchParams.set('staged', params.staged ? '1' : '0');
+          u.searchParams.set('untracked', params.untracked ? '1' : '0');
+          u.searchParams.set('conflict', params.conflict ? '1' : '0');
+          u.searchParams.set('conflictView', params.conflictView || 'ours-working');
+          const cs = getComputedStyle(document.documentElement);
+          const bg = cs.getPropertyValue('--gb-bg').trim();
+          const fg = cs.getPropertyValue('--gb-fg').trim();
+          if (bg) u.searchParams.set('bg', bg);
+          if (fg) u.searchParams.set('fg', fg);
+          const res = await apiPost('/api/compare/open-host', { compareUrl: u.toString() });
+          if (res?.ok) return;
+        } catch {}
+        return openCompare(params);
+      }
+
+      $('btnCloseDiffCompare')?.addEventListener('click', close);
+      modal?.addEventListener('mousedown', (e) => { if (e.target === modal) close(); });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && modal && !modal.classList.contains('hidden')) close();
+      });
+      btnSbs?.addEventListener('click', () => { if (ctx) { ctx.viewMode = 'sbs'; renderCompareBody(); } });
+      btnUnified?.addEventListener('click', () => { if (ctx) { ctx.viewMode = 'unified'; renderCompareBody(); } });
+      btnConflictView?.addEventListener('click', () => {
+        if (!ctx?.conflict) return;
+        openCompare({
+          ...ctx,
+          conflictView: ctx.conflictView === 'ours-theirs' ? 'ours-working' : 'ours-theirs',
+        });
+      });
+      btnPrev?.addEventListener('click', () => focusHunk(hunkIdx - 1));
+      btnNext?.addEventListener('click', () => focusHunk(hunkIdx + 1));
+      $('btnDiffOpenEditor')?.addEventListener('click', () => {
+        if (!ctx) return;
+        const line = hunkLines[hunkIdx]?.line || ctx.data?.firstLine || 1;
+        if (isStandaloneCompare) {
+          try {
+            window.parent.postMessage({
+              type: 'gb-open-file-editor',
+              file: ctx.file,
+              workspace: ctx.workspace,
+              line,
+            }, '*');
+          } catch {}
+          return;
+        }
+        openFileInApp(ctx.file, ctx.workspace, line);
+      });
+
+      return { openCompare, openCompareSmart, close };
+    })();
 
     function refreshListsUI() {
       renderList();
@@ -5158,8 +5982,25 @@
           $('newBranchName').focus();
           return;
         }
+        if (act === 'compare-file') {
+          diffCompareCtrl.openCompareSmart({
+            workspace: targetWs,
+            file,
+            staged: btn.dataset.staged === '1',
+            untracked: btn.dataset.untracked === '1',
+            conflict: btn.dataset.conflict === '1',
+          });
+          return;
+        }
         if (act === 'open-file') {
-          openFileInApp(file, targetWs);
+          openFileAtFirstChange({
+            file,
+            workspace: targetWs,
+            staged: btn.dataset.staged === '1',
+            untracked: btn.dataset.untracked === '1',
+            conflict: btn.dataset.conflict === '1',
+            hash: btn.dataset.hash || '',
+          });
           return;
         }
         if (act === 'stash-push' && isMain) {
@@ -6393,6 +7234,31 @@
       });
       document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePop(); });
       window.addEventListener('blur', closePop);
+    })();
+
+    window.addEventListener('message', (e) => {
+      const d = e.data;
+      if (d && d.type === 'gb-open-file-editor' && d.file) {
+        openFileInApp(d.file, d.workspace || state.activeWorkspace, d.line || 0);
+      }
+    });
+
+    (function bootStandaloneCompareIfNeeded() {
+      const sp = new URLSearchParams(location.search);
+      if (sp.get('compare') !== '1') return;
+      document.body.classList.add('gb-compare-standalone');
+      const bg = sp.get('bg');
+      const fg = sp.get('fg');
+      if (bg) document.documentElement.style.setProperty('--gb-bg', bg);
+      if (fg) document.documentElement.style.setProperty('--gb-fg', fg);
+      diffCompareCtrl.openCompare({
+        workspace: sp.get('workspace') || '',
+        file: sp.get('file') || '',
+        staged: sp.get('staged') === '1',
+        untracked: sp.get('untracked') === '1',
+        conflict: sp.get('conflict') === '1',
+        conflictView: sp.get('conflictView') || 'ours-working',
+      });
     })();
   </script>
 </body>

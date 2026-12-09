@@ -233,7 +233,8 @@ def run_windows_conpty(cwd, cols, rows):
         init_cmd = (
             "[Console]::InputEncoding=[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);"
             "$OutputEncoding=[System.Text.UTF8Encoding]::new($false);"
-            "chcp 65001 > $null"
+            "chcp 65001 > $null;"
+            "Import-Module PSReadLine -ErrorAction SilentlyContinue"
         )
         cmd_str = f'"{shell}" -NoLogo -NoExit -Command "{init_cmd}"'
     else:
@@ -378,7 +379,12 @@ def run_windows_pipe_fallback(cwd):
                         proc.stdin.write(raw)
                         proc.stdin.flush()
                 elif mtype == "interrupt":
-                    proc.send_signal(signal.CTRL_C_EVENT if hasattr(signal, "CTRL_C_EVENT") else signal.SIGTERM)
+                    if proc.stdin:
+                        try:
+                            proc.stdin.write(b"\x03")
+                            proc.stdin.flush()
+                        except Exception:
+                            pass
                 elif mtype == "kill":
                     break
         except Exception:
@@ -425,7 +431,9 @@ def main():
     if os.name == "nt":
         try:
             run_windows_conpty(cwd, cols, rows)
-        except Exception:
+        except Exception as exc:
+            warn = f"\r\n[ghostty-terminal] ConPTY init failed ({exc}), falling back to pipe mode\r\n".encode("utf-8", errors="replace")
+            emit({"type": "out", "data": base64.b64encode(warn).decode("ascii")})
             run_windows_pipe_fallback(cwd)
         return
 

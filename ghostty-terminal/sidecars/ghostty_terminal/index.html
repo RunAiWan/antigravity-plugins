@@ -668,21 +668,78 @@
         }).catch(() => {});
       }
 
+      let lastOnDataAt = 0;
+      let imeUnlockTimer = null;
+
       term.onData((data) => {
         if (tab.exited) return;
+        lastOnDataAt = Date.now();
+        if (imeUnlockTimer) {
+          clearTimeout(imeUnlockTimer);
+          imeUnlockTimer = null;
+        }
         tab.pendingInput += data;
         if (!tab.flushTimer) {
           tab.flushTimer = setTimeout(flushInput, 8);
         }
       });
 
+      const helperTa = paneEl.querySelector('.xterm-helper-textarea');
+      if (helperTa) {
+        helperTa.addEventListener('blur', () => {
+          try {
+            helperTa.dispatchEvent(new CompositionEvent('compositionend', { data: '' }));
+            helperTa.value = '';
+          } catch {}
+        });
+      }
+
+      paneEl.addEventListener('mousedown', () => {
+        setTimeout(() => {
+          if (!tab.disposed && state.activeId === tab.id) term.focus();
+        }, 0);
+      });
+
       term.attachCustomKeyEventHandler((ev) => {
-        if (ev.type === 'keydown' && (ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'c' && ev.metaKey) {
+        if (ev.type !== 'keydown') return true;
+        const isCopyShortcut = (ev.metaKey && !ev.ctrlKey && !ev.altKey && ev.key.toLowerCase() === 'c') ||
+          (!ev.metaKey && ev.ctrlKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === 'c');
+        if (isCopyShortcut && term.hasSelection()) {
           const sel = term.getSelection();
           if (sel) {
             navigator.clipboard?.writeText(sel).catch(() => {});
+            term.clearSelection();
             return false;
           }
+        }
+        // Windows IME 切换中/英文后若 xterm.js 内部卡在 composing 状态，单字符按键时自动解锁并补发
+        if (
+          ev.key &&
+          ev.key.length === 1 &&
+          !ev.ctrlKey &&
+          !ev.altKey &&
+          !ev.metaKey &&
+          !ev.isComposing &&
+          ev.keyCode !== 229
+        ) {
+          const keyChar = ev.key;
+          const stamp = lastOnDataAt;
+          if (imeUnlockTimer) clearTimeout(imeUnlockTimer);
+          imeUnlockTimer = setTimeout(() => {
+            imeUnlockTimer = null;
+            if (lastOnDataAt === stamp && !tab.exited && !tab.disposed && state.activeId === tab.id) {
+              if (helperTa) {
+                try {
+                  helperTa.dispatchEvent(new CompositionEvent('compositionend', { data: '' }));
+                  helperTa.value = '';
+                } catch {}
+              }
+              tab.pendingInput += keyChar;
+              if (!tab.flushTimer) {
+                tab.flushTimer = setTimeout(flushInput, 8);
+              }
+            }
+          }, 18);
         }
         return true;
       });

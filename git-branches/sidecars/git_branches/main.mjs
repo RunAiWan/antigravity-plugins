@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
+import net from 'node:net';
 import { execFile, spawn } from 'node:child_process';
 import { constants as fsConstants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, promises as fsp, readdirSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
-import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, toNamespacedPath } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep, toNamespacedPath } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { SidecarApp, Response } from 'sidecar_sdk';
@@ -2588,6 +2589,202 @@ app.api('/api/diff', async (data) => {
     const { stdout } = await runGit(repoRoot, args);
     const diff = stdout.length > 150000 ? stdout.slice(0, 150000) + '\n... (diff 过长已截断)' : stdout;
     return { ok: true, diff: diff || '（无文本差异，可能为二进制文件或仅权限变更）' };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'GET');
+
+function parseFirstChangedLineFromDiff(diffText) {
+  const m = String(diffText || '').match(/^@@\s+-\d+(?:,\d+)?\s+\+(\d+)(?:,(\d+))?\s+@@/m);
+  if (!m) return 1;
+  const line = Number.parseInt(m[1], 10);
+  return Number.isFinite(line) && line > 0 ? line : 1;
+}
+
+function findFirstConflictMarkerLine(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    if (lines[i].startsWith('<<<<<<<')) return i + 1;
+  }
+  return 1;
+}
+
+async function readGitBlobSafe(repoRoot, spec) {
+  try {
+    const { stdout } = await runGit(repoRoot, ['show', spec]);
+    return { ok: true, text: stdout };
+  } catch {
+    return { ok: false, text: '' };
+  }
+}
+
+function readWorktreeFileSafe(repoRoot, relFile, maxBytes = 256 * 1024) {
+  const abs = resolve(repoRoot, relFile);
+  const rootPrefix = resolve(repoRoot);
+  if (abs !== rootPrefix && !abs.startsWith(rootPrefix + sep)) {
+    throw new Error('非法文件路径');
+  }
+  if (!existsSync(abs)) return { exists: false, isBinary: false, truncated: false, text: '' };
+  const st = statSync(abs);
+  if (st.isDirectory()) return { exists: false, isBinary: false, truncated: false, text: '' };
+  const buf = readFileSync(abs);
+  const sample = buf.subarray(0, Math.min(buf.length, 4096));
+  const isBinary = sample.includes(0);
+  if (isBinary) return { exists: true, isBinary: true, truncated: false, text: '' };
+  const truncated = buf.length > maxBytes;
+  const slice = truncated ? buf.subarray(0, maxBytes) : buf;
+  return { exists: true, isBinary: false, truncated, text: slice.toString('utf-8') };
+}
+
+app.api('/api/file-change-line', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    const file = String(data.file || '').trim();
+    const staged = data.staged === '1' || data.staged === 'true';
+    const untracked = data.untracked === '1' || data.untracked === 'true';
+    const conflict = data.conflict === '1' || data.conflict === 'true';
+    if (!file) return { ok: false, line: 1 };
+    if (untracked) return { ok: true, line: 1 };
+    if (conflict) {
+      const wt = readWorktreeFileSafe(repoRoot, file);
+      return { ok: true, line: findFirstConflictMarkerLine(wt.text) };
+    }
+    const args = staged ? ['diff', '--cached', '-U0', '--', file] : ['diff', '-U0', '--', file];
+    const { stdout } = await runGit(repoRoot, args);
+    return { ok: true, line: parseFirstChangedLineFromDiff(stdout) };
+  } catch {
+    return { ok: true, line: 1 };
+  }
+}, 'GET');
+
+function readIdeEditorSettings() {
+  const res = { tabSize: 2, wordWrap: 'on', fontSize: 12 };
+  for (const p of getIdeUserSettingsPaths()) {
+    try {
+      if (!existsSync(p)) continue;
+      const raw = readFileSync(p, 'utf-8');
+      const tabM = raw.match(/"editor\.tabSize"\s*:\s*(\d+)/);
+      if (tabM) {
+        const n = Number.parseInt(tabM[1], 10);
+        if (n >= 1 && n <= 8) res.tabSize = n;
+      }
+      const wrapM = raw.match(/"editor\.wordWrap"\s*:\s*"([^"]+)"/);
+      if (wrapM) res.wordWrap = wrapM[1];
+      const fsM = raw.match(/"editor\.fontSize"\s*:\s*(\d+)/);
+      if (fsM) {
+        const n = Number.parseInt(fsM[1], 10);
+        if (n >= 10 && n <= 24) res.fontSize = n;
+      }
+      break;
+    } catch {}
+  }
+  return res;
+}
+
+app.api('/api/file-compare', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    const file = String(data.file || '').trim();
+    const staged = data.staged === '1' || data.staged === 'true';
+    const untracked = data.untracked === '1' || data.untracked === 'true';
+    const conflict = data.conflict === '1' || data.conflict === 'true';
+    const conflictView = data.conflictView === 'ours-theirs' ? 'ours-theirs' : 'ours-working';
+    if (!file) return { ok: false, error: '未指定文件' };
+
+    const gitFile = file.replace(/\\/g, '/');
+    const maxBytes = 256 * 1024;
+    let leftTitle = '原始文件 (HEAD)';
+    let rightTitle = '修改后 (工作区)';
+    let leftText = '';
+    let rightText = '';
+    let diff = '';
+    let isBinary = false;
+    let truncated = false;
+    let firstLine = 1;
+
+    if (conflict) {
+      const ours = await readGitBlobSafe(repoRoot, `:2:${gitFile}`);
+      const headFallback = ours.ok ? ours : await readGitBlobSafe(repoRoot, `HEAD:${gitFile}`);
+      leftTitle = '当前分支 (HEAD / Ours)';
+      leftText = headFallback.text || '';
+      if (conflictView === 'ours-theirs') {
+        const theirs = await readGitBlobSafe(repoRoot, `:3:${gitFile}`);
+        rightTitle = '传入分支 (Theirs)';
+        rightText = theirs.text || '';
+      } else {
+        const wt = readWorktreeFileSafe(repoRoot, file, maxBytes);
+        isBinary = wt.isBinary;
+        truncated = wt.truncated;
+        rightTitle = '工作区文件 (含冲突标记)';
+        rightText = wt.text || '';
+        firstLine = findFirstConflictMarkerLine(rightText);
+      }
+      const { stdout } = await runGit(repoRoot, ['diff', '--', file]);
+      diff = stdout;
+      if (conflictView === 'ours-theirs') firstLine = parseFirstChangedLineFromDiff(stdout);
+    } else if (untracked) {
+      const wt = readWorktreeFileSafe(repoRoot, file, maxBytes);
+      isBinary = wt.isBinary;
+      truncated = wt.truncated;
+      leftTitle = '原始文件 (无 / 新建文件)';
+      rightTitle = '新建文件 (工作区)';
+      leftText = '';
+      rightText = wt.text || '';
+      const lines = rightText.split(/\r?\n/).slice(0, 400).map((l) => '+' + l).join('\n');
+      diff = `@@ 新建未跟踪文件: ${file} @@\n${lines}`;
+      firstLine = 1;
+    } else if (staged) {
+      const headBlob = await readGitBlobSafe(repoRoot, `HEAD:${gitFile}`);
+      const indexBlob = await readGitBlobSafe(repoRoot, `:0:${gitFile}`);
+      leftTitle = headBlob.ok ? '原始文件 (HEAD)' : '原始文件 (新建)';
+      rightTitle = indexBlob.ok ? '已暂存 (Staged)' : '已删除';
+      leftText = headBlob.text || '';
+      rightText = indexBlob.text || '';
+      const { stdout } = await runGit(repoRoot, ['diff', '--cached', '--', file]);
+      diff = stdout;
+      firstLine = parseFirstChangedLineFromDiff(stdout);
+    } else {
+      const indexBlob = await readGitBlobSafe(repoRoot, `:0:${gitFile}`);
+      const headBlob = indexBlob.ok ? indexBlob : await readGitBlobSafe(repoRoot, `HEAD:${gitFile}`);
+      const wt = readWorktreeFileSafe(repoRoot, file, maxBytes);
+      isBinary = wt.isBinary;
+      truncated = wt.truncated;
+      leftTitle = indexBlob.ok ? '对比基线 (暂存区 / HEAD)' : '原始文件 (HEAD)';
+      rightTitle = wt.exists ? '修改后 (工作区)' : '已删除 (工作区)';
+      leftText = headBlob.text || '';
+      rightText = wt.text || '';
+      const { stdout } = await runGit(repoRoot, ['diff', '--', file]);
+      diff = stdout;
+      firstLine = parseFirstChangedLineFromDiff(stdout);
+    }
+
+    if (!isBinary && (leftText.includes('\x00') || rightText.includes('\x00'))) {
+      isBinary = true;
+    }
+    const clipSide = (s) => {
+      if (!s) return '';
+      if (s.length <= maxBytes) return s;
+      truncated = true;
+      return s.slice(0, maxBytes);
+    };
+    leftText = isBinary ? '' : clipSide(leftText);
+    rightText = isBinary ? '' : clipSide(rightText);
+
+    return {
+      ok: true,
+      file,
+      conflict,
+      conflictView,
+      leftTitle,
+      rightTitle,
+      leftText,
+      rightText,
+      diff: diff.length > 150000 ? diff.slice(0, 150000) + '\n... (diff 过长已截断)' : diff,
+      firstLine,
+      isBinary,
+      truncated,
+      editorSettings: readIdeEditorSettings(),
+    };
   } catch (err) {
     return { ok: false, error: err.message };
   }
@@ -5489,4 +5686,280 @@ function ensureIdeWorktreeDetectionDisabled() {
 }
 
 ensureIdeWorktreeDetectionDisabled();
+
+function resolveAntigravityPortFile() {
+  if (process.platform === 'win32') {
+    const appData = process.env.APPDATA || join(homedir(), 'AppData', 'Roaming');
+    return join(appData, 'Antigravity', 'DevToolsActivePort');
+  }
+  if (process.platform === 'linux') {
+    const cfg = process.env.XDG_CONFIG_HOME || join(homedir(), '.config');
+    return join(cfg, 'Antigravity', 'DevToolsActivePort');
+  }
+  return join(homedir(), 'Library', 'Application Support', 'Antigravity', 'DevToolsActivePort');
+}
+
+function connectCdpWs(wsUrl, timeoutMs = 1800) {
+  const u = new URL(wsUrl);
+  return new Promise((resolvePromise, rejectPromise) => {
+    const sock = net.createConnection(Number(u.port), u.hostname);
+    const key = randomUUID().replace(/-/g, '').slice(0, 16);
+    const wsKey = Buffer.from(key).toString('base64');
+    let upgraded = false;
+    let buf = Buffer.alloc(0);
+    let nextId = 1;
+    const pending = new Map();
+
+    const timer = setTimeout(() => {
+      sock.destroy();
+      rejectPromise(new Error('CDP connect timeout'));
+    }, timeoutMs);
+
+    sock.on('connect', () => {
+      sock.write(
+        `GET ${u.pathname}${u.search} HTTP/1.1\r\n` +
+        `Host: ${u.host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
+        `Sec-WebSocket-Key: ${wsKey}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+      );
+    });
+
+    sock.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      if (!upgraded) {
+        const idx = buf.indexOf('\r\n\r\n');
+        if (idx === -1) return;
+        upgraded = true;
+        clearTimeout(timer);
+        buf = buf.subarray(idx + 4);
+        resolvePromise({
+          call(method, params = {}) {
+            const id = nextId++;
+            const payload = Buffer.from(JSON.stringify({ id, method, params }), 'utf8');
+            const mask = Buffer.from([
+              Math.floor(Math.random() * 256),
+              Math.floor(Math.random() * 256),
+              Math.floor(Math.random() * 256),
+              Math.floor(Math.random() * 256),
+            ]);
+            let hdr;
+            if (payload.length < 126) {
+              hdr = Buffer.from([0x81, 0x80 | payload.length]);
+            } else if (payload.length < 65536) {
+              hdr = Buffer.from([0x81, 0x80 | 126, (payload.length >> 8) & 255, payload.length & 255]);
+            } else {
+              hdr = Buffer.alloc(10);
+              hdr[0] = 0x81;
+              hdr[1] = 0x80 | 127;
+              hdr.writeBigUInt64BE(BigInt(payload.length), 2);
+            }
+            const masked = Buffer.alloc(payload.length);
+            for (let i = 0; i < payload.length; i += 1) masked[i] = payload[i] ^ mask[i & 3];
+            sock.write(Buffer.concat([hdr, mask, masked]));
+            return new Promise((res, rej) => {
+              const t = setTimeout(() => {
+                pending.delete(id);
+                rej(new Error('CDP call timeout'));
+              }, timeoutMs);
+              pending.set(id, { res, rej, t });
+            });
+          },
+          close() {
+            try { sock.end(); } catch {}
+          },
+        });
+      }
+
+      while (buf.length >= 2) {
+        const b1 = buf[1] & 127;
+        let offset = 2;
+        let len = b1;
+        if (b1 === 126) {
+          if (buf.length < 4) break;
+          len = buf.readUInt16BE(2);
+          offset = 4;
+        } else if (b1 === 127) {
+          if (buf.length < 10) break;
+          len = Number(buf.readBigUInt64BE(2));
+          offset = 10;
+        }
+        if (buf.length < offset + len) break;
+        const frame = buf.subarray(offset, offset + len);
+        const opcode = buf[0] & 0x0f;
+        buf = buf.subarray(offset + len);
+        if (opcode === 8) {
+          sock.end();
+          break;
+        }
+        if (opcode === 1) {
+          try {
+            const msg = JSON.parse(frame.toString('utf8'));
+            if (msg.id && pending.has(msg.id)) {
+              const { res, t } = pending.get(msg.id);
+              clearTimeout(t);
+              pending.delete(msg.id);
+              res(msg);
+            }
+          } catch {}
+        }
+      }
+    });
+
+    sock.on('error', (err) => {
+      clearTimeout(timer);
+      rejectPromise(err);
+    });
+  });
+}
+
+function buildHostCompareScript(compareUrl) {
+  return `(() => {
+    const URL_STR = ${JSON.stringify(compareUrl)};
+    let st = document.getElementById('gb-host-compare-style');
+    if (!st) {
+      st = document.createElement('style');
+      st.id = 'gb-host-compare-style';
+      document.head.appendChild(st);
+    }
+    st.textContent = \`
+        #gb-host-compare-mask {
+          position: fixed;
+          inset: 0;
+          z-index: 99998;
+          background: rgba(0, 0, 0, 0.56);
+          backdrop-filter: blur(4px);
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          padding: 12px;
+          opacity: 0;
+          visibility: hidden;
+          pointer-events: none;
+          transition: opacity 0.2s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0.2s;
+        }
+        #gb-host-compare-mask.open {
+          opacity: 1;
+          visibility: visible;
+          pointer-events: auto;
+          transition: opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s;
+        }
+        #gb-host-compare-box {
+          width: min(1560px, 96vw);
+          height: min(93vh, 980px);
+          border-radius: 10px;
+          border: 1px solid rgba(128, 128, 128, 0.28);
+          box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52);
+          overflow: hidden;
+          background: #101014;
+          transform: translateY(10px) scale(0.96);
+          opacity: 0;
+          transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        #gb-host-compare-mask.open #gb-host-compare-box {
+          transform: translateY(0) scale(1);
+          opacity: 1;
+        }
+        #gb-host-compare-frame {
+          width: 100%;
+          height: 100%;
+          border: none;
+          display: block;
+        }
+      \`;
+
+    let mask = document.getElementById('gb-host-compare-mask');
+    let frame = document.getElementById('gb-host-compare-frame');
+    if (!mask) {
+      mask = document.createElement('div');
+      mask.id = 'gb-host-compare-mask';
+      mask.innerHTML = '<div id="gb-host-compare-box"><iframe id="gb-host-compare-frame"></iframe></div>';
+      document.body.appendChild(mask);
+      frame = document.getElementById('gb-host-compare-frame');
+
+      const closeModal = () => {
+        mask.classList.remove('open');
+      };
+      mask.addEventListener('mousedown', (e) => {
+        if (e.target === mask) closeModal();
+      });
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && mask.classList.contains('open')) closeModal();
+      });
+      window.addEventListener('message', (e) => {
+        const d = e.data;
+        if (!d || typeof d !== 'object') return;
+        if (d.type === 'gb-close-host-compare') {
+          closeModal();
+        } else if (d.type === 'gb-open-file-editor') {
+          closeModal();
+          const sidecarFrame = Array.from(document.querySelectorAll('iframe')).find(
+            (f) => f.id !== 'gb-host-compare-frame' && f.src && f.src.includes('git-branches')
+          );
+          if (sidecarFrame?.contentWindow) {
+            sidecarFrame.contentWindow.postMessage(d, '*');
+          }
+        }
+      });
+    }
+    if (frame) frame.src = URL_STR;
+    requestAnimationFrame(() => mask.classList.add('open'));
+    return true;
+  })()`;
+}
+
+app.api('/api/compare/open-host', async (data) => {
+  try {
+    const compareUrl = String(data?.compareUrl || '').trim();
+    if (!compareUrl) return { ok: false, fallback: true };
+    const portFile = resolveAntigravityPortFile();
+    if (!existsSync(portFile)) return { ok: false, fallback: true };
+    const cdpPort = readFileSync(portFile, 'utf8').trim().split(/\r?\n/)[0].trim();
+    if (!cdpPort) return { ok: false, fallback: true };
+
+    const res = await fetch(`http://127.0.0.1:${cdpPort}/json`, { signal: AbortSignal.timeout(1500) });
+    const targets = await res.json();
+    const pages = Array.isArray(targets)
+      ? targets.filter((t) => t.type === 'page' && t.webSocketDebuggerUrl && (t.url || '').startsWith('https://127.0.0.1'))
+      : [];
+    if (!pages.length) return { ok: false, fallback: true };
+
+    let targetPage = null;
+    for (const page of pages) {
+      const ws = await connectCdpWs(page.webSocketDebuggerUrl, 1800);
+      try {
+        const probe = await ws.call('Runtime.evaluate', {
+          expression: `!!Array.from(document.querySelectorAll('iframe')).find((f) => f.src && f.src.includes('git-branches'))`,
+          returnByValue: true,
+        });
+        if (probe?.result?.value) {
+          targetPage = page;
+          await ws.call('Runtime.evaluate', {
+            expression: buildHostCompareScript(compareUrl),
+            returnByValue: true,
+          });
+          ws.close();
+          return { ok: true };
+        }
+      } catch {}
+      ws.close();
+    }
+
+    if (!targetPage && pages[0]) {
+      const ws = await connectCdpWs(pages[0].webSocketDebuggerUrl, 1800);
+      try {
+        await ws.call('Runtime.evaluate', {
+          expression: buildHostCompareScript(compareUrl),
+          returnByValue: true,
+        });
+        ws.close();
+        return { ok: true };
+      } catch {
+        ws.close();
+      }
+    }
+    return { ok: false, fallback: true };
+  } catch {
+    return { ok: false, fallback: true };
+  }
+}, 'POST');
+
 app.run();
