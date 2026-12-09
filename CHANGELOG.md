@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## v1.4.13 (2026-12-09)
+- remove redundant top-bar Open IDE button
+
 ## v1.4.12 (2026-12-09)
 - prevent transient scrollbar flicker when expanding panel-box and conflict-panel
 

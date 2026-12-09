@@ -1714,7 +1714,6 @@
         </div>
         <div class="quick-btns">
           <button class="btn btn-sm hidden" id="btnBackMainWt" data-tip="一键切回主工作区及其会话窗口">🏠 回主区</button>
-          <button class="btn btn-sm" id="btnOpenIde" data-tip="选择本地已安装的 IDE 打开当前工作区目录">打开 IDE ▾</button>
           <button class="btn btn-amber btn-sm" id="btnQuickStash" title="一键 Stash 贮藏当前所有改动（含未跟踪文件）">Stash</button>
           <button class="btn btn-primary btn-sm" id="btnToggleCreate" title="在当前工作区原地新建并切换本地分支（不新建工作树目录）">+ 新分支</button>
         </div>
@@ -5571,14 +5570,6 @@
 
       window.__gbShowIdePicker = showIdePicker;
 
-      const topBtn = $('btnOpenIde');
-      if (topBtn) {
-        topBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          showIdePicker(topBtn, state.activeWorkspace);
-        });
-      }
-
       ideMenu.addEventListener('click', async (e) => {
         const btn = e.target.closest('.ctx-item');
         if (!btn || !targetPath) return;
@@ -5600,7 +5591,7 @@
       });
 
       document.addEventListener('mousedown', (e) => {
-        if (!ideMenu.classList.contains('hidden') && !ideMenu.contains(e.target) && !e.target.closest('#btnOpenIde, [data-act="wt-open-ide"]')) {
+        if (!ideMenu.classList.contains('hidden') && !ideMenu.contains(e.target) && !e.target.closest('[data-act="wt-open-ide"]')) {
           hideIdeMenu();
         }
       });
