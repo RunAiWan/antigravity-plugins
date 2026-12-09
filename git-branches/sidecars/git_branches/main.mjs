@@ -104,13 +104,25 @@ async function resolveRepoRoot(workspaceInput) {
   const target = statSync(dir).isDirectory() ? dir : dirname(dir);
   const cacheKey = process.platform === 'win32' ? resolve(target).toLowerCase() : resolve(target);
   const cached = repoRootCache.get(cacheKey);
-  if (cached && Date.now() - cached.ts < 30000 && existsSync(cached.root)) {
+  if (cached && Date.now() - cached.ts < 30000 && existsSync(cached.root) && existsSync(join(cached.root, '.git'))) {
     return cached.root;
   }
-  const { stdout } = await runGit(target, ['rev-parse', '--show-toplevel']);
-  const root = stdout.trim();
-  if (root) repoRootCache.set(cacheKey, { root, ts: Date.now() });
-  return root;
+  try {
+    const { stdout } = await runGit(target, ['rev-parse', '--show-toplevel']);
+    const root = stdout.trim();
+    if (root) repoRootCache.set(cacheKey, { root, ts: Date.now() });
+    return root;
+  } catch (err) {
+    // Windows 下删除工作树时若终端占用目录，.git 已被删除但空目录仍残留；自动回退到主仓库，防止面板卡死在「非 Git 仓库」
+    const fallback = inferMainRepoFromWorktreePath(target);
+    if (fallback && existsSync(join(fallback, '.git'))) {
+      const { stdout } = await runGit(fallback, ['rev-parse', '--show-toplevel']);
+      const root = stdout.trim();
+      if (root) repoRootCache.set(cacheKey, { root, ts: Date.now() });
+      return root;
+    }
+    throw err;
+  }
 }
 
 function readGitDirSyncFast(repoPath) {
@@ -1025,11 +1037,13 @@ function unlinkOnlySymlinksInWorktree(wtPath, modsName = '') {
 }
 
 async function removeWorktreeFast(mainRepoRoot, wtPath, modsName = '', subPaths = [], force = false) {
-  if (!wtPath || !mainRepoRoot || samePath(wtPath, mainRepoRoot)) return;
+  if (!wtPath || !mainRepoRoot || samePath(wtPath, mainRepoRoot)) return { partialDirLocked: false };
   cancelActiveDepsClone(wtPath);
+  const wtKey = process.platform === 'win32' ? resolve(wtPath).toLowerCase() : resolve(wtPath);
+  repoRootCache.delete(wtKey);
   if (!existsSync(wtPath)) {
     await runGit(mainRepoRoot, ['worktree', 'prune'], 30000).catch(() => {});
-    return;
+    return { partialDirLocked: false };
   }
   // 1. 先摘掉所有指向主仓库的软链/Junction（双保险，防后台删除触碰主仓库）
   unlinkOnlySymlinksInWorktree(wtPath, modsName);
@@ -1039,7 +1053,7 @@ async function removeWorktreeFast(mainRepoRoot, wtPath, modsName = '', subPaths 
     await renameWithRetry(wtPath, trashPath);
     await runGit(mainRepoRoot, ['worktree', 'prune'], 30000);
     removeDirFast(trashPath).catch(() => {});
-    return;
+    return { partialDirLocked: false };
   } catch {
     // 目录被占用（如 Windows 终端/进程正锁住该目录）时回退常规移除流程
   }
@@ -1050,7 +1064,33 @@ async function removeWorktreeFast(mainRepoRoot, wtPath, modsName = '', subPaths 
   const args = ['worktree', 'remove'];
   if (force || subPaths.length) args.push('--force', '--force');
   args.push(wtPath);
-  await runGit(mainRepoRoot, args, 60000);
+  try {
+    await runGit(mainRepoRoot, args, 60000);
+    return { partialDirLocked: false };
+  } catch (rmErr) {
+    // Windows 下若 PowerShell/进程以该工作树为当前目录，git worktree remove 会删除 .git 后因无法 rmdir 而报错；
+    // 此时手动清理工作树元数据 + prune，并延迟尝试清理残留目录，不阻断删分支与切回主区
+    if (process.platform === 'win32') {
+      try {
+        const dotGit = join(wtPath, '.git');
+        if (existsSync(dotGit)) {
+          try { unlinkSync(fsPath(dotGit)); } catch {}
+        }
+        await runGit(mainRepoRoot, ['worktree', 'prune'], 30000).catch(() => {});
+        const stillListed = await getWorktreesBasic(mainRepoRoot)
+          .then((list) => list.some((w) => samePath(w.path, wtPath)))
+          .catch(() => false);
+        if (!stillListed || !existsSync(dotGit)) {
+          for (const delay of [1000, 4000]) {
+            const t = setTimeout(() => { removeDirFast(wtPath).catch(() => {}); }, delay);
+            if (typeof t.unref === 'function') t.unref();
+          }
+          return { partialDirLocked: true };
+        }
+      } catch {}
+    }
+    throw rmErr;
+  }
 }
 
 async function cleanupWorktreeDepsAndLinks(wtPath, mainRepoRoot, modsName = '') {
@@ -1464,19 +1504,66 @@ async function initWorktreeSubmodules(mainRepoRoot, wtPath) {
   for (const { name: subName, path: subPath } of entries) {
     const mainSub = join(mainRepoRoot, subPath);
     const wtSub = join(wtPath, subPath);
-    const mainSubGitUrl = mainSub.replace(/\\/g, '/');
-    if (existsSync(join(mainSub, '.git'))) {
-      // 优先使用本地主仓库子模块克隆（Windows Git 2.38+ 必须显式允许 file 协议，且避免 60s 远端超时）
+    const hasMainSubGit = existsSync(join(mainSub, '.git'));
+    if (hasMainSubGit) {
+      const mainSubFileUrl = pathToFileURL(resolve(mainSub)).href;
+      // 1. 优先尝试标准 git submodule update（使用标准 file:/// URL + protocol.file.allow=always，避免 Windows 盘符冒号被误判）
       try {
-        await runGit(wtPath, ['-c', 'protocol.file.allow=always', '-c', 'checkout.workers=0', '-c', `submodule.${subName}.url=${mainSubGitUrl}`, 'submodule', 'update', '--init', '--', subPath], 60000);
+        await runGit(wtPath, ['-c', 'protocol.file.allow=always', '-c', 'checkout.workers=0', '-c', `submodule.${subName}.url=${mainSubFileUrl}`, 'submodule', 'update', '--init', '--', subPath], 60000);
         if (isDirNonEmpty(wtSub)) continue;
       } catch {}
+
+      // 2. 离线直克隆兜底：直接从本地主仓库子模块 clone（彻底绕过 Windows git submodule 协议限制与 HTTP 鉴权弹窗），再切到工作树 HEAD 记录的精确提交并还原 origin URL
       try {
-        await runGit(wtPath, ['-c', 'protocol.file.allow=always', '-c', 'checkout.workers=0', 'submodule', 'update', '--init', '--reference', mainSubGitUrl, '--', subPath], 60000);
+        let targetSha = '';
+        const lsRes = await runGit(wtPath, ['ls-tree', 'HEAD', '--', subPath]).catch(() => ({ stdout: '' }));
+        const mSha = String(lsRes.stdout || '').match(/^\d+\s+commit\s+([0-9a-f]{40})\b/m);
+        if (mSha && mSha[1]) targetSha = mSha[1];
+
+        if (existsSync(wtSub) && !isDirNonEmpty(wtSub)) {
+          await removeDirFast(wtSub);
+        }
+        if (!existsSync(wtSub)) {
+          await runGit(wtPath, ['-c', 'protocol.file.allow=always', '-c', 'checkout.workers=0', 'clone', '--no-hardlinks', '--no-checkout', mainSub, wtSub], 60000);
+          if (targetSha) {
+            await runGit(wtSub, ['-c', 'checkout.workers=0', 'checkout', '--detach', targetSha], 60000).catch(async () => {
+              await runGit(wtSub, ['-c', 'checkout.workers=0', 'checkout', '--detach', 'HEAD'], 60000);
+            });
+          } else {
+            await runGit(wtSub, ['-c', 'checkout.workers=0', 'checkout', '--detach', 'HEAD'], 60000);
+          }
+          const origUrlRes = await runGit(mainSub, ['remote', 'get-url', 'origin']).catch(() => ({ stdout: '' }));
+          const origUrl = origUrlRes.stdout.trim();
+          if (origUrl) {
+            await runGit(wtSub, ['remote', 'set-url', 'origin', origUrl]).catch(() => {});
+          }
+          if (isDirNonEmpty(wtSub)) continue;
+        }
+      } catch {}
+
+      try {
+        await runGit(wtPath, ['-c', 'protocol.file.allow=always', '-c', 'checkout.workers=0', 'submodule', 'update', '--init', '--reference', mainSubFileUrl, '--', subPath], 60000);
         if (isDirNonEmpty(wtSub)) continue;
       } catch {}
     }
+
     await runGit(wtPath, ['-c', 'protocol.file.allow=always', '-c', 'checkout.workers=0', 'submodule', 'update', '--init', '--', subPath], 60000).catch(() => {});
+
+    // 3. 最终兜底：若上述所有 git 命令仍导致子模块为空目录而主仓库子模块有效，直接过滤复制源码文件，确保项目可正常启动
+    if (!isDirNonEmpty(wtSub) && isDirNonEmpty(mainSub)) {
+      try {
+        mkdirSync(wtSub, { recursive: true });
+        cpSync(fsPath(mainSub), fsPath(wtSub), {
+          recursive: true,
+          filter: (src) => {
+            const rel = relative(mainSub, src);
+            if (!rel) return true;
+            const firstSeg = rel.split(/[\\/]/)[0];
+            return firstSeg !== 'node_modules' && firstSeg !== '.cache';
+          },
+        });
+      } catch {}
+    }
   }
 }
 
@@ -4571,6 +4658,7 @@ app.api('/api/worktree/remove', async (data) => {
       }
     }
 
+    let lockedTip = '';
     const modsName = detectMrModsName(mainRepoRoot, []);
     if (existsSync(wtPath)) {
       if (pathEntryExists(join(wtPath, 'node_modules'))) {
@@ -4597,10 +4685,14 @@ app.api('/api/worktree/remove', async (data) => {
         }
       }
       // 仅在确认允许移除后再极速移出目录 + prune + 后台清理（避免被 dirty 拦截时误删）
-      await removeWorktreeFast(mainRepoRoot, wtPath, modsName, subPaths, force);
+      const rmRes = await removeWorktreeFast(mainRepoRoot, wtPath, modsName, subPaths, force);
+      if (rmRes?.partialDirLocked) {
+        lockedTip = '（目录正被终端/进程占用，关闭占用终端后可清理空目录）';
+      }
     } else {
       await runGit(mainRepoRoot, ['worktree', 'prune']);
     }
+    worktreeOtherCache.delete(wtPathKey(wtPath));
 
     let branchMsg = '';
     if ((deleteBranch || deleteRemote) && effectiveBranch && !PROTECTED_REMOTE_BRANCHES.has(effectiveBranch)) {
@@ -4644,10 +4736,10 @@ app.api('/api/worktree/remove', async (data) => {
     });
 
     const nextWs = mainRepoRoot;
-    const state = await getRepoState(nextWs);
+    const state = await getRepoState(nextWs, '', { reuseOtherCache: true });
     return {
       ok: true,
-      message: `已移除工作树 ${basename(wtPath)}${branchMsg}`,
+      message: `已移除工作树 ${basename(wtPath)}${branchMsg}${lockedTip}`,
       switchedTo: nextWs,
       mainRepoRoot,
       deletedConversationIds: sessionCleanup.deletedConversationIds,

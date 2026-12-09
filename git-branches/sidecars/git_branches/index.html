@@ -6168,14 +6168,12 @@
             }
             if (res?.ok) {
               const fallbackRoot = res.mainRepoRoot || res.switchedTo || state.activeWorkspace;
-              const wasViewingRemoved = targetWs === wtPath || state.activeWorkspace === wtPath;
+              const normWtPath = normalizeWsPath(wtPath);
+              const wasViewingRemoved = normalizeWsPath(targetWs) === normWtPath || normalizeWsPath(state.activeWorkspace) === normWtPath;
               const curConvId = window.sidecar?.conversationId || '';
               const isDeletedConv = Boolean(curConvId && Array.isArray(res.deletedConversationIds) && res.deletedConversationIds.includes(curConvId));
-              state.workspaces = state.workspaces.filter((u) => {
-                const clean = decodeURIComponent(String(u).replace(/^file:\/\//, '')).replace(/\/+$/, '');
-                return clean !== wtPath;
-              });
-              if (fallbackRoot && fallbackRoot !== state.activeWorkspace) {
+              state.workspaces = state.workspaces.filter((u) => normalizeWsPath(u) !== normWtPath);
+              if (fallbackRoot && normalizeWsPath(fallbackRoot) !== normalizeWsPath(state.activeWorkspace)) {
                 state.activeWorkspace = fallbackRoot;
               }
               if (fallbackRoot && (wasViewingRemoved || isDeletedConv)) {
