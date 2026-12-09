@@ -449,6 +449,9 @@
       flex-direction: column;
       gap: 8px;
     }
+    .gb-no-trans, .gb-no-trans::before, .gb-no-trans * {
+      transition: none !important;
+    }
     .gb-key-wrap {
       display: flex;
       align-items: center;
@@ -4507,7 +4510,7 @@
       async function openAiConfigModal() {
         if (testStatusEl) { testStatusEl.textContent = ''; testStatusEl.className = 'ai-model-status'; }
         if (apiKeyEl) { apiKeyEl.value = ''; apiKeyEl.type = 'password'; }
-        modal.classList.remove('hidden');
+        modalMode = state.aiMode === 'custom' ? 'custom' : 'claude-code';
         try {
           const res = await apiGet('/api/ai/config');
           if (res?.ok) {
@@ -4529,7 +4532,15 @@
             }
           }
         } catch {}
+        modeTabs?.classList.add('gb-no-trans');
+        claudeHint?.classList.add('gb-no-trans');
+        customBox?.classList.add('gb-no-trans');
         syncModalUi();
+        void modal.offsetWidth;
+        modeTabs?.classList.remove('gb-no-trans');
+        claudeHint?.classList.remove('gb-no-trans');
+        customBox?.classList.remove('gb-no-trans');
+        modal.classList.remove('hidden');
       }
 
       function closeAiConfigModal() {

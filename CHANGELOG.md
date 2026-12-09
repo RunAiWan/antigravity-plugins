@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## v1.4.17 (2026-12-09)
+- sync AI config modal mode before opening to eliminate tab jump
+
 ## v1.4.16 (2026-12-09)
 - add smooth sliding tab indicator and bidirectional modal/collapse transitions
 
