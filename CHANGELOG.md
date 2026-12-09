@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## v1.4.12 (2026-12-09)
+- prevent transient scrollbar flicker when expanding panel-box and conflict-panel
+
 ## v1.4.11 (2026-12-09)
 - 工作树卡片默认仅展示切入/+会话/IDE与「更多」，其余操作收进更多面板并修复标题挤压
 
