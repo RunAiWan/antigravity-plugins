@@ -8,6 +8,20 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { SidecarApp, Response } from 'sidecar_sdk';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const WEBPACK_PRELOAD_PATH = join(__dirname, 'webpack_worktree_preload.cjs');
+
+function buildWinWorktreeTerminalEnv(baseEnv = process.env) {
+  const env = { ...baseEnv };
+  if (process.platform === 'win32' && existsSync(WEBPACK_PRELOAD_PATH)) {
+    const posixPreload = WEBPACK_PRELOAD_PATH.replace(/\\/g, '/');
+    const existing = String(env.NODE_OPTIONS || '').trim();
+    if (!existing.includes('webpack_worktree_preload.cjs')) {
+      env.NODE_OPTIONS = existing ? `${existing} --require "${posixPreload}"` : `--require "${posixPreload}"`;
+    }
+    env.GB_WORKTREE_WEBPACK_FIX = '1';
+  }
+  return env;
+}
 
 function uriToPath(input) {
   if (!input || typeof input !== 'string') return '';
@@ -1164,8 +1178,16 @@ async function detectMainBaseRef(mainRoot) {
 }
 
 let projectsCache = { ts: 0, projects: [] };
+const workspaceSessionCache = new Map(); // wtKey -> { ts, projectId, conversationId }
 function invalidateProjectsCache() {
   projectsCache = { ts: 0, projects: [] };
+}
+function invalidateWorkspaceSessionCache(wtPath = '') {
+  if (!wtPath) {
+    workspaceSessionCache.clear();
+    return;
+  }
+  workspaceSessionCache.delete(wtPathKey(wtPath));
 }
 
 async function listProjectsCached(force = false) {
@@ -1254,6 +1276,13 @@ function scheduleSubWorktreeProjectNameGuard(projectId, expectedProjName) {
 
 async function ensureConversationForWorkspace(wtPath, titleHint = '', forceNew = false, options = {}) {
   const targetAbs = resolve(wtPath);
+  const sessKey = wtPathKey(targetAbs);
+  if (!forceNew) {
+    const cachedSess = workspaceSessionCache.get(sessKey);
+    if (cachedSess && Date.now() - cachedSess.ts < 60000 && cachedSess.conversationId) {
+      return { projectId: cachedSess.projectId, conversationId: cachedSess.conversationId, created: false };
+    }
+  }
   const folderName = basename(targetAbs);
   const parentName = basename(dirname(targetAbs));
   const cleanHint = String(titleHint || '').trim();
@@ -1331,12 +1360,13 @@ async function ensureConversationForWorkspace(wtPath, titleHint = '', forceNew =
 
   const listRes = await callAntigravityLs('product.v1.ConversationService/ListConversations', {
     projectId,
-    pageSize: 50,
+    pageSize: forceNew ? 50 : 5,
     includeArchived: false,
   }).catch(() => ({ conversations: [] }));
   const existing = Array.isArray(listRes?.conversations) ? listRes.conversations : [];
 
   if (!forceNew && existing.length > 0 && existing[0]?.id) {
+    workspaceSessionCache.set(sessKey, { ts: Date.now(), projectId, conversationId: existing[0].id });
     return { projectId, conversationId: existing[0].id, created: false };
   }
 
@@ -1359,6 +1389,7 @@ async function ensureConversationForWorkspace(wtPath, titleHint = '', forceNew =
   if (!conversationId) {
     throw new Error('创建 Antigravity 会话失败');
   }
+  workspaceSessionCache.set(sessKey, { ts: Date.now(), projectId, conversationId });
   return { projectId, conversationId, created: true };
 }
 
@@ -1720,13 +1751,15 @@ function openWorktreeTarget(worktreePath, target = 'finder', ideId = '') {
             resolveOpen(msg);
           }
         };
-        const wtChild = spawn('wt.exe', ['-d', absPath], { detached: true, stdio: 'ignore', windowsHide: true });
+        const termEnv = buildWinWorktreeTerminalEnv(process.env);
+        const wtChild = spawn('wt.exe', ['-d', absPath], { detached: true, stdio: 'ignore', windowsHide: true, env: termEnv });
         wtChild.on('error', () => {
           try {
             const ps = spawn('cmd.exe', ['/c', 'start', '""', '/D', absPath, 'powershell.exe'], {
               detached: true,
               stdio: 'ignore',
               windowsHide: true,
+              env: termEnv,
             });
             ps.on('error', (err) => {
               if (!settled) {
@@ -2884,7 +2917,8 @@ app.page('/', () => new Response(readFileSync(join(__dirname, 'index.html'), 'ut
 
 app.api('/api/state', async (data) => {
   try {
-    return await getRepoState(data.workspace, data.etag || '');
+    const fast = data.fast === '1' || data.fast === 'true';
+    return await getRepoState(data.workspace, data.etag || '', fast ? { reuseOtherCache: true } : {});
   } catch (err) {
     return { ok: false, error: err.message };
   }
@@ -4510,47 +4544,53 @@ app.api('/api/worktree/create', async (data) => {
         return { ok: false, mode: '' };
       };
 
-      if (!parallelCloneJob && existsSync(mainModules)) {
-        parallelCloneJob = {
-          cancelled: false,
-          promise: stageCloneNodeModules(mainModules, wtParentDir, targetWtModules),
-        };
-      }
-      if (parallelCloneJob) {
-        const raceRes = await Promise.race([
-          parallelCloneJob.promise.then((staged) => ({ done: true, staged })),
-          new Promise((r) => setTimeout(() => r({ done: false }), 1500)),
-        ]);
-        if (raceRes.done) {
-          const applied = await applyStagedRoot(raceRes.staged);
-          if (applied.ok) {
-            depsRes.count += 1;
-            depsRes.mode = applied.mode;
-          }
-        } else {
-          // Windows NTFS 等大目录硬链耗时较长时转后台完成，避免阻塞创建响应
-          const jobRef = parallelCloneJob;
-          const key = wtPathKey(wtPath);
-          activeDepsClones.set(key, jobRef);
-          depsRes.cloningInBackground = true;
-          jobRef.promise
-            .then(async (staged) => {
-              await applyStagedRoot(staged);
-              if (modsName && !jobRef.cancelled && existsSync(join(mainRepoRoot, modsName, 'node_modules'))) {
-                await cloneSingleNodeModules(join(mainRepoRoot, modsName, 'node_modules'), join(wtPath, modsName, 'node_modules'));
-              }
-            })
-            .catch(() => {})
-            .finally(() => {
-              if (activeDepsClones.get(key) === jobRef) activeDepsClones.delete(key);
-            });
+      if (process.platform === 'win32') {
+        // Windows 融合优化：1ms Junction 秒建共享依赖（零磁盘 I/O 与 Defender 扫盘），配合终端自动注入 Webpack 5 快照与缓存隔离补丁
+        const winRes = await linkSharedNodeModules(mainRepoRoot, wtPath, modsName, { preferSymlink: true });
+        depsRes.count = winRes.count;
+        depsRes.mode = winRes.mode;
+      } else {
+        if (!parallelCloneJob && existsSync(mainModules)) {
+          parallelCloneJob = {
+            cancelled: false,
+            promise: stageCloneNodeModules(mainModules, wtParentDir, targetWtModules),
+          };
         }
-      }
-      if (!depsRes.cloningInBackground && modsName && existsSync(join(mainRepoRoot, modsName, 'node_modules')) && existsSync(join(wtPath, modsName))) {
-        const subRes = await cloneSingleNodeModules(join(mainRepoRoot, modsName, 'node_modules'), join(wtPath, modsName, 'node_modules'));
-        if (subRes.ok) {
-          depsRes.count += 1;
-          if (!depsRes.mode) depsRes.mode = subRes.mode;
+        if (parallelCloneJob) {
+          const raceRes = await Promise.race([
+            parallelCloneJob.promise.then((staged) => ({ done: true, staged })),
+            new Promise((r) => setTimeout(() => r({ done: false }), 1500)),
+          ]);
+          if (raceRes.done) {
+            const applied = await applyStagedRoot(raceRes.staged);
+            if (applied.ok) {
+              depsRes.count += 1;
+              depsRes.mode = applied.mode;
+            }
+          } else {
+            const jobRef = parallelCloneJob;
+            const key = wtPathKey(wtPath);
+            activeDepsClones.set(key, jobRef);
+            depsRes.cloningInBackground = true;
+            jobRef.promise
+              .then(async (staged) => {
+                await applyStagedRoot(staged);
+                if (modsName && !jobRef.cancelled && existsSync(join(mainRepoRoot, modsName, 'node_modules'))) {
+                  await cloneSingleNodeModules(join(mainRepoRoot, modsName, 'node_modules'), join(wtPath, modsName, 'node_modules'));
+                }
+              })
+              .catch(() => {})
+              .finally(() => {
+                if (activeDepsClones.get(key) === jobRef) activeDepsClones.delete(key);
+              });
+          }
+        }
+        if (!depsRes.cloningInBackground && modsName && existsSync(join(mainRepoRoot, modsName, 'node_modules')) && existsSync(join(wtPath, modsName))) {
+          const subRes = await cloneSingleNodeModules(join(mainRepoRoot, modsName, 'node_modules'), join(wtPath, modsName, 'node_modules'));
+          if (subRes.ok) {
+            depsRes.count += 1;
+            if (!depsRes.mode) depsRes.mode = subRes.mode;
+          }
         }
       }
     }
@@ -4734,6 +4774,7 @@ app.api('/api/worktree/remove', async (data) => {
         deletedConversationIds: [],
       };
     });
+    invalidateWorkspaceSessionCache(wtPath);
 
     const nextWs = mainRepoRoot;
     const state = await getRepoState(nextWs, '', { reuseOtherCache: true });
@@ -4933,9 +4974,13 @@ app.api('/api/worktree/session', async (data) => {
     }
     const branch = String(data.branch || '').trim();
     const forceNew = Boolean(data.forceNew);
-    const worktrees = await getWorktreesBasic(wtPath).catch(() => []);
-    const mainRepoRoot = worktrees[0]?.path || inferMainRepoFromWorktreePath(wtPath) || wtPath;
-    const isMain = samePath(wtPath, mainRepoRoot);
+    const hintedMain = String(data.mainRepoRoot || '').trim();
+    let mainRepoRoot = hintedMain && existsSync(hintedMain) ? hintedMain : inferMainRepoFromWorktreePath(wtPath);
+    if (!mainRepoRoot) {
+      const worktrees = await getWorktreesBasic(wtPath).catch(() => []);
+      mainRepoRoot = worktrees[0]?.path || wtPath;
+    }
+    const isMain = typeof data.isMain === 'boolean' ? data.isMain : samePath(wtPath, mainRepoRoot);
     const cMeta = isMain ? null : await readWorktreeConflictMeta(wtPath).catch(() => null);
     const info = await ensureConversationForWorkspace(wtPath, branch, forceNew, {
       mainRepoName: basename(mainRepoRoot),

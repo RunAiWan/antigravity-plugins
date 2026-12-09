@@ -2979,11 +2979,14 @@
     async function openWorktreeSession(wtPath, branchHint = '', forceNew = false) {
       if (!wtPath) return false;
       try {
+        const matchedWt = (state.repo?.worktrees || []).find((w) => normalizeWsPath(w.path) === normalizeWsPath(wtPath));
         const res = await apiPost('/api/worktree/session', {
           workspace: wtPath,
           worktreePath: wtPath,
           branch: branchHint,
           forceNew,
+          mainRepoRoot: state.repo?.mainRepoRoot || '',
+          isMain: matchedWt ? Boolean(matchedWt.isMain) : undefined,
         });
         if (!res.ok) {
           showToast(res.error || '切换会话失败', 'err');
@@ -3642,7 +3645,11 @@
             } else if (!wt.hasNodeModules) {
               badges.push('<span class="badge badge-amber">未装依赖</span>');
             } else if (wt.isNodeModulesSymlink || wt.nodeModulesMode === 'symlink') {
-              badges.push('<span class="badge badge-amber" title="旧软链共享模式可能导致 Webpack 5 热更新/懒编译卡死，建议点击「转克隆」修复">⚠️ 软链依赖</span>');
+              if (isWinPlatform()) {
+                badges.push('<span class="badge" title="Windows Junction 毫秒级共享依赖（在悬浮终端及插件打开的终端中已自动注入 Webpack 5 快照与缓存隔离）；如需脱离插件终端使用，可在「更多」中转硬链克隆">⚡ 秒建依赖</span>');
+              } else {
+                badges.push('<span class="badge badge-amber" title="旧软链共享模式可能导致 Webpack 5 热更新/懒编译卡死，建议点击「转克隆」修复">⚠️ 软链依赖</span>');
+              }
             } else if (wt.nodeModulesMode === 'cow') {
               badges.push('<span class="badge" title="APFS/ReFS 零拷贝克隆（0 额外磁盘空间，与主仓库完全隔离，兼容 Webpack/Vite HMR）">⚡ 零拷贝依赖</span>');
             } else if (wt.nodeModulesMode === 'hardlink') {
@@ -3942,7 +3949,7 @@
       }).join('');
     }
 
-    async function loadState(silent = false, triggerBtn = null) {
+    async function loadState(silent = false, triggerBtn = null, fast = false) {
       if (!state.activeWorkspace) {
         if (!silent) $('listContainer').innerHTML = `<div class="empty">当前会话未打开 Git 仓库</div>`;
         return;
@@ -3953,7 +3960,8 @@
 
       try {
         const etagParam = silent && state.etag ? `&etag=${encodeURIComponent(state.etag)}` : '';
-        const res = await apiGet(`/api/state?workspace=${encodeURIComponent(state.activeWorkspace)}${etagParam}`);
+        const fastParam = fast ? '&fast=1' : '';
+        const res = await apiGet(`/api/state?workspace=${encodeURIComponent(state.activeWorkspace)}${etagParam}${fastParam}`);
         if (res.unchanged) return;
         if (!res.ok) {
           if (!silent) {
@@ -6671,10 +6679,10 @@
         state.expandedCommitFileKey = null;
         state.commitDetailCache = {};
         state.commitFileDiffCache = {};
-        loadState(false);
+        loadState(false, null, true);
       } else if (!state.repo && primary) {
         state.activeWorkspace = primary;
-        loadState(false);
+        loadState(false, null, true);
       }
     }
 

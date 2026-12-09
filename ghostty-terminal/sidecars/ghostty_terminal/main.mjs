@@ -10,7 +10,25 @@ import { startTopbarInjector } from './topbar_injector.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PTY_BRIDGE_PATH = join(__dirname, 'pty_bridge.py');
+const WEBPACK_PRELOAD_PATH = join(__dirname, 'webpack_worktree_preload.cjs');
 const MAX_CHUNKS = 2000;
+
+function buildTerminalEnv(baseEnv = process.env) {
+  const env = {
+    ...baseEnv,
+    PYTHONUTF8: '1',
+    PYTHONIOENCODING: 'utf-8',
+  };
+  if (process.platform === 'win32' && existsSync(WEBPACK_PRELOAD_PATH)) {
+    const posixPreload = WEBPACK_PRELOAD_PATH.replace(/\\/g, '/');
+    const existing = String(env.NODE_OPTIONS || '').trim();
+    if (!existing.includes('webpack_worktree_preload.cjs')) {
+      env.NODE_OPTIONS = existing ? `${existing} --require "${posixPreload}"` : `--require "${posixPreload}"`;
+    }
+    env.GB_WORKTREE_WEBPACK_FIX = '1';
+  }
+  return env;
+}
 
 function findInPath(cmd) {
   const pathEnv = process.env.PATH || '';
@@ -255,11 +273,7 @@ async function createSession({ workspace, conversationId, cols = 80, rows = 24 }
   const proc = spawn(findPythonBin(), [PTY_BRIDGE_PATH, cwd, String(cols), String(rows)], {
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
-    env: {
-      ...process.env,
-      PYTHONUTF8: '1',
-      PYTHONIOENCODING: 'utf-8',
-    },
+    env: buildTerminalEnv(process.env),
   });
 
   const session = {
@@ -585,22 +599,23 @@ function launchExternalTerminal(termId, targetDir) {
     }
 
     if (process.platform === 'win32') {
+      const termEnv = buildTerminalEnv(process.env);
       if (selected.id === 'wt') {
-        execFile(selected.bin, ['-d', targetDir], done);
+        execFile(selected.bin, ['-d', targetDir], { env: termEnv, windowsHide: true }, done);
         return;
       }
       if (selected.id === 'gitbash') {
-        const child = spawn(selected.bin, [`--cd=${targetDir}`], { detached: true, stdio: 'ignore' });
+        const child = spawn(selected.bin, [`--cd=${targetDir}`], { detached: true, stdio: 'ignore', env: termEnv });
         child.unref();
         done(null);
         return;
       }
       if (selected.id === 'pwsh' || selected.id === 'powershell') {
         const escaped = targetDir.replace(/'/g, "''");
-        execFile('cmd.exe', ['/c', 'start', '', selected.bin, '-NoExit', '-Command', `Set-Location -LiteralPath '${escaped}'`], done);
+        execFile('cmd.exe', ['/c', 'start', '', selected.bin, '-NoExit', '-Command', `Set-Location -LiteralPath '${escaped}'`], { env: termEnv, windowsHide: true }, done);
         return;
       }
-      execFile('cmd.exe', ['/c', 'start', '', 'cmd.exe', '/K', `cd /d "${targetDir}"`], done);
+      execFile('cmd.exe', ['/c', 'start', '', 'cmd.exe', '/K', `cd /d "${targetDir}"`], { env: termEnv, windowsHide: true }, done);
       return;
     }
 
