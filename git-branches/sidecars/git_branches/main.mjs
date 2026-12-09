@@ -45,7 +45,7 @@ function runGitOnce(cwd, args, timeoutMs = 30000) {
     }
     execFile(
       'git',
-      ['-c', 'core.quotepath=false', ...args],
+      ['--no-optional-locks', '-c', 'core.quotepath=false', ...args],
       {
         cwd,
         timeout: timeoutMs,
@@ -89,6 +89,8 @@ function inferMainRepoFromWorktreePath(p) {
   return '';
 }
 
+const repoRootCache = new Map();
+
 async function resolveRepoRoot(workspaceInput) {
   let dir = uriToPath(workspaceInput);
   if (!dir || !existsSync(dir)) {
@@ -100,8 +102,110 @@ async function resolveRepoRoot(workspaceInput) {
     }
   }
   const target = statSync(dir).isDirectory() ? dir : dirname(dir);
+  const cacheKey = process.platform === 'win32' ? resolve(target).toLowerCase() : resolve(target);
+  const cached = repoRootCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < 30000 && existsSync(cached.root)) {
+    return cached.root;
+  }
   const { stdout } = await runGit(target, ['rev-parse', '--show-toplevel']);
-  return stdout.trim();
+  const root = stdout.trim();
+  if (root) repoRootCache.set(cacheKey, { root, ts: Date.now() });
+  return root;
+}
+
+function readGitDirSyncFast(repoPath) {
+  try {
+    const dotGit = join(repoPath, '.git');
+    if (!existsSync(dotGit)) return '';
+    const st = statSync(dotGit);
+    if (st.isDirectory()) return dotGit;
+    if (st.isFile()) {
+      const content = readFileSync(dotGit, 'utf-8');
+      const m = content.match(/^gitdir:\s*(.+)$/im);
+      if (m && m[1]) {
+        const raw = m[1].trim();
+        return isAbsolute(raw) ? raw : resolve(repoPath, raw);
+      }
+    }
+  } catch {}
+  return '';
+}
+
+async function readHeadAndGitDir(cwd) {
+  let gitDirAbs = readGitDirSyncFast(cwd);
+  let currentBranch = null;
+  if (gitDirAbs) {
+    try {
+      const headRaw = readFileSync(join(gitDirAbs, 'HEAD'), 'utf-8').trim();
+      if (headRaw.startsWith('ref: refs/heads/')) {
+        currentBranch = headRaw.slice('ref: refs/heads/'.length).trim();
+      } else if (/^[0-9a-f]{40,}$/i.test(headRaw)) {
+        currentBranch = '';
+      }
+    } catch {}
+  }
+  const [gitDirRes, headBranchRes, headHashRes] = await Promise.all([
+    gitDirAbs ? Promise.resolve({ stdout: gitDirAbs }) : runGit(cwd, ['rev-parse', '--git-dir']).catch(() => ({ stdout: '.git' })),
+    currentBranch !== null ? Promise.resolve({ stdout: currentBranch }) : runGit(cwd, ['branch', '--show-current']).catch(() => ({ stdout: '' })),
+    runGit(cwd, ['rev-parse', '--short', 'HEAD']).catch(() => ({ stdout: '' })),
+  ]);
+  const gitDirRaw = gitDirRes.stdout.trim() || '.git';
+  return {
+    gitDirAbs: isAbsolute(gitDirRaw) ? gitDirRaw : resolve(cwd, gitDirRaw),
+    headHash: headHashRes.stdout.trim(),
+    currentBranch: headBranchRes.stdout.trim(),
+  };
+}
+
+async function readAllRefsOnce(cwd) {
+  const { stdout } = await runGit(cwd, [
+    'for-each-ref',
+    '--sort=-committerdate',
+    '--format=%(refname)\t%(refname:short)\t%(objectname:short)\t%(committerdate:relative)\t%(upstream:short)\t%(upstream:track)\t%(HEAD)\t%(subject)',
+    'refs/heads',
+    'refs/remotes',
+  ]).catch(() => ({ stdout: '' }));
+  const localLines = [];
+  const remoteLines = [];
+  const remoteShortSet = new Set();
+  const baseCandidates = new Map();
+  for (const line of String(stdout || '').split(/\r?\n/)) {
+    if (!line) continue;
+    const tabIdx = line.indexOf('\t');
+    if (tabIdx <= 0) continue;
+    const fullRef = line.slice(0, tabIdx);
+    const rest = line.slice(tabIdx + 1);
+    if (fullRef.startsWith('refs/heads/')) {
+      localLines.push(rest);
+      const cols = rest.split('\t');
+      if (cols[0] === 'master' || cols[0] === 'main') {
+        baseCandidates.set(fullRef, { ref: cols[0], hash: cols[1] || '' });
+      }
+    } else if (fullRef.startsWith('refs/remotes/')) {
+      const cols = rest.split('\t');
+      const shortName = cols[0] || '';
+      const hash = cols[1] || '';
+      const relTime = cols[2] || '';
+      const subj = cols.slice(6).join('\t');
+      remoteLines.push(`${shortName}\t${hash}\t${relTime}\t${subj}`);
+      if (shortName) remoteShortSet.add(shortName);
+      if (fullRef === 'refs/remotes/origin/master' || fullRef === 'refs/remotes/origin/main') {
+        baseCandidates.set(fullRef, { ref: shortName, hash });
+      }
+    }
+  }
+  const mainBase =
+    baseCandidates.get('refs/remotes/origin/master') ||
+    baseCandidates.get('refs/remotes/origin/main') ||
+    baseCandidates.get('refs/heads/master') ||
+    baseCandidates.get('refs/heads/main') ||
+    { ref: '', hash: '' };
+  return {
+    localStdout: localLines.join('\n'),
+    remoteStdout: remoteLines.join('\n'),
+    remoteShortSet,
+    mainBase,
+  };
 }
 
 function unquoteGitPath(raw) {
@@ -340,40 +444,41 @@ function parseRepoSnapshotParts({ currentBranch, headHash, statusObj, statusStdo
   };
 }
 
-async function getSubmodulesState(repoRoot) {
+const submodulesStateCache = new Map();
+const worktreeOtherCache = new Map();
+const SILENT_POLL_CACHE_TTL_MS = process.platform === 'win32' ? 12000 : 4000;
+
+async function getSubmodulesState(repoRoot, { isSilentPoll = false } = {}) {
+  const cacheKey = wtPathKey(repoRoot);
+  if (isSilentPoll) {
+    const cached = submodulesStateCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < SILENT_POLL_CACHE_TTL_MS) {
+      return cached.value;
+    }
+  }
   const subPaths = await getSubmodulePaths(repoRoot);
-  if (!subPaths.length) return [];
+  if (!subPaths.length) {
+    submodulesStateCache.set(cacheKey, { ts: Date.now(), value: [] });
+    return [];
+  }
   const results = await Promise.all(
     subPaths.map(async (relPath) => {
       const subAbs = join(repoRoot, relPath);
       if (!existsSync(join(subAbs, '.git'))) return null;
-      const [headBranchRes, headHashRes, statusRes, localRes, remoteRes, stashRes, logRes] = await Promise.all([
-        runGit(subAbs, ['branch', '--show-current']).catch(() => ({ stdout: '' })),
-        runGit(subAbs, ['rev-parse', '--short', 'HEAD']).catch(() => ({ stdout: '' })),
-        runGit(subAbs, ['status', '--porcelain=v1', '-b', '-uall']).catch(() => ({ stdout: '' })),
-        runGit(subAbs, [
-          'for-each-ref',
-          '--sort=-committerdate',
-          '--format=%(refname:short)\t%(objectname:short)\t%(committerdate:relative)\t%(upstream:short)\t%(upstream:track)\t%(HEAD)\t%(subject)',
-          'refs/heads',
-        ]).catch(() => ({ stdout: '' })),
-        runGit(subAbs, [
-          'for-each-ref',
-          '--sort=-committerdate',
-          '--format=%(refname:short)\t%(objectname:short)\t%(committerdate:relative)\t%(subject)',
-          'refs/remotes',
-        ]).catch(() => ({ stdout: '' })),
+      const [headInfo, statusRes, refsInfo, stashRes, logRes] = await Promise.all([
+        readHeadAndGitDir(subAbs),
+        runGit(subAbs, ['status', '--porcelain=v1', '-b', '-unormal']).catch(() => ({ stdout: '' })),
+        readAllRefsOnce(subAbs),
         runGit(subAbs, ['stash', 'list', '--format=%gd\t%cr\t%gs']).catch(() => ({ stdout: '' })),
         runGit(subAbs, ['log', '-n', '12', '--format=%h\t%cr\t%an\t%s']).catch(() => ({ stdout: '' })),
       ]);
-      const currentBranch = headBranchRes.stdout.trim();
-      const headHash = headHashRes.stdout.trim();
+      const { currentBranch, headHash } = headInfo;
       const parts = parseRepoSnapshotParts({
         currentBranch,
         headHash,
         statusStdout: statusRes.stdout,
-        localStdout: localRes.stdout,
-        remoteStdout: remoteRes.stdout,
+        localStdout: refsInfo.localStdout,
+        remoteStdout: refsInfo.remoteStdout,
         stashStdout: stashRes.stdout,
         logStdout: logRes.stdout,
       });
@@ -381,12 +486,14 @@ async function getSubmodulesState(repoRoot) {
         name: basename(relPath),
         relPath,
         path: subAbs,
-        rawStatus: `${currentBranch}\0${headHash}\0${statusRes.stdout}\0${localRes.stdout}\0${stashRes.stdout}\0${logRes.stdout}`,
+        rawStatus: `${currentBranch}\0${headHash}\0${statusRes.stdout}\0${refsInfo.localStdout}\0${stashRes.stdout}\0${logRes.stdout}`,
         ...parts,
       };
     }),
   );
-  return results.filter(Boolean);
+  const filtered = results.filter(Boolean);
+  submodulesStateCache.set(cacheKey, { ts: Date.now(), value: filtered });
+  return filtered;
 }
 
 function pathEntryExists(targetPath) {
@@ -497,10 +604,11 @@ async function renameWithRetry(src, dst, retries = 4) {
 }
 
 function removeSymlinkSync(target) {
+  const p = fsPath(target);
   try {
-    unlinkSync(target);
+    unlinkSync(p);
   } catch {
-    rmdirSync(target);
+    rmdirSync(p);
   }
 }
 
@@ -575,7 +683,7 @@ function remapSymlinkTarget(rawTarget, srcRoot, dstRoot) {
 // 跨平台零拷贝目录树克隆（Windows ReFS Dev Drive 自动走 CoW，NTFS 走免管理员硬链接，Linux 非 reflink 分区走硬链接）
 // 全程使用真实目录结构，彻底规避 Webpack resolve.symlinks=false 导致的双模块实例与 HMR/懒编译卡死
 async function cloneDirZeroCopyTree(srcRoot, dstRoot, finalDstRoot = dstRoot) {
-  const CONCURRENCY = 48;
+  const CONCURRENCY = process.platform === 'win32' ? 24 : 48;
   const effectiveDstRoot = finalDstRoot || dstRoot;
   let fileMode = ''; // 'cow' | 'hardlink'
   let probePromise = null;
@@ -799,7 +907,7 @@ async function stageCloneNodeModules(src, stagingParentDir, finalDstRoot = '') {
 }
 
 async function cloneSingleNodeModules(src, dst, { preferSymlink = false, upgradeSymlink = false } = {}) {
-  if (!existsSync(src)) return { ok: false, mode: '', upgraded: false };
+  if (!existsSync(src)) return { ok: false, mode: '', upgraded: false, error: '主仓库 node_modules 不存在' };
   const linkType = process.platform === 'win32' ? 'junction' : 'dir';
 
   let existingIsSymlink = false;
@@ -831,12 +939,27 @@ async function cloneSingleNodeModules(src, dst, { preferSymlink = false, upgrade
       }
       await renameWithRetry(staged.tmpDst, dst);
       return { ok: true, mode: staged.mode, upgraded: existingIsSymlink };
-    } catch {
+    } catch (err) {
       await evictDirInBackground(staged.tmpDst, stagingParent);
+      if (upgradeSymlink && existingIsSymlink) {
+        return {
+          ok: false,
+          mode: '',
+          upgraded: false,
+          error: `升级克隆失败（${err?.code || '目录被占用'}），请先停止该工作树的 dev 服务或终端占用后再试`,
+        };
+      }
     }
+  } else if (upgradeSymlink && existingIsSymlink) {
+    return {
+      ok: false,
+      mode: '',
+      upgraded: false,
+      error: '零拷贝/硬链克隆失败（可能跨磁盘分区或权限受限）',
+    };
   }
 
-  if (!pathEntryExists(dst)) {
+  if (!pathEntryExists(dst) && !upgradeSymlink) {
     try {
       symlinkSync(src, dst, linkType);
       return { ok: true, mode: 'symlink', upgraded: false };
@@ -849,6 +972,7 @@ async function linkSharedNodeModules(mainRepoRoot, wtPath, modsName = '', option
   let count = 0;
   let mode = '';
   let upgraded = false;
+  let error = '';
   const mainModules = join(mainRepoRoot, 'node_modules');
   const wtModules = join(wtPath, 'node_modules');
   const rootRes = await cloneSingleNodeModules(mainModules, wtModules, options);
@@ -856,6 +980,8 @@ async function linkSharedNodeModules(mainRepoRoot, wtPath, modsName = '', option
     count += 1;
     mode = rootRes.mode;
     if (rootRes.upgraded) upgraded = true;
+  } else if (rootRes.error) {
+    error = rootRes.error;
   }
   if (modsName) {
     const mainSubModules = join(mainRepoRoot, modsName, 'node_modules');
@@ -867,6 +993,8 @@ async function linkSharedNodeModules(mainRepoRoot, wtPath, modsName = '', option
         count += 1;
         if (!mode) mode = subRes.mode;
         if (subRes.upgraded) upgraded = true;
+      } else if (!error && subRes.error) {
+        error = subRes.error;
       }
     }
     // 将旧软链升级为实体克隆目录时，顺带清理子包下可能残留的旧构建缓存
@@ -877,7 +1005,7 @@ async function linkSharedNodeModules(mainRepoRoot, wtPath, modsName = '', option
   if (count > 0 || pathEntryExists(wtModules)) {
     ensureExcludeNodeModules(mainRepoRoot, modsName);
   }
-  return { count, mode, upgraded };
+  return { count, mode, upgraded, error };
 }
 
 function unlinkOnlySymlinksInWorktree(wtPath, modsName = '') {
@@ -955,15 +1083,17 @@ async function cleanupWorktreeDepsAndLinks(wtPath, mainRepoRoot, modsName = '') 
 }
 
 async function resolveWorktreeGitDir(wtPath) {
+  const fast = readGitDirSyncFast(wtPath);
+  if (fast) return fast;
   const { stdout } = await runGit(wtPath, ['rev-parse', '--git-dir']).catch(() => ({ stdout: '' }));
   const raw = stdout.trim();
   if (!raw) return '';
   return isAbsolute(raw) ? raw : join(wtPath, raw);
 }
 
-async function readWorktreeConflictMeta(wtPath) {
+async function readWorktreeConflictMeta(wtPath, knownGitDir = '') {
   try {
-    const gd = await resolveWorktreeGitDir(wtPath);
+    const gd = knownGitDir || await resolveWorktreeGitDir(wtPath);
     if (!gd) return null;
     const f = join(gd, 'gb-conflict-target.json');
     if (!existsSync(f)) return null;
@@ -993,11 +1123,35 @@ async function detectMainBaseRef(mainRoot) {
   return { ref: '', hash: '' };
 }
 
+let projectsCache = { ts: 0, projects: [] };
+function invalidateProjectsCache() {
+  projectsCache = { ts: 0, projects: [] };
+}
+
+async function listProjectsCached(force = false) {
+  const now = Date.now();
+  if (!force && projectsCache.projects.length && now - projectsCache.ts < 15000) {
+    return projectsCache.projects;
+  }
+  const { projectIds = [] } = await callAntigravityLs('exa.language_server_pb.LanguageServerService/ListProjects', {});
+  const validIds = projectIds.filter((id) => id && id !== 'default-cli-project' && id !== 'outside-of-project');
+  let projects = [];
+  if (validIds.length) {
+    const res = await callAntigravityLs('exa.language_server_pb.LanguageServerService/ReadProjects', { ids: validIds });
+    projects = Array.isArray(res?.projects) ? res.projects : [];
+  }
+  projectsCache = { ts: Date.now(), projects };
+  return projects;
+}
+
 async function callAntigravityLs(methodPath, payload = {}) {
   const lsAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
   const csrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
   if (!lsAddr || !csrf) {
     throw new Error('未检测到 Antigravity 服务环境');
+  }
+  if (/(?:CreateProject|UpdateProject|DeleteProject)$/.test(methodPath)) {
+    invalidateProjectsCache();
   }
   const url = `http://${lsAddr}/${methodPath.replace(/^\/+/, '')}`;
   const res = await fetch(url, {
@@ -1079,12 +1233,10 @@ async function ensureConversationForWorkspace(wtPath, titleHint = '', forceNew =
     expectedProjName = `${parentName}/${folderName}`;
   }
 
-  const { projectIds = [] } = await callAntigravityLs('exa.language_server_pb.LanguageServerService/ListProjects', {});
-  const validIds = projectIds.filter((id) => id && id !== 'default-cli-project' && id !== 'outside-of-project');
+  const projects = await listProjectsCached();
   let projectId = '';
 
-  if (validIds.length) {
-    const { projects = [] } = await callAntigravityLs('exa.language_server_pb.LanguageServerService/ReadProjects', { ids: validIds });
+  if (projects.length) {
     for (const proj of projects) {
       const resources = proj?.projectResources?.resources || [];
       for (const r of resources) {
@@ -1274,22 +1426,57 @@ async function deleteWorkspaceProjectAndConversations(wtPath, mainRepoRoot) {
   return { deletedProjectIds, deletedConversationIds };
 }
 
+async function getSubmoduleEntries(repoRoot) {
+  if (!existsSync(join(repoRoot, '.gitmodules'))) return [];
+  try {
+    const { stdout } = await runGit(repoRoot, [
+      'config',
+      '--file',
+      '.gitmodules',
+      '--get-regexp',
+      '^submodule\\..*\\.path$',
+    ]);
+    return stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const m = line.match(/^submodule\.(.+?)\.path\s+(.+)$/);
+        return m ? { name: m[1].trim(), path: m[2].trim() } : null;
+      })
+      .filter((item) => item && item.path);
+  } catch {
+    return [];
+  }
+}
+
+function isDirNonEmpty(dirPath) {
+  try {
+    return existsSync(dirPath) && readdirSync(dirPath).some((n) => n !== '.git');
+  } catch {
+    return false;
+  }
+}
+
 async function initWorktreeSubmodules(mainRepoRoot, wtPath) {
-  const subPaths = await getSubmodulePaths(mainRepoRoot);
-  if (!subPaths.length) return;
-  for (const subPath of subPaths) {
+  const entries = await getSubmoduleEntries(mainRepoRoot);
+  if (!entries.length) return;
+  for (const { name: subName, path: subPath } of entries) {
     const mainSub = join(mainRepoRoot, subPath);
+    const wtSub = join(wtPath, subPath);
+    const mainSubGitUrl = mainSub.replace(/\\/g, '/');
     if (existsSync(join(mainSub, '.git'))) {
+      // 优先使用本地主仓库子模块克隆（Windows Git 2.38+ 必须显式允许 file 协议，且避免 60s 远端超时）
       try {
-        await runGit(wtPath, ['-c', 'checkout.workers=0', 'submodule', 'update', '--init', '--reference', mainSub, '--', subPath], 60000);
-        continue;
+        await runGit(wtPath, ['-c', 'protocol.file.allow=always', '-c', 'checkout.workers=0', '-c', `submodule.${subName}.url=${mainSubGitUrl}`, 'submodule', 'update', '--init', '--', subPath], 60000);
+        if (isDirNonEmpty(wtSub)) continue;
       } catch {}
       try {
-        await runGit(wtPath, ['-c', 'checkout.workers=0', '-c', `submodule.${subPath}.url=${mainSub}`, 'submodule', 'update', '--init', '--', subPath], 60000);
-        continue;
+        await runGit(wtPath, ['-c', 'protocol.file.allow=always', '-c', 'checkout.workers=0', 'submodule', 'update', '--init', '--reference', mainSubGitUrl, '--', subPath], 60000);
+        if (isDirNonEmpty(wtSub)) continue;
       } catch {}
     }
-    await runGit(wtPath, ['-c', 'checkout.workers=0', 'submodule', 'update', '--init', '--', subPath], 60000).catch(() => {});
+    await runGit(wtPath, ['-c', 'protocol.file.allow=always', '-c', 'checkout.workers=0', 'submodule', 'update', '--init', '--', subPath], 60000).catch(() => {});
   }
 }
 
@@ -1569,7 +1756,12 @@ function parseWorktreePorcelain(stdout) {
   return items;
 }
 
-async function getWorktreesState(repoRoot) {
+async function getWorktreesBasic(repoRoot) {
+  const { stdout } = await runGit(repoRoot, ['worktree', 'list', '--porcelain']).catch(() => ({ stdout: '' }));
+  return parseWorktreePorcelain(stdout);
+}
+
+async function getWorktreesState(repoRoot, opts = {}) {
   const { stdout } = await runGit(repoRoot, ['worktree', 'list', '--porcelain']).catch(() => ({ stdout: '' }));
   const rawList = parseWorktreePorcelain(stdout);
   if (!rawList.length) return [];
@@ -1583,11 +1775,15 @@ async function getWorktreesState(repoRoot) {
     ensureExcludeNodeModules(mainRoot);
   }
 
-  const mainBase = await detectMainBaseRef(mainRoot);
+  const mainBase = opts.mainBase?.ref ? opts.mainBase : await detectMainBaseRef(mainRoot);
+  const remoteShortSet = opts.remoteShortSet instanceof Set ? opts.remoteShortSet : null;
+  const isSilentPoll = Boolean(opts.isSilentPoll);
   const activeNorm = resolve(repoRoot);
   const results = await Promise.all(
     rawList.map(async (wt) => {
       const exists = existsSync(wt.path);
+      const isActive = samePath(wt.path, activeNorm);
+      const wtKey = wtPathKey(wt.path);
       let statusInfo = { ahead: 0, behind: 0, upstream: '', changesCount: 0, conflictsCount: 0 };
       let shortHash = wt.head ? wt.head.slice(0, 7) : '';
       let relTime = '';
@@ -1597,51 +1793,99 @@ async function getWorktreesState(repoRoot) {
       let isMerging = false;
       let hasRemote = false;
       let conflictTarget = null;
+      let remoteTempBranch = '';
       if (exists) {
-        const [stRes, logRes, gitDirAbs, cMeta] = await Promise.all([
-          runGit(wt.path, ['status', '--porcelain=v1', '-b', '-uall']).catch(() => ({ stdout: '' })),
-          runGit(wt.path, ['log', '-1', '--format=%h\t%cr\t%s']).catch(() => ({ stdout: '' })),
-          resolveWorktreeGitDir(wt.path),
-          wt.isMain ? Promise.resolve(null) : readWorktreeConflictMeta(wt.path),
-        ]);
-        const st = refineConflictStatus(wt.path, parseGitStatusOutput(stRes.stdout));
-        statusInfo = {
-          ahead: st.ahead,
-          behind: st.behind,
-          upstream: st.upstream,
-          changesCount: st.files.length,
-          conflictsCount: st.conflictFiles.length,
-        };
-        const [h, rt, ...subj] = (logRes.stdout || '').trim().split('\t');
-        if (h) shortHash = h;
-        relTime = rt || '';
-        subject = subj.join('\t') || '';
-        isMerging = Boolean(gitDirAbs && existsSync(join(gitDirAbs, 'MERGE_HEAD')));
-        conflictTarget = cMeta;
+        const cachedOther = !isActive && isSilentPoll ? worktreeOtherCache.get(wtKey) : null;
+        if (cachedOther && Date.now() - cachedOther.ts < SILENT_POLL_CACHE_TTL_MS && cachedOther.head === wt.head && cachedOther.branch === wt.branch) {
+          statusInfo = cachedOther.statusInfo;
+          shortHash = cachedOther.shortHash;
+          relTime = cachedOther.relTime;
+          subject = cachedOther.subject;
+          unpushedCount = cachedOther.unpushedCount;
+          isMergedToMain = cachedOther.isMergedToMain;
+          isMerging = cachedOther.isMerging;
+          hasRemote = cachedOther.hasRemote;
+          conflictTarget = cachedOther.conflictTarget;
+          remoteTempBranch = cachedOther.remoteTempBranch;
+        } else {
+          const gitDirAbs = (isActive && opts.activeGitDirAbs) ? opts.activeGitDirAbs : await resolveWorktreeGitDir(wt.path);
+          const [st, logInfo, cMeta] = await Promise.all([
+            (isActive && opts.activeStatusObj)
+              ? Promise.resolve(opts.activeStatusObj)
+              : runGit(wt.path, ['status', '--porcelain=v1', '-b', '-unormal'])
+                  .then((r) => refineConflictStatus(wt.path, parseGitStatusOutput(r.stdout)))
+                  .catch(() => ({ ahead: 0, behind: 0, upstream: '', files: [], conflictFiles: [] })),
+            (isActive && opts.activeFirstCommit)
+              ? Promise.resolve(opts.activeFirstCommit)
+              : runGit(wt.path, ['log', '-1', '--format=%h\t%cr\t%s'])
+                  .then((r) => {
+                    const [h, rt, ...subj] = (r.stdout || '').trim().split('\t');
+                    return { h: h || '', rt: rt || '', subj: subj.join('\t') || '' };
+                  })
+                  .catch(() => ({ h: '', rt: '', subj: '' })),
+            wt.isMain ? Promise.resolve(null) : readWorktreeConflictMeta(wt.path, gitDirAbs),
+          ]);
+          statusInfo = {
+            ahead: st.ahead,
+            behind: st.behind,
+            upstream: st.upstream,
+            changesCount: st.files.length,
+            conflictsCount: st.conflictFiles.length,
+          };
+          if (logInfo.h) shortHash = logInfo.h;
+          relTime = logInfo.rt || '';
+          subject = logInfo.subj || '';
+          isMerging = Boolean(gitDirAbs && existsSync(join(gitDirAbs, 'MERGE_HEAD')));
+          conflictTarget = cMeta;
 
-        let remoteTempBranch = '';
-        if (!wt.isMain && wt.detached && cMeta?.targetEnv) {
-          const tempName = basename(wt.path);
-          const hasTempRemote = await runGit(mainRoot, ['show-ref', '--verify', '--quiet', `refs/remotes/origin/${tempName}`])
-            .then(() => true)
-            .catch(() => false);
-          if (hasTempRemote) remoteTempBranch = tempName;
-        }
-
-        if (!wt.isMain && !wt.detached && wt.branch) {
-          hasRemote = Boolean(st.upstream) || await runGit(mainRoot, ['show-ref', '--verify', '--quiet', `refs/remotes/origin/${wt.branch}`])
-            .then(() => true)
-            .catch(() => false);
-          if (st.upstream) {
-            unpushedCount = st.ahead;
-          } else if (mainBase.ref) {
-            const cntRes = await runGit(wt.path, ['rev-list', '--count', `${mainBase.ref}..HEAD`]).catch(() => ({ stdout: '0' }));
-            unpushedCount = Number(cntRes.stdout.trim()) || 0;
+          if (!wt.isMain && wt.detached && cMeta?.targetEnv) {
+            const tempName = basename(wt.path);
+            const hasTempRemote = remoteShortSet
+              ? remoteShortSet.has(`origin/${tempName}`)
+              : await runGit(mainRoot, ['show-ref', '--verify', '--quiet', `refs/remotes/origin/${tempName}`]).then(() => true).catch(() => false);
+            if (hasTempRemote) remoteTempBranch = tempName;
           }
-          if (mainBase.ref && mainBase.hash && wt.head && wt.head !== mainBase.hash && !PROTECTED_REMOTE_BRANCHES.has(wt.branch)) {
-            isMergedToMain = await runGit(wt.path, ['merge-base', '--is-ancestor', 'HEAD', mainBase.ref])
-              .then(() => true)
-              .catch(() => false);
+
+          if (!wt.isMain && !wt.detached && wt.branch) {
+            hasRemote = Boolean(st.upstream) || (remoteShortSet
+              ? remoteShortSet.has(`origin/${wt.branch}`)
+              : await runGit(mainRoot, ['show-ref', '--verify', '--quiet', `refs/remotes/origin/${wt.branch}`]).then(() => true).catch(() => false));
+            const extraTasks = [];
+            if (st.upstream) {
+              unpushedCount = st.ahead;
+            } else if (mainBase.ref) {
+              extraTasks.push(
+                runGit(wt.path, ['rev-list', '--count', `${mainBase.ref}..HEAD`])
+                  .then((cntRes) => { unpushedCount = Number(cntRes.stdout.trim()) || 0; })
+                  .catch(() => {})
+              );
+            }
+            if (mainBase.ref && mainBase.hash && wt.head && wt.head.slice(0, mainBase.hash.length) !== mainBase.hash && !PROTECTED_REMOTE_BRANCHES.has(wt.branch)) {
+              extraTasks.push(
+                runGit(wt.path, ['merge-base', '--is-ancestor', 'HEAD', mainBase.ref])
+                  .then(() => { isMergedToMain = true; })
+                  .catch(() => {})
+              );
+            }
+            if (extraTasks.length) await Promise.all(extraTasks);
+          }
+
+          if (!isActive) {
+            worktreeOtherCache.set(wtKey, {
+              ts: Date.now(),
+              head: wt.head,
+              branch: wt.branch,
+              statusInfo,
+              shortHash,
+              relTime,
+              subject,
+              unpushedCount,
+              isMergedToMain,
+              isMerging,
+              hasRemote,
+              conflictTarget,
+              remoteTempBranch,
+            });
           }
         }
       }
@@ -1673,20 +1917,20 @@ async function getWorktreesState(repoRoot) {
         ...wt,
         name: basename(wt.path),
         exists,
-        isActive: samePath(wt.path, activeNorm),
+        isActive,
         shortHash,
         relTime,
         subject,
         hasNodeModules,
         isNodeModulesSymlink,
         nodeModulesMode,
-        depsCloning: activeDepsClones.has(wtPathKey(wt.path)),
+        depsCloning: activeDepsClones.has(wtKey),
         unpushedCount,
         isMergedToMain,
         isMerging,
         hasRemote,
         conflictTarget,
-        remoteTempBranch: typeof remoteTempBranch === 'string' ? remoteTempBranch : '',
+        remoteTempBranch,
         ...statusInfo,
       };
     })
@@ -1694,38 +1938,23 @@ async function getWorktreesState(repoRoot) {
   return results;
 }
 
-async function getRepoState(workspaceInput, prevEtag = '') {
+async function getRepoState(workspaceInput, prevEtag = '', opts = {}) {
   const repoRoot = await resolveRepoRoot(workspaceInput);
   const repoName = basename(repoRoot);
+  const isSilentPoll = Boolean(prevEtag);
+  const useOtherCache = Boolean(isSilentPoll || opts.reuseOtherCache);
 
   const [
-    gitDirRes,
-    headBranchRes,
-    headHashRes,
+    headInfo,
     statusRes,
-    localRes,
-    remoteRes,
+    refsInfo,
     stashRes,
     logRes,
     submodulesRaw,
-    worktrees,
   ] = await Promise.all([
-    runGit(repoRoot, ['rev-parse', '--git-dir']).catch(() => ({ stdout: '.git' })),
-    runGit(repoRoot, ['branch', '--show-current']).catch(() => ({ stdout: '' })),
-    runGit(repoRoot, ['rev-parse', '--short', 'HEAD']).catch(() => ({ stdout: '' })),
+    readHeadAndGitDir(repoRoot),
     runGit(repoRoot, ['status', '--porcelain=v1', '-b', '-uall']).catch(() => ({ stdout: '' })),
-    runGit(repoRoot, [
-      'for-each-ref',
-      '--sort=-committerdate',
-      '--format=%(refname:short)\t%(objectname:short)\t%(committerdate:relative)\t%(upstream:short)\t%(upstream:track)\t%(HEAD)\t%(subject)',
-      'refs/heads',
-    ]).catch(() => ({ stdout: '' })),
-    runGit(repoRoot, [
-      'for-each-ref',
-      '--sort=-committerdate',
-      '--format=%(refname:short)\t%(objectname:short)\t%(committerdate:relative)\t%(subject)',
-      'refs/remotes',
-    ]).catch(() => ({ stdout: '' })),
+    readAllRefsOnce(repoRoot),
     runGit(repoRoot, [
       'stash',
       'list',
@@ -1737,12 +1966,10 @@ async function getRepoState(workspaceInput, prevEtag = '') {
       '12',
       '--format=%h\t%cr\t%an\t%s',
     ]).catch(() => ({ stdout: '' })),
-    getSubmodulesState(repoRoot),
-    getWorktreesState(repoRoot),
+    getSubmodulesState(repoRoot, { isSilentPoll: useOtherCache }),
   ]);
 
-  const gitDirRaw = gitDirRes.stdout.trim() || '.git';
-  const gitDirAbs = isAbsolute(gitDirRaw) ? gitDirRaw : join(repoRoot, gitDirRaw);
+  const { gitDirAbs, headHash, currentBranch } = headInfo;
   const isMerging = existsSync(join(gitDirAbs, 'MERGE_HEAD'));
   let mergeMessage = '';
   if (isMerging && existsSync(join(gitDirAbs, 'MERGE_MSG'))) {
@@ -1752,18 +1979,31 @@ async function getRepoState(workspaceInput, prevEtag = '') {
   }
 
   const statusObj = refineConflictStatus(repoRoot, parseGitStatusOutput(statusRes.stdout));
+  const firstLogLine = String(logRes.stdout || '').split('\n')[0] || '';
+  const [fh, frt, _fau, ...fsubj] = firstLogLine.split('\t');
+  const activeFirstCommit = fh ? { h: fh, rt: frt || '', subj: fsubj.join('\t') || '' } : null;
+
+  const worktrees = await getWorktreesState(repoRoot, {
+    activeStatusObj: statusObj,
+    activeGitDirAbs: gitDirAbs,
+    activeFirstCommit,
+    remoteShortSet: refsInfo.remoteShortSet,
+    mainBase: refsInfo.mainBase,
+    isSilentPoll: useOtherCache,
+  });
+
   const hash = createHash('sha1')
     .update(repoRoot)
     .update('\0')
-    .update(headBranchRes.stdout)
+    .update(currentBranch)
     .update('\0')
-    .update(headHashRes.stdout)
+    .update(headHash)
     .update('\0')
     .update(statusRes.stdout)
     .update('\0')
-    .update(localRes.stdout)
+    .update(refsInfo.localStdout)
     .update('\0')
-    .update(String(remoteRes.stdout.length))
+    .update(String(refsInfo.remoteStdout.length))
     .update('\0')
     .update(stashRes.stdout)
     .update('\0')
@@ -1782,15 +2022,13 @@ async function getRepoState(workspaceInput, prevEtag = '') {
     return { ok: true, unchanged: true, etag };
   }
 
-  const currentBranch = headBranchRes.stdout.trim();
-  const headHash = headHashRes.stdout.trim();
   const parts = parseRepoSnapshotParts({
     currentBranch,
     headHash,
     statusObj,
     statusStdout: statusRes.stdout,
-    localStdout: localRes.stdout,
-    remoteStdout: remoteRes.stdout,
+    localStdout: refsInfo.localStdout,
+    remoteStdout: refsInfo.remoteStdout,
     stashStdout: stashRes.stdout,
     logStdout: logRes.stdout,
   });
@@ -2894,15 +3132,15 @@ app.api('/api/checkout', async (data) => {
         .then(() => true)
         .catch(() => false);
       if (exists) {
-        await runGit(repoRoot, ['checkout', localName]);
+        await runGit(repoRoot, ['-c', 'checkout.workers=0', 'checkout', localName]);
       } else {
-        await runGit(repoRoot, ['checkout', '-b', localName, '--track', branch]);
+        await runGit(repoRoot, ['-c', 'checkout.workers=0', 'checkout', '-b', localName, '--track', branch]);
       }
-      const state = await getRepoState(repoRoot);
+      const state = await getRepoState(repoRoot, '', { reuseOtherCache: true });
       return { ok: true, message: `已切换到 ${localName}`, state };
     }
-    await runGit(repoRoot, ['checkout', branch]);
-    const state = await getRepoState(repoRoot);
+    await runGit(repoRoot, ['-c', 'checkout.workers=0', 'checkout', branch]);
+    const state = await getRepoState(repoRoot, '', { reuseOtherCache: true });
     return { ok: true, message: `已切换到 ${branch}`, state };
   } catch (err) {
     return { ok: false, error: err.message };
@@ -3361,9 +3599,16 @@ app.api('/api/push', async (data) => {
   }
 }, 'POST');
 
+const submodulePathsCache = new Map();
+
 async function getSubmodulePaths(repoRoot) {
-  if (!existsSync(join(repoRoot, '.gitmodules'))) return [];
+  const gmPath = join(repoRoot, '.gitmodules');
+  if (!existsSync(gmPath)) return [];
   try {
+    const mtimeMs = statSync(gmPath).mtimeMs;
+    const key = wtPathKey(repoRoot);
+    const cached = submodulePathsCache.get(key);
+    if (cached && cached.mtimeMs === mtimeMs) return cached.paths;
     const { stdout } = await runGit(repoRoot, [
       'config',
       '--file',
@@ -3371,12 +3616,14 @@ async function getSubmodulePaths(repoRoot) {
       '--get-regexp',
       '^submodule\\..*\\.path$',
     ]);
-    return stdout
-      .split('\n')
+    const paths = stdout
+      .split(/\r?\n/)
       .map((line) => line.trim())
       .filter(Boolean)
       .map((line) => line.replace(/^submodule\..*?\.path\s+/, '').trim())
       .filter(Boolean);
+    submodulePathsCache.set(key, { mtimeMs, paths });
+    return paths;
   } catch {
     return [];
   }
@@ -4010,7 +4257,7 @@ app.api('/api/resolve-conflict', async (data) => {
 app.api('/api/worktree/create', async (data) => {
   try {
     const repoRoot = await resolveRepoRoot(data.workspace);
-    const worktrees = await getWorktreesState(repoRoot);
+    const worktrees = await getWorktreesBasic(repoRoot);
     const mainRepoRoot = worktrees[0]?.path || repoRoot;
     const mode = ['new-branch', 'existing', 'detach'].includes(data.mode) ? data.mode : 'new-branch';
     const base = String(data.base || '').trim();
@@ -4042,11 +4289,11 @@ app.api('/api/worktree/create', async (data) => {
     const wtParentDir = dirname(wtPath);
     mkdirSync(wtParentDir, { recursive: true });
 
-    // 提前并行启动 node_modules 零拷贝/硬链克隆，与 git fetch / worktree add / submodule 重叠执行（macOS 零额外耗时）
+    // macOS/Linux 提前并行启动 CoW 零拷贝克隆；Windows NTFS 硬链并发 I/O 会严重拖慢 git checkout/submodule，延后到 git 操作完成后再启动
     const mainModules = join(mainRepoRoot, 'node_modules');
     const targetWtModules = join(wtPath, 'node_modules');
     let parallelCloneJob = null;
-    if (linkDeps && existsSync(mainModules)) {
+    if (linkDeps && process.platform !== 'win32' && existsSync(mainModules)) {
       parallelCloneJob = {
         cancelled: false,
         promise: stageCloneNodeModules(mainModules, wtParentDir, targetWtModules),
@@ -4176,6 +4423,12 @@ app.api('/api/worktree/create', async (data) => {
         return { ok: false, mode: '' };
       };
 
+      if (!parallelCloneJob && existsSync(mainModules)) {
+        parallelCloneJob = {
+          cancelled: false,
+          promise: stageCloneNodeModules(mainModules, wtParentDir, targetWtModules),
+        };
+      }
       if (parallelCloneJob) {
         const raceRes = await Promise.race([
           parallelCloneJob.promise.then((staged) => ({ done: true, staged })),
@@ -4235,7 +4488,7 @@ app.api('/api/worktree/create', async (data) => {
       }).catch(() => null);
     }
 
-    const state = await getRepoState(repoRoot);
+    const state = await getRepoState(repoRoot, '', { reuseOtherCache: true });
     const depsTip = depsRes.cloningInBackground
       ? '（正在后台零拷贝/硬链克隆 node_modules）'
       : depsRes.count > 0
@@ -4500,12 +4753,43 @@ app.api('/api/worktree/clean-merged', async (data) => {
 app.api('/api/worktree/link-deps', async (data) => {
   try {
     const repoRoot = await resolveRepoRoot(data.workspace);
-    const worktrees = await getWorktreesState(repoRoot);
+    const worktrees = await getWorktreesBasic(repoRoot);
     const mainRepoRoot = worktrees[0]?.path || repoRoot;
     const wtPath = String(data.worktreePath || '').trim();
     if (!wtPath || !existsSync(wtPath)) return { ok: false, error: '工作树目录不存在' };
     const modsName = detectMrModsName(mainRepoRoot, []);
-    const depsRes = await linkSharedNodeModules(mainRepoRoot, wtPath, modsName, { upgradeSymlink: true });
+    const wtKey = wtPathKey(wtPath);
+    if (activeDepsClones.has(wtKey)) {
+      return { ok: true, cloningInBackground: true, message: '该工作树正在后台克隆依赖，请稍候' };
+    }
+
+    const jobRef = { cancelled: false };
+    const workPromise = linkSharedNodeModules(mainRepoRoot, wtPath, modsName, { upgradeSymlink: true });
+    const raceRes = await Promise.race([
+      workPromise.then((depsRes) => ({ done: true, depsRes })),
+      new Promise((r) => setTimeout(() => r({ done: false }), 1500)),
+    ]);
+
+    if (!raceRes.done) {
+      activeDepsClones.set(wtKey, jobRef);
+      workPromise
+        .catch(() => {})
+        .finally(() => {
+          if (activeDepsClones.get(wtKey) === jobRef) activeDepsClones.delete(wtKey);
+        });
+      const state = await getRepoState(repoRoot);
+      return {
+        ok: true,
+        cloningInBackground: true,
+        message: '正在后台零拷贝/硬链克隆 node_modules，完成后自动更新状态',
+        state,
+      };
+    }
+
+    const depsRes = raceRes.depsRes;
+    if (depsRes.count === 0 && depsRes.error) {
+      return { ok: false, error: depsRes.error };
+    }
     const state = await getRepoState(repoRoot);
     let msg = '未执行克隆（主仓库无依赖或目标已是实体目录）';
     if (depsRes.count > 0) {
@@ -4557,7 +4841,7 @@ app.api('/api/worktree/session', async (data) => {
     }
     const branch = String(data.branch || '').trim();
     const forceNew = Boolean(data.forceNew);
-    const worktrees = await getWorktreesState(wtPath).catch(() => []);
+    const worktrees = await getWorktreesBasic(wtPath).catch(() => []);
     const mainRepoRoot = worktrees[0]?.path || inferMainRepoFromWorktreePath(wtPath) || wtPath;
     const isMain = samePath(wtPath, mainRepoRoot);
     const cMeta = isMain ? null : await readWorktreeConflictMeta(wtPath).catch(() => null);

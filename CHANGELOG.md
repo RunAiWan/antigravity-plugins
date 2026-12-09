@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## v1.4.22 (2026-12-09)
+- 深度优化 Windows 分支切换/工作树创建速度并修复子模块初始化、转克隆与悬浮终端滚动
+
 ## v1.4.21 (2026-12-09)
 - use unsigned buffer for Windows ConPTY ReadFile to fix crash on non-ASCII/UTF-8 output
 

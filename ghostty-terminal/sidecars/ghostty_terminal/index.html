@@ -321,6 +321,29 @@
       display: block;
     }
 
+    .gt-term-pane > .xterm {
+      width: 100%;
+      height: 100%;
+    }
+
+    .gt-term-pane .xterm-viewport::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+
+    .gt-term-pane .xterm-viewport::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    .gt-term-pane .xterm-viewport::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.22);
+      border-radius: 4px;
+    }
+
+    .gt-term-pane .xterm-viewport::-webkit-scrollbar-thumb:hover {
+      background: rgba(255, 255, 255, 0.38);
+    }
+
     .gt-toast {
       position: fixed;
       right: 12px;
@@ -567,6 +590,7 @@
       const TerminalCtor = window.Terminal;
       const FitAddonCtor = window.FitAddon?.FitAddon || window.FitAddon;
 
+      const isWinClient = /Windows/i.test(navigator.userAgent || '');
       const term = new TerminalCtor({
         cursorBlink: true,
         cursorStyle: 'bar',
@@ -574,6 +598,7 @@
         fontSize: 13,
         lineHeight: 1.25,
         scrollback: 5000,
+        ...(isWinClient ? { windowsPty: { backend: 'conpty' } } : {}),
         theme: {
           background: '#1e1e2e',
           foreground: '#cdd6f4',
@@ -700,8 +725,53 @@
         }, 0);
       });
 
+      // Windows Electron / iframe 下部分场景原生 wheel 未驱动 .xterm-viewport，检测未滚动时兜底调用 term.scrollLines
+      let wheelRemainder = 0;
+      paneEl.addEventListener('wheel', (ev) => {
+        if (tab.disposed || !ev.deltaY) return;
+        if (term.buffer?.active?.type !== 'normal') return;
+        if (paneEl.querySelector('.xterm.enable-mouse-events')) return;
+        if ((term.buffer?.active?.baseY || 0) <= 0) return;
+
+        const viewport = paneEl.querySelector('.xterm-viewport');
+        if (!viewport) return;
+        const prevTop = viewport.scrollTop;
+        const atTop = prevTop <= 0 && ev.deltaY < 0;
+        const atBottom = prevTop + viewport.clientHeight >= viewport.scrollHeight - 2 && ev.deltaY > 0;
+        if (atTop || atBottom) return;
+
+        let lineDelta = 0;
+        if (ev.deltaMode === 1) {
+          lineDelta = ev.deltaY;
+        } else if (ev.deltaMode === 2) {
+          lineDelta = ev.deltaY * Math.max(1, term.rows - 1);
+        } else {
+          wheelRemainder += ev.deltaY / 22;
+          lineDelta = wheelRemainder >= 0 ? Math.floor(wheelRemainder) : Math.ceil(wheelRemainder);
+          wheelRemainder -= lineDelta;
+        }
+        if (!lineDelta) return;
+
+        requestAnimationFrame(() => {
+          if (tab.disposed) return;
+          if (viewport.scrollTop === prevTop) {
+            term.scrollLines(lineDelta);
+          }
+        });
+      }, { passive: true });
+
       term.attachCustomKeyEventHandler((ev) => {
         if (ev.type !== 'keydown') return true;
+        if (ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+          if (ev.key === 'PageUp') {
+            term.scrollPages(-1);
+            return false;
+          }
+          if (ev.key === 'PageDown') {
+            term.scrollPages(1);
+            return false;
+          }
+        }
         const isCopyShortcut = (ev.metaKey && !ev.ctrlKey && !ev.altKey && ev.key.toLowerCase() === 'c') ||
           (!ev.metaKey && ev.ctrlKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === 'c');
         if (isCopyShortcut && term.hasSelection()) {

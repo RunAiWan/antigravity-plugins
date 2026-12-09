@@ -6130,6 +6130,10 @@
               workspace: targetWs,
               worktreePath: btn.dataset.wtPath || '',
             });
+            if (res?.ok && res.cloningInBackground) {
+              setTimeout(() => loadState(false), 3000);
+              setTimeout(() => loadState(false), 8000);
+            }
           } else if (act === 'wt-confirm-remove') {
             const wtPath = btn.dataset.wtPath || '';
             const isForce = btn.dataset.force === '1';
@@ -6592,13 +6596,6 @@
       if (e.key === 'Escape') toggleWtForm(false);
     });
 
-    // Auto silent polling every 2.5s when visible + instant refresh on focus
-    setInterval(() => loadState(true), 2500);
-    window.addEventListener('focus', () => loadState(true));
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') loadState(true);
-    });
-
     // Instant floating tooltip for all [data-tip] and button[title]
     (function initTooltips() {
       const tipEl = $('gbTooltip');
@@ -6704,8 +6701,8 @@
       syncFromHostWorkspaces(uris);
     });
 
-    // Auto-refresh: silent ETag polling (3s) + instant refresh on window focus / tab visible
-    setInterval(() => loadState(true), 3000);
+    // Auto-refresh: single adaptive ETag polling (Windows 6s / macOS 3s) + instant refresh on window focus / tab visible
+    setInterval(() => loadState(true), isWinPlatform() ? 6000 : 3000);
     window.addEventListener('focus', () => loadState(true));
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
