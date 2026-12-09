@@ -5289,8 +5289,8 @@ app.api('/api/plugin/check-update', async (data) => {
 
 app.api('/api/plugin/apply-update', async () => {
   const repoDir = join(homedir(), '.antigravity-plugins');
-  const winCmd = '$d="$HOME\\.antigravity-plugins"; if(Test-Path "$d\\.git"){git -C $d pull}else{git clone https://github.com/RunAiWan/antigravity-plugins.git $d}; node "$d\\install.mjs"';
-  const unixCmd = 'd="$HOME/.antigravity-plugins"; if [ -d "$d/.git" ]; then git -C "$d" pull; else rm -rf "$d" && git clone https://github.com/RunAiWan/antigravity-plugins.git "$d"; fi && node "$d/install.mjs"';
+  const winCmd = 'irm https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/install.ps1 | iex';
+  const unixCmd = 'curl -fsSL https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/install.sh | sh';
   const fallbackCmd = process.platform === 'win32' ? winCmd : unixCmd;
   try {
     await new Promise((resolvePromise, rejectPromise) => {
