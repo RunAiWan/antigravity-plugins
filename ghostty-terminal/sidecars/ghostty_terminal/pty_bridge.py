@@ -142,6 +142,7 @@ def run_windows_conpty(cwd, cols, rows):
     PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE = 0x00020016
     EXTENDED_STARTUPINFO_PRESENT = 0x00080000
     CREATE_UNICODE_ENVIRONMENT = 0x00000400
+    STARTF_USESTDHANDLES = 0x00000100
     STILL_ACTIVE = 259
 
     kernel32.CreatePipe.argtypes = [ctypes.POINTER(HANDLE), ctypes.POINTER(HANDLE), LPVOID, DWORD]
@@ -219,11 +220,25 @@ def run_windows_conpty(cwd, cols, rows):
 
     si = STARTUPINFOEXW()
     si.StartupInfo.cb = ctypes.sizeof(STARTUPINFOEXW)
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES
+    si.StartupInfo.hStdInput = None
+    si.StartupInfo.hStdOutput = None
+    si.StartupInfo.hStdError = None
     si.lpAttributeList = ctypes.cast(attr_buf, LPVOID)
     pi = PROCESS_INFORMATION()
 
     shell = pick_windows_shell()
-    cmd_buf = ctypes.create_unicode_buffer(f'"{shell}"' + (" -NoLogo" if "powershell" in shell.lower() or "pwsh" in shell.lower() else ""))
+    shell_lower = shell.lower()
+    if "powershell" in shell_lower or "pwsh" in shell_lower:
+        init_cmd = (
+            "[Console]::InputEncoding=[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);"
+            "$OutputEncoding=[System.Text.UTF8Encoding]::new($false);"
+            "chcp 65001 > $null"
+        )
+        cmd_str = f'"{shell}" -NoLogo -NoExit -Command "{init_cmd}"'
+    else:
+        cmd_str = f'"{shell}" /K chcp 65001 >nul'
+    cmd_buf = ctypes.create_unicode_buffer(cmd_str)
     ok = kernel32.CreateProcessW(
         None,
         cmd_buf,
@@ -327,7 +342,16 @@ def run_windows_conpty(cwd, cols, rows):
 
 def run_windows_pipe_fallback(cwd):
     shell = pick_windows_shell()
-    args = [shell, "-NoLogo"] if ("powershell" in shell.lower() or "pwsh" in shell.lower()) else [shell]
+    shell_lower = shell.lower()
+    if "powershell" in shell_lower or "pwsh" in shell_lower:
+        init_cmd = (
+            "[Console]::InputEncoding=[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);"
+            "$OutputEncoding=[System.Text.UTF8Encoding]::new($false);"
+            "chcp 65001 > $null"
+        )
+        args = [shell, "-NoLogo", "-NoExit", "-Command", init_cmd]
+    else:
+        args = [shell, "/K", "chcp 65001 >nul"]
     proc = subprocess.Popen(
         args,
         stdin=subprocess.PIPE,
@@ -387,6 +411,13 @@ def run_windows_pipe_fallback(cwd):
 
 
 def main():
+    if os.name == "nt":
+        for stream in (sys.stdin, sys.stdout, sys.stderr):
+            try:
+                if hasattr(stream, "reconfigure"):
+                    stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     cwd = sys.argv[1] if len(sys.argv) > 1 and os.path.isdir(sys.argv[1]) else os.path.expanduser("~")
     cols = int(sys.argv[2]) if len(sys.argv) > 2 else 80
     rows = int(sys.argv[3]) if len(sys.argv) > 3 else 24

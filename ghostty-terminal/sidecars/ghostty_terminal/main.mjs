@@ -254,7 +254,12 @@ async function createSession({ workspace, conversationId, cols = 80, rows = 24 }
 
   const proc = spawn(findPythonBin(), [PTY_BRIDGE_PATH, cwd, String(cols), String(rows)], {
     stdio: ['pipe', 'pipe', 'pipe'],
-    env: { ...process.env },
+    windowsHide: true,
+    env: {
+      ...process.env,
+      PYTHONUTF8: '1',
+      PYTHONIOENCODING: 'utf-8',
+    },
   });
 
   const session = {

@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## v1.4.19 (2026-12-09)
+- isolate ConPTY stdio handles and enforce UTF-8 encoding on Windows
+
 ## v1.4.18 (2026-12-09)
 - exempt .gb-modal-mask from global .hidden display:none !important so modal transitions play smoothly
 
