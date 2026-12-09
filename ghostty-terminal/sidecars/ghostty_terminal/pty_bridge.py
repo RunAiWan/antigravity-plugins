@@ -88,6 +88,10 @@ def pick_windows_shell():
     return os.environ.get("COMSPEC") or "cmd.exe"
 
 
+class ConPTYInitError(OSError):
+    pass
+
+
 def run_windows_conpty(cwd, cols, rows):
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
@@ -179,11 +183,11 @@ def run_windows_conpty(cwd, cols, rows):
     in_read, in_write = HANDLE(), HANDLE()
     out_read, out_write = HANDLE(), HANDLE()
     if not kernel32.CreatePipe(ctypes.byref(in_read), ctypes.byref(in_write), None, 0):
-        raise OSError("CreatePipe(in) failed")
+        raise ConPTYInitError("CreatePipe(in) failed")
     if not kernel32.CreatePipe(ctypes.byref(out_read), ctypes.byref(out_write), None, 0):
         kernel32.CloseHandle(in_read)
         kernel32.CloseHandle(in_write)
-        raise OSError("CreatePipe(out) failed")
+        raise ConPTYInitError("CreatePipe(out) failed")
 
     h_pc = HPCON()
     hr = kernel32.CreatePseudoConsole(COORD(cols, rows), in_read, out_write, 0, ctypes.byref(h_pc))
@@ -192,16 +196,16 @@ def run_windows_conpty(cwd, cols, rows):
     if hr != 0:
         kernel32.CloseHandle(in_write)
         kernel32.CloseHandle(out_read)
-        raise OSError(f"CreatePseudoConsole failed: 0x{hr & 0xffffffff:08x}")
+        raise ConPTYInitError(f"CreatePseudoConsole failed: 0x{hr & 0xffffffff:08x}")
 
     attr_size = SIZE_T(0)
     kernel32.InitializeProcThreadAttributeList(None, 1, 0, ctypes.byref(attr_size))
-    attr_buf = (ctypes.c_byte * attr_size.value)()
+    attr_buf = ctypes.create_string_buffer(attr_size.value)
     if not kernel32.InitializeProcThreadAttributeList(attr_buf, 1, 0, ctypes.byref(attr_size)):
         kernel32.ClosePseudoConsole(h_pc)
         kernel32.CloseHandle(in_write)
         kernel32.CloseHandle(out_read)
-        raise OSError("InitializeProcThreadAttributeList failed")
+        raise ConPTYInitError("InitializeProcThreadAttributeList failed")
 
     if not kernel32.UpdateProcThreadAttribute(
         attr_buf,
@@ -216,7 +220,7 @@ def run_windows_conpty(cwd, cols, rows):
         kernel32.ClosePseudoConsole(h_pc)
         kernel32.CloseHandle(in_write)
         kernel32.CloseHandle(out_read)
-        raise OSError("UpdateProcThreadAttribute failed")
+        raise ConPTYInitError("UpdateProcThreadAttribute failed")
 
     si = STARTUPINFOEXW()
     si.StartupInfo.cb = ctypes.sizeof(STARTUPINFOEXW)
@@ -258,7 +262,7 @@ def run_windows_conpty(cwd, cols, rows):
         kernel32.ClosePseudoConsole(h_pc)
         kernel32.CloseHandle(in_write)
         kernel32.CloseHandle(out_read)
-        raise OSError(f"CreateProcessW failed: {err}")
+        raise ConPTYInitError(f"CreateProcessW failed: {err}")
 
     kernel32.CloseHandle(pi.hThread)
     stop_event = threading.Event()
@@ -268,9 +272,17 @@ def run_windows_conpty(cwd, cols, rows):
         if not raw_bytes:
             return
         with write_lock:
-            buf = ctypes.create_string_buffer(raw_bytes, len(raw_bytes))
-            written = DWORD(0)
-            kernel32.WriteFile(in_write, buf, len(raw_bytes), ctypes.byref(written), None)
+            mv = memoryview(raw_bytes)
+            total = len(raw_bytes)
+            offset = 0
+            while offset < total:
+                chunk = bytes(mv[offset:])
+                buf = ctypes.create_string_buffer(chunk, len(chunk))
+                written = DWORD(0)
+                ok_w = kernel32.WriteFile(in_write, buf, len(chunk), ctypes.byref(written), None)
+                if not ok_w or written.value == 0:
+                    break
+                offset += written.value
 
     def stdin_reader():
         try:
@@ -308,13 +320,13 @@ def run_windows_conpty(cwd, cols, rows):
 
     emitter = BufferedEmitter()
     try:
-        buf = (ctypes.c_byte * 16384)()
+        buf = ctypes.create_string_buffer(16384)
         bytes_read = DWORD(0)
         while not stop_event.is_set():
             ok_read = kernel32.ReadFile(out_read, buf, 16384, ctypes.byref(bytes_read), None)
             if not ok_read or bytes_read.value == 0:
                 break
-            emitter.push(bytes(buf[: bytes_read.value]))
+            emitter.push(buf.raw[: bytes_read.value])
     finally:
         emitter.close()
         stop_event.set()
@@ -431,7 +443,7 @@ def main():
     if os.name == "nt":
         try:
             run_windows_conpty(cwd, cols, rows)
-        except Exception as exc:
+        except ConPTYInitError as exc:
             warn = f"\r\n[ghostty-terminal] ConPTY init failed ({exc}), falling back to pipe mode\r\n".encode("utf-8", errors="replace")
             emit({"type": "out", "data": base64.b64encode(warn).decode("ascii")})
             run_windows_pipe_fallback(cwd)

@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## v1.4.21 (2026-12-09)
+- use unsigned buffer for Windows ConPTY ReadFile to fix crash on non-ASCII/UTF-8 output
+
 ## v1.4.20 (2026-12-09)
 - add host-window IDE-themed diff compare modal in git-branches and fix Windows IME/Ctrl+C/PSReadLine in ghostty-terminal
 
