@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## v1.4.16 (2026-12-09)
+- add smooth sliding tab indicator and bidirectional modal/collapse transitions
+
 ## v1.4.15 (2026-12-09)
 - use opaque background for sticky model picker group header
 

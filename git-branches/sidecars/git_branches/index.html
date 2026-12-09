@@ -319,8 +319,21 @@
       align-items: center;
       justify-content: center;
       padding: 14px;
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
+      transition:
+        opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+        visibility 0s linear 0s;
     }
-    .gb-modal-mask.hidden { display: none; }
+    .gb-modal-mask.hidden {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      transition:
+        opacity 0.18s cubic-bezier(0.4, 0, 1, 1),
+        visibility 0s linear 0.18s;
+    }
     .gb-modal {
       width: 100%;
       max-width: 420px;
@@ -334,7 +347,19 @@
       display: flex;
       flex-direction: column;
       gap: 10px;
-      animation: gb-pop-in 0.14s var(--gb-ease);
+      opacity: 1;
+      transform: translateY(0) scale(1);
+      will-change: transform, opacity;
+      transition:
+        transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .gb-modal-mask.hidden .gb-modal {
+      opacity: 0;
+      transform: translateY(10px) scale(0.95);
+      transition:
+        transform 0.18s cubic-bezier(0.4, 0, 1, 1),
+        opacity 0.16s cubic-bezier(0.4, 0, 1, 1);
     }
     .gb-modal-head {
       display: flex;
@@ -350,15 +375,35 @@
       color: var(--gb-fg);
     }
     .gb-seg-tabs {
+      position: relative;
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 6px;
+      gap: 0;
       background: var(--gb-bg);
       padding: 3px;
       border-radius: var(--gb-radius-sm);
       border: 1px solid var(--gb-border);
     }
+    .gb-seg-tabs::before {
+      content: "";
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      bottom: 3px;
+      width: calc(50% - 3px);
+      background: var(--gb-primary);
+      border-radius: 4px;
+      box-shadow: 0 2px 6px rgba(32, 128, 240, 0.28);
+      transform: translateX(0);
+      transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+      pointer-events: none;
+    }
+    .gb-seg-tabs.is-custom::before {
+      transform: translateX(100%);
+    }
     .gb-seg-btn {
+      position: relative;
+      z-index: 1;
       border: none;
       background: transparent;
       color: var(--gb-muted);
@@ -366,12 +411,43 @@
       padding: 5px 8px;
       border-radius: 4px;
       cursor: pointer;
-      transition: background 0.15s, color 0.15s;
+      transition: color 0.2s cubic-bezier(0.22, 1, 0.36, 1);
     }
+    .gb-seg-btn:hover { color: var(--gb-fg); }
     .gb-seg-btn.active {
-      background: var(--gb-primary);
       color: #fff;
       font-weight: 500;
+    }
+    .gb-collapse {
+      display: grid;
+      grid-template-rows: 0fr;
+      opacity: 0;
+      transform: translateY(-4px);
+      pointer-events: none;
+      margin-top: -10px;
+      transition:
+        grid-template-rows 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+        transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+        margin-top 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .gb-collapse.open {
+      grid-template-rows: 1fr;
+      opacity: 1;
+      transform: translateY(0);
+      pointer-events: auto;
+      margin-top: 0;
+    }
+    .gb-collapse-inner {
+      min-height: 0;
+      overflow: hidden;
+      padding: 2px;
+      margin: -2px;
+    }
+    .gb-collapse-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
     }
     .gb-key-wrap {
       display: flex;
@@ -2077,45 +2153,57 @@
           <button type="button" class="gb-seg-btn" data-ai-mode="custom">自定义 API</button>
         </div>
       </div>
-      <div class="gb-hint" id="aiClaudeCodeHint">
-        自动读取本机 <code>~/.claude/settings.json</code> 中的模型列表与认证信息，并通过本机 <code>claude</code> CLI 执行。
+      <div class="gb-collapse open" id="aiClaudeCodeHint">
+        <div class="gb-collapse-inner">
+          <div class="gb-hint">
+            自动读取本机 <code>~/.claude/settings.json</code> 中的模型列表与认证信息，并通过本机 <code>claude</code> CLI 执行。
+          </div>
+        </div>
       </div>
-      <div id="aiCustomFields" class="hidden" style="display:flex;flex-direction:column;gap:8px">
-        <div class="field-row">
-          <label class="field-label" for="aiCustomProtocol">上游格式</label>
-          <select class="select" id="aiCustomProtocol">
-            <option value="anthropic">Anthropic Messages (原生)</option>
-            <option value="openai">OpenAI Chat Completions (兼容)</option>
-          </select>
-        </div>
-        <div class="field-row">
-          <label class="field-label" for="aiCustomBaseUrl">Base URL</label>
-          <input class="input" id="aiCustomBaseUrl" placeholder="https://api.anthropic.com" autocomplete="off" />
-        </div>
-        <div class="field-row">
-          <label class="field-label" for="aiCustomApiKey">API Key</label>
-          <div class="gb-key-wrap">
-            <input class="input" id="aiCustomApiKey" type="password" placeholder="输入 API Key" autocomplete="off" />
-            <button type="button" class="btn btn-xs" id="btnToggleApiKeyVis" title="显示/隐藏 API Key">👁</button>
+      <div class="gb-collapse" id="aiCustomFields">
+        <div class="gb-collapse-inner">
+          <div class="gb-collapse-stack">
+            <div class="field-row">
+              <label class="field-label" for="aiCustomProtocol">上游格式</label>
+              <select class="select" id="aiCustomProtocol">
+                <option value="anthropic">Anthropic Messages (原生)</option>
+                <option value="openai">OpenAI Chat Completions (兼容)</option>
+              </select>
+            </div>
+            <div class="field-row">
+              <label class="field-label" for="aiCustomBaseUrl">Base URL</label>
+              <input class="input" id="aiCustomBaseUrl" placeholder="https://api.anthropic.com" autocomplete="off" />
+            </div>
+            <div class="field-row">
+              <label class="field-label" for="aiCustomApiKey">API Key</label>
+              <div class="gb-key-wrap">
+                <input class="input" id="aiCustomApiKey" type="password" placeholder="输入 API Key" autocomplete="off" />
+                <button type="button" class="btn btn-xs" id="btnToggleApiKeyVis" title="显示/隐藏 API Key">👁</button>
+              </div>
+              <div class="gb-hint hidden" id="aiSavedKeyHint"></div>
+            </div>
+            <div class="gb-collapse open" id="aiCustomAuthFieldRow">
+              <div class="gb-collapse-inner">
+                <div class="field-row">
+                  <label class="field-label" for="aiCustomAuthField">认证字段</label>
+                  <select class="select" id="aiCustomAuthField">
+                    <option value="ANTHROPIC_AUTH_TOKEN">ANTHROPIC_AUTH_TOKEN（默认）</option>
+                    <option value="ANTHROPIC_API_KEY">ANTHROPIC_API_KEY</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+            <div class="field-row">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                <label class="field-label" for="aiCustomModels">模型名称（多个用英文逗号分隔）</label>
+                <button type="button" class="btn btn-xs" id="btnFetchCustomModels" title="从上游 /v1/models 获取模型列表并勾选">↓ 获取模型列表</button>
+              </div>
+              <input class="input" id="aiCustomModels" placeholder="例如：claude-sonnet-4-20250514, qwen3.8-flash" autocomplete="off" />
+            </div>
+            <div class="gb-hint">
+              仅保存在本机 <code>~/.gemini/git-branches-ai.json</code>（权限 0600），不会修改 Claude Code 配置。
+            </div>
           </div>
-          <div class="gb-hint hidden" id="aiSavedKeyHint"></div>
-        </div>
-        <div class="field-row" id="aiCustomAuthFieldRow">
-          <label class="field-label" for="aiCustomAuthField">认证字段</label>
-          <select class="select" id="aiCustomAuthField">
-            <option value="ANTHROPIC_AUTH_TOKEN">ANTHROPIC_AUTH_TOKEN（默认）</option>
-            <option value="ANTHROPIC_API_KEY">ANTHROPIC_API_KEY</option>
-          </select>
-        </div>
-        <div class="field-row">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-            <label class="field-label" for="aiCustomModels">模型名称（多个用英文逗号分隔）</label>
-            <button type="button" class="btn btn-xs" id="btnFetchCustomModels" title="从上游 /v1/models 获取模型列表并勾选">↓ 获取模型列表</button>
-          </div>
-          <input class="input" id="aiCustomModels" placeholder="例如：claude-sonnet-4-20250514, qwen3.8-flash" autocomplete="off" />
-        </div>
-        <div class="gb-hint">
-          仅保存在本机 <code>~/.gemini/git-branches-ai.json</code>（权限 0600），不会修改 Claude Code 配置。
         </div>
       </div>
       <div class="gb-modal-foot">
@@ -4402,15 +4490,15 @@
       }
 
       function syncModalUi() {
+        const isCustom = modalMode === 'custom';
+        modeTabs?.classList.toggle('is-custom', isCustom);
         modeTabs?.querySelectorAll('.gb-seg-btn').forEach((b) => {
           b.classList.toggle('active', b.dataset.aiMode === modalMode);
         });
-        const isCustom = modalMode === 'custom';
-        claudeHint?.classList.toggle('hidden', isCustom);
-        customBox?.classList.toggle('hidden', !isCustom);
-        if (customBox) customBox.style.display = isCustom ? 'flex' : 'none';
+        claudeHint?.classList.toggle('open', !isCustom);
+        customBox?.classList.toggle('open', isCustom);
         const isAnthropic = (protoEl?.value || 'anthropic') === 'anthropic';
-        authRow?.classList.toggle('hidden', !isAnthropic);
+        authRow?.classList.toggle('open', isAnthropic);
         if (baseUrlEl) {
           baseUrlEl.placeholder = isAnthropic ? 'https://api.anthropic.com' : 'https://api.openai.com/v1';
         }

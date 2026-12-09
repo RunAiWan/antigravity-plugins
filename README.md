@@ -1,6 +1,6 @@
 # Antigravity 效率插件包（Git 分支 & Worktree + 悬浮终端）
 
-> 当前版本：**`v1.4.15`** · 查看完整 [更新日志 (CHANGELOG.md)](./CHANGELOG.md) · [GitHub Releases](https://github.com/RunAiWan/antigravity-plugins/releases)
+> 当前版本：**`v1.4.16`** · 查看完整 [更新日志 (CHANGELOG.md)](./CHANGELOG.md) · [GitHub Releases](https://github.com/RunAiWan/antigravity-plugins/releases)
 
 一套面向 **Antigravity Desktop** 的零依赖增强插件，原生兼容 **macOS / Windows**，支持浅色与深色主题自适应，并内置 GitHub 新版本检测：
 
