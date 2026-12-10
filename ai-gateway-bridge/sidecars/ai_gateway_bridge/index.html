@@ -1,0 +1,1118 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AI 协议转换</title>
+<link rel="icon" href="data:," />
+<script src="/preload.js"></script>
+<style>
+  :root {
+    --agb-bg: var(--background, #141518);
+    --agb-fg: var(--foreground, #eceef2);
+    --agb-fg-soft: color-mix(in srgb, var(--agb-fg) 68%, var(--agb-bg));
+    --agb-fg-mute: color-mix(in srgb, var(--agb-fg) 48%, var(--agb-bg));
+    --agb-surface: color-mix(in srgb, var(--agb-fg) 5%, var(--agb-bg));
+    --agb-surface-2: color-mix(in srgb, var(--agb-fg) 9%, var(--agb-bg));
+    --agb-border: color-mix(in srgb, var(--agb-fg) 14%, var(--agb-bg));
+    --agb-border-strong: color-mix(in srgb, var(--agb-fg) 24%, var(--agb-bg));
+    --agb-accent: #3b82f6;
+    --agb-accent-fg: #ffffff;
+    --agb-green: #22c55e;
+    --agb-amber: #f59e0b;
+    --agb-red: #ef4444;
+    --agb-cyan: #06b6d4;
+    --agb-green-text: #4ade80;
+    --agb-blue-text: #60a5fa;
+    --agb-amber-text: #fbbf24;
+    --agb-red-text: #f87171;
+    --agb-pop-bg: color-mix(in srgb, var(--agb-fg) 9%, var(--agb-bg));
+    --agb-pop-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    --agb-radius: 8px;
+  }
+
+  :root[data-theme="light"] {
+    --agb-surface: color-mix(in srgb, var(--agb-fg) 3.5%, var(--agb-bg));
+    --agb-surface-2: color-mix(in srgb, var(--agb-fg) 7%, var(--agb-bg));
+    --agb-border: color-mix(in srgb, var(--agb-fg) 13%, var(--agb-bg));
+    --agb-border-strong: color-mix(in srgb, var(--agb-fg) 22%, var(--agb-bg));
+    --agb-accent: #2563eb;
+    --agb-green-text: #166534;
+    --agb-blue-text: #1d4ed8;
+    --agb-amber-text: #92400e;
+    --agb-red-text: #991b1b;
+    --agb-pop-bg: #ffffff;
+    --agb-pop-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    height: 100%;
+    background: var(--agb-bg);
+    color: var(--agb-fg);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", "Segoe UI Emoji", sans-serif;
+    font-size: 13px;
+    line-height: 1.45;
+    overflow: hidden;
+  }
+
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--agb-fg) 22%, transparent);
+    border-radius: 999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in srgb, var(--agb-fg) 36%, transparent);
+  }
+
+  .wrap {
+    height: 100%;
+    padding: 10px 12px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    overflow: hidden;
+  }
+
+  .card {
+    background: var(--agb-surface);
+    border: 1px solid var(--agb-border);
+    border-radius: var(--agb-radius);
+    padding: 10px 12px;
+    flex-shrink: 0;
+  }
+
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .col { display: flex; flex-direction: column; gap: 6px; }
+
+  .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--agb-fg-mute); }
+  .dot.on { background: var(--agb-green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--agb-green) 22%, transparent); }
+  .dot.err { background: var(--agb-red); }
+
+  .title { font-weight: 600; font-size: 14px; letter-spacing: -0.01em; }
+  .sub { font-size: 12px; color: var(--agb-fg-soft); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; }
+
+  .badge {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 2px 7px; border-radius: 5px; font-size: 11.5px;
+    border: 1px solid var(--agb-border);
+    background: var(--agb-surface-2);
+    color: var(--agb-fg-soft);
+    white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+  }
+  .badge-green {
+    background: color-mix(in srgb, var(--agb-green) 14%, var(--agb-bg));
+    border-color: color-mix(in srgb, var(--agb-green) 36%, var(--agb-bg));
+    color: var(--agb-green-text);
+  }
+  .badge-blue {
+    background: color-mix(in srgb, var(--agb-accent) 14%, var(--agb-bg));
+    border-color: color-mix(in srgb, var(--agb-accent) 36%, var(--agb-bg));
+    color: var(--agb-blue-text);
+  }
+  .badge-amber {
+    background: color-mix(in srgb, var(--agb-amber) 14%, var(--agb-bg));
+    border-color: color-mix(in srgb, var(--agb-amber) 38%, var(--agb-bg));
+    color: var(--agb-amber-text);
+  }
+  .badge-red {
+    background: color-mix(in srgb, var(--agb-red) 13%, var(--agb-bg));
+    border-color: color-mix(in srgb, var(--agb-red) 36%, var(--agb-bg));
+    color: var(--agb-red-text);
+  }
+  .badge-click { cursor: pointer; }
+  .badge-click:hover { border-color: var(--agb-accent); }
+
+  button {
+    font: inherit; cursor: pointer;
+    border-radius: 6px;
+    border: 1px solid var(--agb-border-strong);
+    background: var(--agb-surface-2);
+    color: var(--agb-fg);
+    padding: 4px 10px;
+    font-size: 12px;
+    transition: background .12s, border-color .12s, opacity .12s;
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    white-space: nowrap;
+  }
+  button:hover:not(:disabled) { border-color: var(--agb-accent); background: color-mix(in srgb, var(--agb-accent) 12%, var(--agb-surface-2)); }
+  button:disabled { opacity: 0.48; cursor: not-allowed; }
+  .btn-primary {
+    background: var(--agb-accent); border-color: var(--agb-accent); color: var(--agb-accent-fg); font-weight: 500;
+  }
+  .btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--agb-accent) 88%, #000); border-color: var(--agb-accent); }
+  .btn-danger {
+    background: color-mix(in srgb, var(--agb-red) 13%, var(--agb-bg));
+    border-color: color-mix(in srgb, var(--agb-red) 36%, var(--agb-bg));
+    color: var(--agb-red-text);
+  }
+  .btn-sm { padding: 3px 8px; font-size: 11.5px; }
+  .btn-green {
+    background: color-mix(in srgb, var(--agb-green) 13%, var(--agb-bg));
+    border-color: color-mix(in srgb, var(--agb-green) 36%, var(--agb-bg));
+    color: var(--agb-green-text);
+  }
+
+  .tabs {
+    display: flex; border-bottom: 1px solid var(--agb-border); gap: 2px; flex-shrink: 0;
+  }
+  .tab {
+    flex: 1; text-align: center; padding: 8px 6px; font-size: 12.5px; font-weight: 500;
+    color: var(--agb-fg-soft); background: transparent; border: none;
+    border-bottom: 2px solid transparent; border-radius: 0;
+  }
+  .tab:hover { color: var(--agb-fg); background: transparent; border-color: transparent; }
+  .tab.active { color: var(--agb-accent); border-bottom-color: var(--agb-accent); }
+
+  .panel { display: none; flex: 1; min-height: 0; flex-direction: column; gap: 10px; }
+  .panel.active { display: flex; }
+  #panelModels { overflow: hidden; }
+  #panelCcSwitch, #panelSettings { overflow-y: auto; padding-right: 2px; padding-bottom: 12px; }
+
+  .pills { display: flex; gap: 6px; flex-wrap: wrap; }
+  .pill {
+    padding: 3px 9px; border-radius: 999px; font-size: 11.5px;
+    background: var(--agb-surface); border: 1px solid var(--agb-border); color: var(--agb-fg-soft);
+  }
+  .pill.active {
+    background: color-mix(in srgb, var(--agb-accent) 18%, var(--agb-bg));
+    border-color: var(--agb-accent); color: var(--agb-fg); font-weight: 500;
+  }
+
+  input[type="text"], input[type="password"], input[type="number"], select {
+    width: 100%; padding: 6px 9px; border-radius: 6px;
+    border: 1px solid var(--agb-border-strong);
+    background: var(--agb-bg); color: var(--agb-fg);
+    font: inherit; font-size: 12.5px; outline: none;
+  }
+  select option {
+    background: var(--agb-bg);
+    color: var(--agb-fg);
+  }
+  input:focus, select:focus { border-color: var(--agb-accent); }
+  label.field-label { display: block; font-size: 12px; color: var(--agb-fg-soft); margin-bottom: 4px; font-weight: 500; }
+
+  .model-list {
+    flex: 1; min-height: 0; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 7px;
+    padding-right: 4px; padding-bottom: 6px;
+  }
+  .model-card {
+    background: var(--agb-surface); border: 1px solid var(--agb-border);
+    border-radius: 7px; padding: 8px 10px;
+    display: flex; flex-direction: column; gap: 6px;
+    flex-shrink: 0;
+  }
+  .model-id { font-weight: 600; font-size: 13px; word-break: break-all; }
+
+  .banner {
+    padding: 9px 11px; border-radius: 7px; font-size: 12px; flex-shrink: 0;
+    border: 1px solid color-mix(in srgb, var(--agb-amber) 42%, var(--agb-bg));
+    background: color-mix(in srgb, var(--agb-amber) 12%, var(--agb-bg));
+    color: var(--agb-fg); display: flex; flex-direction: column; gap: 6px;
+  }
+  .banner.err {
+    border-color: color-mix(in srgb, var(--agb-red) 45%, var(--agb-bg));
+    background: color-mix(in srgb, var(--agb-red) 12%, var(--agb-bg));
+  }
+
+  /* Searchable custom select */
+  .agb-cselect { position: relative; width: 100%; }
+  .agb-cselect-btn {
+    width: 100%; justify-content: space-between; text-align: left;
+    padding: 6px 10px; background: var(--agb-bg); border: 1px solid var(--agb-border-strong);
+    font-size: 12.5px; font-weight: 400; color: var(--agb-fg);
+  }
+  .agb-cselect-btn:hover:not(:disabled) {
+    background: var(--agb-bg);
+    border-color: var(--agb-accent);
+  }
+  .agb-cselect-btn.open {
+    border-color: var(--agb-accent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--agb-accent) 45%, transparent);
+  }
+  .agb-cselect-pop {
+    position: fixed; z-index: 200;
+    background: var(--agb-pop-bg);
+    border: 1px solid var(--agb-border-strong);
+    border-radius: 8px;
+    box-shadow: var(--agb-pop-shadow);
+    padding: 6px;
+    display: none; flex-direction: column; gap: 6px;
+  }
+  .agb-cselect-pop.open { display: flex; }
+  .agb-cselect-list {
+    max-height: 220px; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 2px;
+    padding-right: 2px;
+  }
+  .agb-cselect-item {
+    width: 100%; justify-content: space-between; text-align: left;
+    border: none; background: transparent; padding: 6px 8px; border-radius: 5px; font-size: 12.5px;
+    flex-shrink: 0;
+  }
+  .agb-cselect-item:hover, .agb-cselect-item.hi { background: var(--agb-surface-2); }
+  .agb-cselect-item.sel {
+    background: color-mix(in srgb, var(--agb-accent) 20%, var(--agb-bg));
+    color: var(--agb-fg); font-weight: 600;
+  }
+
+  .kv { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; background: var(--agb-bg); border: 1px solid var(--agb-border); border-radius: 6px; }
+  .empty { text-align: center; padding: 20px 10px; color: var(--agb-fg-mute); font-size: 12px; }
+
+  .toast {
+    position: fixed; left: 12px; right: 12px; bottom: 12px; z-index: 100;
+    padding: 9px 12px; border-radius: 7px; font-size: 12px;
+    background: var(--agb-surface-2); border: 1px solid var(--agb-border-strong);
+    color: var(--agb-fg); box-shadow: 0 6px 20px rgba(0,0,0,.35);
+    display: none; cursor: pointer; max-height: 110px; overflow-y: auto;
+  }
+  .toast.show { display: block; }
+  .toast.ok { border-color: color-mix(in srgb, var(--agb-green) 50%, var(--agb-bg)); }
+  .toast.err { border-color: color-mix(in srgb, var(--agb-red) 55%, var(--agb-bg)); }
+
+  .modal-mask {
+    position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 90;
+    display: none; align-items: center; justify-content: center; padding: 14px;
+  }
+  .modal-mask.open { display: flex; }
+  .modal-box {
+    width: 100%; max-width: 520px; max-height: 82vh; display: flex; flex-direction: column;
+    background: var(--agb-bg); border: 1px solid var(--agb-border-strong); border-radius: 10px; overflow: hidden;
+  }
+  .modal-head { padding: 10px 12px; border-bottom: 1px solid var(--agb-border); display: flex; align-items: center; justify-content: space-between; }
+  .modal-body { padding: 10px 12px; overflow-y: auto; flex: 1; }
+  pre.log-view { margin: 0; white-space: pre-wrap; word-break: break-all; font-size: 11.5px; color: var(--agb-fg-soft); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <!-- Header Status Card -->
+  <div class="card col">
+    <div class="row-between">
+      <div class="row">
+        <span id="statusDot" class="dot"></span>
+        <span class="title">AI 协议转换</span>
+        <span id="statusBadge" class="badge">检测中...</span>
+        <span id="modeBadge" class="badge" style="display:none;"></span>
+      </div>
+      <div class="row" style="gap:5px;">
+        <button id="btnToggle" class="btn-sm">启动</button>
+        <button id="btnRestart" class="btn-sm">重启</button>
+        <button id="btnLogs" class="btn-sm">日志</button>
+      </div>
+    </div>
+    <div class="row" style="gap:6px;">
+      <span id="listenBadge" class="badge badge-green mono badge-click" title="点击复制本地桥接地址">http://127.0.0.1:18910/v1</span>
+      <span id="upstreamBadge" class="badge mono" title="当前上游网关">→ -</span>
+      <span id="statsBadge" class="badge" title="本次运行请求统计">转换 0 · 透传 0</span>
+    </div>
+    <div id="errBanner" class="banner err" style="display:none;"></div>
+  </div>
+
+  <!-- Tabs -->
+  <div class="tabs">
+    <button class="tab active" data-tab="models" id="tabModels">模型与测可用</button>
+    <button class="tab" data-tab="ccswitch" id="tabCcSwitch">接入 AGY</button>
+    <button class="tab" data-tab="settings" id="tabSettings">网关配置</button>
+  </div>
+
+  <!-- Tab 1: Models & Testing -->
+  <div id="panelModels" class="panel active">
+    <div id="noKeyBanner" class="banner" style="display:none;">
+      <div><strong>尚未配置 API Key</strong>：请前往「网关配置」填写或从 CC Switch 一键导入，即可拉取模型并同步接入 AGY。</div>
+      <div><button id="btnGoSettings" class="btn-sm btn-primary">去配置</button></div>
+    </div>
+
+    <div class="row-between" style="flex-shrink:0;">
+      <div class="pills" id="filterPills">
+        <button class="pill active" data-filter="all">全部 (0)</button>
+        <button class="pill" data-filter="anthropic-bridge">协议转换 (0)</button>
+        <button class="pill" data-filter="openai-passthrough">原生透传 (0)</button>
+        <button class="pill" data-filter="ok">可用 (0)</button>
+      </div>
+    </div>
+
+    <div class="row" style="flex-shrink:0;">
+      <input id="modelSearch" type="text" placeholder="搜索模型 ID 或协议..." style="flex:1; min-width:120px;" />
+      <button id="btnBatchTest" class="btn-primary btn-sm" title="并发测试当前列表内所有模型可用性">⚡ 一键全测</button>
+      <button id="btnRefreshModels" class="btn-sm">刷新</button>
+    </div>
+
+    <div id="modelList" class="model-list">
+      <div class="empty">正在拉取上游模型列表...</div>
+    </div>
+  </div>
+
+  <!-- Tab 2: CC Switch / AGY Integration -->
+  <div id="panelCcSwitch" class="panel">
+    <div class="card col" style="gap:9px;">
+      <div class="row-between">
+        <span class="title">一键同步到 CC Switch (AGY)</span>
+        <span id="ccInstallBadge" class="badge">检测中</span>
+      </div>
+      <div class="sub">
+        将 AGY 的请求地址指向本地桥接端口，协议保持 <code>OpenAI 兼容 (Chat Completions)</code>，自动写入全部模型并满足上下文 ≥ 2×输出 规则（写入前自动备份数据库）。
+      </div>
+
+      <div id="ccFormArea" class="col" style="gap:9px;">
+        <div>
+          <label class="field-label">目标 AGY 渠道</label>
+          <select id="ccTargetSelect"></select>
+        </div>
+        <div>
+          <label class="field-label">渠道显示名称</label>
+          <input id="ccProviderName" type="text" placeholder="例如：公司网关" />
+        </div>
+        <div>
+          <label class="field-label">默认模型（支持搜索）</label>
+          <div class="agb-cselect" id="defaultModelSelect">
+            <button type="button" class="agb-cselect-btn" id="defaultModelBtn">
+              <span id="defaultModelLabel">请选择默认模型</span>
+              <span style="opacity:.6;">▾</span>
+            </button>
+            <div class="agb-cselect-pop" id="defaultModelPop">
+              <input type="text" id="defaultModelSearch" placeholder="输入模型名筛选..." />
+              <div class="agb-cselect-list" id="defaultModelList"></div>
+            </div>
+          </div>
+        </div>
+        <div class="row-between" style="margin-top:2px;">
+          <span id="ccSyncHint" class="sub">同步后若 CC Switch 正打开，重启一次即可刷新</span>
+          <button id="btnSyncCc" class="btn-primary">🚀 一键同步到 AGY</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card col" style="gap:7px;">
+      <div class="title">手动配置参数（未装 CC Switch 时使用）</div>
+      <div class="kv">
+        <span class="sub">请求地址</span>
+        <div class="row" style="gap:6px;">
+          <span id="manualUrl" class="mono">http://127.0.0.1:18910/v1</span>
+          <button id="btnCopyManualUrl" class="btn-sm">复制</button>
+        </div>
+      </div>
+      <div class="kv">
+        <span class="sub">模型协议</span>
+        <span class="mono">OpenAI 兼容 (Chat Completions)</span>
+      </div>
+      <div class="kv">
+        <span class="sub">API Key</span>
+        <span class="sub">填你原本的网关 Key 即可（桥接自动透传）</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tab 3: Gateway Settings -->
+  <div id="panelSettings" class="panel">
+    <div id="ccImportCard" class="card col" style="display:none; gap:8px;">
+      <div class="row-between">
+        <span class="title">从 CC Switch 一键导入</span>
+        <span class="badge badge-blue">免手动复制</span>
+      </div>
+      <div class="sub">检测到你本机 CC Switch 中已配置上游网关，点击即可自动读取地址与 Key：</div>
+      <div id="ccImportList" class="col" style="gap:6px;"></div>
+    </div>
+
+    <div class="card col" style="gap:9px;">
+      <div class="title">上游网关与本地端口</div>
+      <div>
+        <label class="field-label">上游网关地址（填根地址或带 /v1 均可）</label>
+        <input id="cfgUpstream" type="text" placeholder="https://your-ai-gateway.example.com" />
+      </div>
+      <div>
+        <label class="field-label">API Key <span id="cfgKeyMask" class="mono" style="margin-left:6px; opacity:.75;"></span></label>
+        <div class="row" style="gap:6px;">
+          <input id="cfgApiKey" type="password" placeholder="留空则保持当前已保存的 Key 不变" style="flex:1;" />
+          <button id="btnClearKey" class="btn-sm btn-danger" style="display:none;">清除</button>
+        </div>
+      </div>
+      <div class="row">
+        <div style="flex:1;">
+          <label class="field-label">本地监听端口</label>
+          <input id="cfgPort" type="number" min="1024" max="65535" value="18910" />
+        </div>
+        <label class="row" style="margin-top:18px; cursor:pointer; user-select:none;">
+          <input id="cfgAutoStart" type="checkbox" checked />
+          <span class="sub">随插件自动启动</span>
+        </label>
+      </div>
+      <div class="row-between" style="margin-top:4px;">
+        <span class="sub">仅保存于本机 <code>~/.ai-gateway-bridge/config.json</code></span>
+        <button id="btnSaveCfg" class="btn-primary">保存并测试连接</button>
+      </div>
+    </div>
+
+    <div class="card col" style="gap:8px;">
+      <div class="row-between">
+        <span class="title">后台运行模式</span>
+        <span id="daemonStateBadge" class="badge">随插件运行</span>
+      </div>
+      <div id="daemonHint" class="sub">
+        开启后桥接服务会独立于 Antigravity 后台常驻，关闭 Antigravity 后其它客户端仍可继续访问本地端口，并支持开机自启；随时可一键关闭卸载。
+      </div>
+      <div class="row-between" style="margin-top:2px;">
+        <span id="daemonPlatformHint" class="sub"></span>
+        <button id="btnToggleDaemon" class="btn-sm btn-primary">开启后台独立常驻</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Logs Modal -->
+<div id="logsModal" class="modal-mask">
+  <div class="modal-box">
+    <div class="modal-head">
+      <span class="title">桥接运行日志</span>
+      <div class="row" style="gap:6px;">
+        <button id="btnReloadLogs" class="btn-sm">刷新</button>
+        <button id="btnCloseLogs" class="btn-sm">关闭</button>
+      </div>
+    </div>
+    <div class="modal-body">
+      <pre id="logsContent" class="log-view">暂无日志</pre>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const state = {
+    overview: null,
+    models: [],
+    testResults: {}, // modelId -> { ok, status, latencyMs, routeMode, preview, error, errorKind, testing }
+    filter: 'all',
+    search: '',
+    batchTesting: false,
+    selectedDefaultModel: '',
+    cselectHi: -1,
+  };
+
+  let toastTimer = null;
+  function showToast(msg, type = 'ok') {
+    const el = $('toast');
+    el.textContent = msg;
+    el.className = 'toast show ' + (type === 'err' ? 'err' : 'ok');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.className = 'toast'; }, type === 'err' ? 5000 : 2800);
+  }
+  $('toast').addEventListener('click', () => { $('toast').className = 'toast'; });
+
+  async function api(url, method = 'GET', body = null) {
+    const opts = { method, headers: {} };
+    if (body !== null) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    const fetcher = (window.sidecar && typeof window.sidecar.fetch === 'function')
+      ? window.sidecar.fetch.bind(window.sidecar)
+      : window.fetch.bind(window);
+    const resp = await fetcher(url, opts);
+    const data = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+    if (!resp.ok || data?.ok === false && data?.error && !('status' in data)) {
+      throw new Error(data?.error || `请求失败 (${resp.status})`);
+    }
+    return data;
+  }
+
+  async function copyText(text, label = '已复制') {
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(`${label}：${text}`);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      showToast(`${label}：${text}`);
+    }
+  }
+
+  // Host theme sync + automatic dark/light luminance detection
+  function syncThemeMode() {
+    const bg = getComputedStyle(document.body).backgroundColor || '';
+    const m = bg.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/);
+    let isLight = false;
+    if (m) {
+      const lum = (0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3])) / 255;
+      isLight = lum > 0.55;
+    } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+      isLight = true;
+    }
+    document.documentElement.dataset.theme = isLight ? 'light' : 'dark';
+    document.documentElement.style.colorScheme = isLight ? 'light' : 'dark';
+  }
+  function applyHostVars(vars) {
+    if (!vars || typeof vars !== 'object') return;
+    for (const [k, v] of Object.entries(vars)) {
+      if (k.startsWith('--') && typeof v === 'string') {
+        document.documentElement.style.setProperty(k, v);
+      }
+    }
+    requestAnimationFrame(syncThemeMode);
+  }
+  window.addEventListener('message', ev => {
+    const d = ev?.data;
+    if (d && d.type === 'theme-change' && d.data?.cssVariables) {
+      applyHostVars(d.data.cssVariables);
+    }
+  });
+  new MutationObserver(() => requestAnimationFrame(syncThemeMode))
+    .observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
+  syncThemeMode();
+
+  // Tab switching
+  function switchTab(name) {
+    document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+    $('panelModels').classList.toggle('active', name === 'models');
+    $('panelCcSwitch').classList.toggle('active', name === 'ccswitch');
+    $('panelSettings').classList.toggle('active', name === 'settings');
+  }
+  document.querySelectorAll('.tab').forEach(btn => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+  $('btnGoSettings').addEventListener('click', () => switchTab('settings'));
+
+  function renderHeader() {
+    const ov = state.overview;
+    if (!ov) return;
+    const st = ov.status;
+    $('statusDot').className = 'dot ' + (st.running ? 'on' : (st.lastError ? 'err' : ''));
+    $('statusBadge').textContent = st.running ? '运行中' : '已停止';
+    $('statusBadge').className = 'badge ' + (st.running ? 'badge-green' : 'badge-red');
+    const isDaemon = st.mode === 'daemon' || st.daemonInstalled;
+    if (st.running) {
+      $('modeBadge').style.display = 'inline-flex';
+      $('modeBadge').textContent = isDaemon ? '独立常驻' : '随插件运行';
+      $('modeBadge').className = 'badge ' + (isDaemon ? 'badge-blue' : '');
+      $('modeBadge').title = isDaemon
+        ? `独立后台常驻中 (PID ${st.pid || '-'})，关闭 Antigravity 后仍会继续运行`
+        : '随 Antigravity 自动启停，关闭软件后停止';
+    } else {
+      $('modeBadge').style.display = 'none';
+    }
+    $('btnToggle').textContent = st.running ? '停止' : '启动';
+    $('btnToggle').className = 'btn-sm ' + (st.running ? 'btn-danger' : 'btn-green');
+    $('listenBadge').textContent = st.listenUrl;
+    $('manualUrl').textContent = st.listenUrl;
+    $('upstreamBadge').textContent = '→ ' + (st.upstream || '未配置');
+    $('statsBadge').textContent = `转换 ${st.stats?.anthropicBridged || 0} · 透传 ${st.stats?.openaiPassthrough || 0}`;
+
+    if (st.lastError) {
+      $('errBanner').style.display = 'flex';
+      $('errBanner').textContent = '启动失败：' + st.lastError;
+    } else {
+      $('errBanner').style.display = 'none';
+    }
+    $('noKeyBanner').style.display = ov.config.hasApiKey ? 'none' : 'flex';
+  }
+
+  function renderSettings() {
+    const ov = state.overview;
+    if (!ov) return;
+    $('cfgUpstream').value = ov.config.upstreamBase || '';
+    $('cfgPort').value = ov.config.port || 18910;
+    $('cfgAutoStart').checked = ov.config.autoStart !== false;
+    $('cfgKeyMask').textContent = ov.config.hasApiKey ? `已保存 (${ov.config.apiKeyMask})` : '未配置';
+    $('btnClearKey').style.display = ov.config.hasApiKey ? 'inline-flex' : 'none';
+
+    const st = ov.status || {};
+    const daemonOn = Boolean(st.mode === 'daemon' || st.daemonInstalled);
+    $('daemonStateBadge').textContent = daemonOn ? `独立常驻中${st.pid ? ' · PID ' + st.pid : ''}` : '随插件运行';
+    $('daemonStateBadge').className = 'badge ' + (daemonOn ? 'badge-blue' : '');
+    $('daemonPlatformHint').textContent = st.daemonPlatformHint || '';
+    $('btnToggleDaemon').textContent = daemonOn ? '关闭并卸载后台常驻' : '开启后台独立常驻';
+    $('btnToggleDaemon').className = 'btn-sm ' + (daemonOn ? 'btn-danger' : 'btn-primary');
+
+    const cands = ov.ccSwitch?.importCandidates || [];
+    if (cands.length > 0) {
+      $('ccImportCard').style.display = 'flex';
+      $('ccImportList').innerHTML = '';
+      for (const c of cands) {
+        const row = document.createElement('div');
+        row.className = 'kv';
+        const left = document.createElement('div');
+        left.className = 'col';
+        left.style.gap = '2px';
+        left.innerHTML = `<div class="row" style="gap:5px;"><span style="font-weight:600;">${esc(c.name)}</span><span class="badge">${esc(c.appType)}</span></div>
+          <div class="mono sub">${esc(c.upstreamBase)} · ${esc(c.keyMask)}</div>`;
+        const btn = document.createElement('button');
+        btn.className = 'btn-sm btn-primary';
+        btn.textContent = '导入';
+        btn.addEventListener('click', async () => {
+          btn.disabled = true; btn.textContent = '导入中...';
+          try {
+            const res = await api('/api/ccswitch/import', 'POST', { providerId: c.id, appType: c.appType });
+            showToast(`已导入「${res.sourceName}」配置`);
+            await loadAll(true);
+            switchTab('models');
+          } catch (e) {
+            showToast(e.message, 'err');
+          } finally {
+            btn.disabled = false; btn.textContent = '导入';
+          }
+        });
+        row.appendChild(left);
+        row.appendChild(btn);
+        $('ccImportList').appendChild(row);
+      }
+    } else {
+      $('ccImportCard').style.display = 'none';
+    }
+  }
+
+  function renderCcSwitch() {
+    const ov = state.overview;
+    if (!ov) return;
+    const cc = ov.ccSwitch || {};
+    $('ccInstallBadge').textContent = cc.installed ? '已检测到 CC Switch' : '未检测到 CC Switch';
+    $('ccInstallBadge').className = 'badge ' + (cc.installed ? 'badge-green' : 'badge-amber');
+    $('ccFormArea').style.display = cc.installed ? 'flex' : 'none';
+    if (!cc.installed) return;
+
+    const sel = $('ccTargetSelect');
+    const prevVal = sel.value;
+    sel.innerHTML = '';
+    const agyList = (cc.agyProviders || []).filter(p => p.id !== 'default');
+    for (const p of agyList) {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = `${p.name}${p.isBridged ? ' [已桥接]' : ''}${p.isCurrent ? ' (当前激活)' : ''}`;
+      sel.appendChild(opt);
+    }
+    const newOpt = document.createElement('option');
+    newOpt.value = '__new__';
+    newOpt.textContent = '+ 新建 AGY 渠道';
+    sel.appendChild(newOpt);
+
+    const preferId = prevVal || ov.config.targetAgyProviderId || agyList.find(p => p.isBridged)?.id || agyList[0]?.id || '__new__';
+    sel.value = [...sel.options].some(o => o.value === preferId) ? preferId : '__new__';
+    syncProviderNameInput();
+
+    if (!state.selectedDefaultModel) {
+      state.selectedDefaultModel = ov.config.defaultModel || state.models.find(m => m.routeMode === 'anthropic-bridge')?.id || state.models[0]?.id || '';
+    }
+    updateDefaultModelLabel();
+  }
+
+  function syncProviderNameInput() {
+    const ov = state.overview;
+    const val = $('ccTargetSelect').value;
+    const found = (ov?.ccSwitch?.agyProviders || []).find(p => p.id === val);
+    if (found) $('ccProviderName').value = found.name;
+    else if (!$('ccProviderName').value) $('ccProviderName').value = 'AI 协议转换';
+  }
+  $('ccTargetSelect').addEventListener('change', syncProviderNameInput);
+
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  }
+
+  function formatTestBadge(tr) {
+    if (!tr) return '';
+    if (tr.testing) return `<span class="badge badge-amber">测试中...</span>`;
+    if (tr.ok) {
+      return `<span class="badge badge-green" title="返回预览：${esc(tr.preview || 'OK')}">✓ 可用 · ${tr.latencyMs}ms</span>`;
+    }
+    const map = {
+      quota: `✕ 额度超限 (${tr.status || 422})`,
+      auth: `✕ 鉴权失败 (${tr.status || 401})`,
+      channel: `✕ 无可用通道 (${tr.status || 503})`,
+      timeout: '✕ 请求超时',
+      other: `✕ 不可用 (${tr.status || 'ERR'})`,
+    };
+    const label = map[tr.errorKind] || map.other;
+    const cls = tr.errorKind === 'quota' ? 'badge-amber' : 'badge-red';
+    return `<span class="badge ${cls}" title="${esc(tr.error || '')}">${esc(label)}</span>`;
+  }
+
+  function renderPills() {
+    const total = state.models.length;
+    const bridged = state.models.filter(m => m.routeMode === 'anthropic-bridge').length;
+    const pass = state.models.filter(m => m.routeMode === 'openai-passthrough').length;
+    const okCount = state.models.filter(m => state.testResults[m.id]?.ok).length;
+    $('tabModels').textContent = `模型与测可用 (${total})`;
+    const counts = { all: total, 'anthropic-bridge': bridged, 'openai-passthrough': pass, ok: okCount };
+    const names = { all: '全部', 'anthropic-bridge': '协议转换', 'openai-passthrough': '原生透传', ok: '已测可用' };
+    $('filterPills').querySelectorAll('.pill').forEach(btn => {
+      const k = btn.dataset.filter;
+      btn.textContent = `${names[k]} (${counts[k]})`;
+      btn.classList.toggle('active', state.filter === k);
+    });
+  }
+
+  function getFilteredModels() {
+    const q = state.search.trim().toLowerCase();
+    return state.models.filter(m => {
+      if (state.filter === 'anthropic-bridge' && m.routeMode !== 'anthropic-bridge') return false;
+      if (state.filter === 'openai-passthrough' && m.routeMode !== 'openai-passthrough') return false;
+      if (state.filter === 'ok' && !state.testResults[m.id]?.ok) return false;
+      if (q) {
+        const hay = `${m.id} ${m.ownedBy} ${m.routeMode} ${(m.endpoints || []).join(' ')}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderModels() {
+    renderPills();
+    const list = getFilteredModels();
+    const box = $('modelList');
+    if (state.models.length === 0) {
+      box.innerHTML = `<div class="empty">${state.overview?.config?.hasApiKey ? '暂无模型，请点击右上角「刷新」重试' : '请先在「网关配置」填写或导入 API Key'}</div>`;
+      return;
+    }
+    if (list.length === 0) {
+      box.innerHTML = '<div class="empty">没有匹配的模型</div>';
+      return;
+    }
+    box.innerHTML = '';
+    for (const m of list) {
+      const tr = state.testResults[m.id];
+      const card = document.createElement('div');
+      card.className = 'model-card';
+      const routeBadge = m.routeMode === 'anthropic-bridge'
+        ? `<span class="badge badge-blue" title="上游仅支持 Anthropic，插件自动转为 OpenAI 供 AGY 使用">Anthropic → OpenAI 转换</span>`
+        : `<span class="badge" title="上游原生支持 OpenAI，插件直接透传">OpenAI 原生透传</span>`;
+      const isDefault = state.selectedDefaultModel === m.id;
+      const defaultTag = isDefault ? `<span class="badge badge-green">默认</span>` : '';
+      card.innerHTML = `
+        <div class="row-between">
+          <span class="model-id mono">${esc(m.id)}</span>
+          <div class="row" style="gap:5px;">
+            <button class="btn-sm btn-copy-id">复制</button>
+            <button class="btn-sm btn-green btn-test-one" ${tr?.testing ? 'disabled' : ''}>${tr?.testing ? '测中...' : '⚡ 测可用'}</button>
+          </div>
+        </div>
+        <div class="row" style="gap:5px;">
+          ${routeBadge}
+          ${defaultTag}
+          ${formatTestBadge(tr)}
+        </div>
+      `;
+      card.querySelector('.btn-copy-id').addEventListener('click', () => copyText(m.id, '已复制模型名'));
+      card.querySelector('.btn-test-one').addEventListener('click', () => runSingleTest(m.id));
+      box.appendChild(card);
+    }
+  }
+
+  async function runSingleTest(modelId) {
+    state.testResults[modelId] = { testing: true };
+    renderModels();
+    try {
+      const res = await api('/api/models/test', 'POST', { modelId });
+      state.testResults[modelId] = res;
+      if (res.ok) showToast(`${modelId} 可用 (${res.latencyMs}ms)`);
+      else showToast(`${modelId} 测试失败：${res.error}`, 'err');
+      // Refresh header stats
+      const ov = await api('/api/overview');
+      state.overview = ov;
+      renderHeader();
+    } catch (e) {
+      state.testResults[modelId] = { ok: false, error: e.message, errorKind: 'other' };
+      showToast(e.message, 'err');
+    }
+    renderModels();
+    renderDefaultModelOptions();
+  }
+
+  $('btnBatchTest').addEventListener('click', async () => {
+    if (state.batchTesting) return;
+    const targets = getFilteredModels().map(m => m.id);
+    if (targets.length === 0) return showToast('当前列表没有可测试的模型', 'err');
+    state.batchTesting = true;
+    $('btnBatchTest').disabled = true;
+    $('btnBatchTest').textContent = `测试中 (0/${targets.length})...`;
+    for (const id of targets) state.testResults[id] = { testing: true };
+    renderModels();
+
+    let done = 0;
+    let okCount = 0;
+    const queue = [...targets];
+    async function worker() {
+      while (queue.length > 0) {
+        const id = queue.shift();
+        try {
+          const res = await api('/api/models/test', 'POST', { modelId: id });
+          state.testResults[id] = res;
+          if (res.ok) okCount += 1;
+        } catch (e) {
+          state.testResults[id] = { ok: false, error: e.message, errorKind: 'other' };
+        }
+        done += 1;
+        $('btnBatchTest').textContent = `测试中 (${done}/${targets.length})...`;
+        renderModels();
+      }
+    }
+    await Promise.all([worker(), worker(), worker()]);
+    state.batchTesting = false;
+    $('btnBatchTest').disabled = false;
+    $('btnBatchTest').textContent = '⚡ 一键全测';
+    showToast(`批量测试完成：${okCount}/${targets.length} 个模型可用`);
+    try {
+      state.overview = await api('/api/overview');
+      renderHeader();
+    } catch {}
+    renderDefaultModelOptions();
+  });
+
+  // Searchable default model dropdown
+  function updateDefaultModelLabel() {
+    $('defaultModelLabel').textContent = state.selectedDefaultModel || '请选择默认模型';
+  }
+  function renderDefaultModelOptions() {
+    const q = $('defaultModelSearch').value.trim().toLowerCase();
+    const list = $('defaultModelList');
+    const items = state.models.filter(m => !q || m.id.toLowerCase().includes(q));
+    list.innerHTML = '';
+    state.cselectHi = -1;
+    if (items.length === 0) {
+      list.innerHTML = '<div class="empty" style="padding:10px;">无匹配模型</div>';
+      return;
+    }
+    items.forEach((m, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const isSel = m.id === state.selectedDefaultModel;
+      btn.className = 'agb-cselect-item' + (isSel ? ' sel' : '');
+      btn.dataset.id = m.id;
+      const tr = state.testResults[m.id];
+      const tag = tr?.ok ? '✓ 可用' : (tr && !tr.testing ? '✕ 不可用' : (m.routeMode === 'anthropic-bridge' ? '转换' : '透传'));
+      btn.innerHTML = `<span class="mono">${esc(m.id)}</span><span class="row" style="gap:6px;"><span class="sub">${esc(tag)}</span>${isSel ? '<span style="color:var(--agb-accent);font-weight:700;">✓</span>' : ''}</span>`;
+      btn.addEventListener('click', () => {
+        state.selectedDefaultModel = m.id;
+        updateDefaultModelLabel();
+        closeDefaultModelPop();
+        renderModels();
+      });
+      list.appendChild(btn);
+    });
+  }
+  function positionDefaultModelPop() {
+    const pop = $('defaultModelPop');
+    const btn = $('defaultModelBtn');
+    const list = $('defaultModelList');
+    const rect = btn.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+    pop.style.left = rect.left + 'px';
+    pop.style.width = rect.width + 'px';
+    if (spaceBelow >= 190 || spaceBelow >= spaceAbove) {
+      pop.style.top = (rect.bottom + 4) + 'px';
+      pop.style.bottom = 'auto';
+      list.style.maxHeight = Math.min(240, Math.max(110, spaceBelow - 52)) + 'px';
+    } else {
+      pop.style.top = 'auto';
+      pop.style.bottom = (window.innerHeight - rect.top + 4) + 'px';
+      list.style.maxHeight = Math.min(240, Math.max(110, spaceAbove - 52)) + 'px';
+    }
+  }
+  function openDefaultModelPop() {
+    const pop = $('defaultModelPop');
+    $('defaultModelBtn').classList.add('open');
+    positionDefaultModelPop();
+    pop.classList.add('open');
+    $('defaultModelSearch').value = '';
+    renderDefaultModelOptions();
+    setTimeout(() => $('defaultModelSearch').focus(), 20);
+  }
+  function closeDefaultModelPop() {
+    $('defaultModelPop').classList.remove('open');
+    $('defaultModelBtn').classList.remove('open');
+  }
+  window.addEventListener('resize', () => {
+    if ($('defaultModelPop').classList.contains('open')) positionDefaultModelPop();
+  });
+  $('panelCcSwitch').addEventListener('scroll', () => {
+    if ($('defaultModelPop').classList.contains('open')) closeDefaultModelPop();
+  });
+  $('defaultModelBtn').addEventListener('click', () => {
+    if ($('defaultModelPop').classList.contains('open')) closeDefaultModelPop();
+    else openDefaultModelPop();
+  });
+  $('defaultModelSearch').addEventListener('input', renderDefaultModelOptions);
+  $('defaultModelSearch').addEventListener('keydown', e => {
+    const items = [...$('defaultModelList').querySelectorAll('.agb-cselect-item')];
+    if (e.key === 'Escape') { closeDefaultModelPop(); return; }
+    if (!items.length) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      state.cselectHi = (state.cselectHi + 1) % items.length;
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      state.cselectHi = (state.cselectHi - 1 + items.length) % items.length;
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const target = items[state.cselectHi >= 0 ? state.cselectHi : 0];
+      if (target) target.click();
+      return;
+    } else return;
+    items.forEach((el, i) => el.classList.toggle('hi', i === state.cselectHi));
+    items[state.cselectHi]?.scrollIntoView({ block: 'nearest' });
+  });
+  document.addEventListener('click', e => {
+    if (!$('defaultModelSelect').contains(e.target)) closeDefaultModelPop();
+  });
+
+  // Event bindings
+  $('filterPills').querySelectorAll('.pill').forEach(btn => {
+    btn.addEventListener('click', () => { state.filter = btn.dataset.filter; renderModels(); });
+  });
+  $('modelSearch').addEventListener('input', e => { state.search = e.target.value; renderModels(); });
+
+  $('listenBadge').addEventListener('click', () => copyText($('listenBadge').textContent, '已复制本地地址'));
+  $('btnCopyManualUrl').addEventListener('click', () => copyText($('manualUrl').textContent, '已复制请求地址'));
+
+  $('btnToggle').addEventListener('click', async () => {
+    const running = state.overview?.status?.running;
+    try {
+      const res = await api(running ? '/api/bridge/stop' : '/api/bridge/start', 'POST');
+      state.overview.status = res.status;
+      renderHeader();
+      showToast(running ? '已停止桥接服务' : '桥接服务已启动');
+    } catch (e) { showToast(e.message, 'err'); }
+  });
+
+  $('btnRestart').addEventListener('click', async () => {
+    try {
+      const res = await api('/api/bridge/restart', 'POST');
+      state.overview.status = res.status;
+      renderHeader();
+      showToast('桥接服务已重启');
+    } catch (e) { showToast(e.message, 'err'); }
+  });
+
+  $('btnRefreshModels').addEventListener('click', () => loadModels(true));
+
+  $('btnSaveCfg').addEventListener('click', async () => {
+    const btn = $('btnSaveCfg');
+    btn.disabled = true; btn.textContent = '保存中...';
+    try {
+      await api('/api/config', 'POST', {
+        upstreamBase: $('cfgUpstream').value.trim(),
+        apiKey: $('cfgApiKey').value.trim(),
+        port: Number($('cfgPort').value) || 18910,
+        autoStart: $('cfgAutoStart').checked,
+      });
+      $('cfgApiKey').value = '';
+      await loadAll(true);
+      showToast(`配置已保存，已拉取 ${state.models.length} 个模型`);
+      if (state.models.length > 0) switchTab('models');
+    } catch (e) {
+      showToast(e.message, 'err');
+    } finally {
+      btn.disabled = false; btn.textContent = '保存并测试连接';
+    }
+  });
+
+  $('btnClearKey').addEventListener('click', async () => {
+    try {
+      await api('/api/config', 'POST', { clearApiKey: true });
+      await loadAll(false);
+      showToast('已清除保存的 API Key');
+    } catch (e) { showToast(e.message, 'err'); }
+  });
+
+  $('btnToggleDaemon').addEventListener('click', async () => {
+    const btn = $('btnToggleDaemon');
+    const currentlyOn = Boolean(state.overview?.status?.mode === 'daemon' || state.overview?.status?.daemonInstalled);
+    const enable = !currentlyOn;
+    btn.disabled = true;
+    btn.textContent = enable ? '正在开启常驻...' : '正在关闭卸载...';
+    try {
+      const res = await api('/api/daemon/toggle', 'POST', { enable });
+      state.overview = await api('/api/overview');
+      renderHeader();
+      renderSettings();
+      showToast(enable ? '已开启后台独立常驻，关闭 Antigravity 后仍会保持运行' : '已关闭独立常驻，切换回随 Antigravity 启停');
+    } catch (e) {
+      showToast(e.message, 'err');
+      try {
+        state.overview = await api('/api/overview');
+        renderHeader();
+        renderSettings();
+      } catch {}
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('btnSyncCc').addEventListener('click', async () => {
+    const btn = $('btnSyncCc');
+    btn.disabled = true; btn.textContent = '同步中...';
+    try {
+      const res = await api('/api/ccswitch/sync', 'POST', {
+        targetProviderId: $('ccTargetSelect').value,
+        providerName: $('ccProviderName').value.trim() || '',
+        defaultModel: state.selectedDefaultModel,
+      });
+      showToast(`已同步 ${res.modelCount} 个模型到「${res.name}」（默认 ${res.defaultModel}），重启 CC Switch 即可生效`);
+      state.overview = await api('/api/overview');
+      renderCcSwitch();
+    } catch (e) {
+      showToast(e.message, 'err');
+    } finally {
+      btn.disabled = false; btn.textContent = '🚀 一键同步到 AGY';
+    }
+  });
+
+  // Logs modal
+  async function loadLogs() {
+    const res = await api('/api/logs');
+    $('logsContent').textContent = (res.logs && res.logs.length) ? res.logs.join('\n') : '暂无日志';
+  }
+  $('btnLogs').addEventListener('click', async () => {
+    $('logsModal').classList.add('open');
+    await loadLogs();
+  });
+  $('btnReloadLogs').addEventListener('click', loadLogs);
+  $('btnCloseLogs').addEventListener('click', () => $('logsModal').classList.remove('open'));
+  $('logsModal').addEventListener('click', e => { if (e.target === $('logsModal')) $('logsModal').classList.remove('open'); });
+
+  async function loadModels(force = false) {
+    if (!state.overview?.config?.hasApiKey) {
+      state.models = [];
+      renderModels();
+      return;
+    }
+    try {
+      const res = await api('/api/models', 'POST', { force });
+      state.models = res.models || [];
+      if (res.status) state.overview.status = res.status;
+      renderHeader();
+      renderModels();
+      renderCcSwitch();
+    } catch (e) {
+      $('modelList').innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+      showToast(e.message, 'err');
+    }
+  }
+
+  async function loadAll(forceModels = false) {
+    try {
+      state.overview = await api('/api/overview');
+      renderHeader();
+      renderSettings();
+      renderCcSwitch();
+      await loadModels(forceModels);
+    } catch (e) {
+      showToast('初始化失败：' + e.message, 'err');
+    }
+  }
+
+  loadAll(false);
+})();
+</script>
+</body>
+</html>

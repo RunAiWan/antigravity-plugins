@@ -1,0 +1,6 @@
+{
+  "name": "ai-gateway-bridge",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Antigravity Local OpenAI <-> Anthropic Protocol Bridge Sidecar"
+}

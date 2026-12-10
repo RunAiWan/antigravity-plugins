@@ -1,0 +1,361 @@
+/**
+ * Cross-platform CC Switch SQLite integration (macOS / Windows / Linux).
+ * Uses Node built-in `node:sqlite` first; automatically falls back to `python3`/`python`
+ * when running on older Node runtimes without `node:sqlite`.
+ */
+
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import crypto from 'node:crypto'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { normalizeUpstreamBase } from './bridge.mjs'
+
+const execFileAsync = promisify(execFile)
+
+export function getCcSwitchDbPath() {
+  return path.join(os.homedir(), '.cc-switch', 'cc-switch.db')
+}
+
+function getBackupDir() {
+  return path.join(os.homedir(), '.cc-switch', 'backups')
+}
+
+async function tryLoadNodeSqlite() {
+  try {
+    const mod = await import('node:sqlite')
+    if (mod?.DatabaseSync) return mod.DatabaseSync
+  } catch {}
+  return null
+}
+
+async function runPythonSqlite(script, payload) {
+  const candidates = process.platform === 'win32' ? ['python', 'python3', 'py'] : ['python3', 'python']
+  let lastErr = null
+  for (const bin of candidates) {
+    try {
+      const args = bin === 'py' ? ['-3', '-c', script] : ['-c', script]
+      const { stdout } = await execFileAsync(bin, args, {
+        env: {
+          ...process.env,
+          PYTHONUTF8: '1',
+          PYTHONIOENCODING: 'utf-8',
+          AGB_PAYLOAD: JSON.stringify(payload),
+        },
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 15000,
+        maxBuffer: 10 * 1024 * 1024,
+      })
+      return JSON.parse(stdout.trim())
+    } catch (e) {
+      lastErr = e
+    }
+  }
+  throw new Error(`无法读写 CC Switch 数据库（当前运行环境无 node:sqlite 且未找到 python3）: ${lastErr?.message || ''}`)
+}
+
+function backupDb(dbPath) {
+  const dir = getBackupDir()
+  fs.mkdirSync(dir, { recursive: true })
+  const now = new Date()
+  const pad = n => String(n).padStart(2, '0')
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+  const bakPath = path.join(dir, `cc-switch.db.before-agb-${stamp}.bak`)
+  fs.copyFileSync(dbPath, bakPath)
+  // Keep latest 10 backups
+  try {
+    const files = fs.readdirSync(dir)
+      .filter(f => f.startsWith('cc-switch.db.before-agb-') && f.endsWith('.bak'))
+      .sort()
+    while (files.length > 10) {
+      const oldest = files.shift()
+      if (oldest) fs.unlinkSync(path.join(dir, oldest))
+    }
+  } catch {}
+  return bakPath
+}
+
+function maskKey(k) {
+  if (!k || k.length <= 10) return k ? '****' : ''
+  return `${k.slice(0, 6)}...${k.slice(-4)}`
+}
+
+function extractUpstreamAndKey(appType, cfg) {
+  if (!cfg || typeof cfg !== 'object') return null
+  if (appType === 'agy') {
+    const url = cfg.env?.GOOGLE_GEMINI_BASE_URL || ''
+    const key = cfg.env?.GEMINI_API_KEY || ''
+    return { url, key }
+  }
+  if (appType === 'claude' || appType === 'claude-desktop') {
+    const url = cfg.env?.ANTHROPIC_BASE_URL || ''
+    const key = cfg.env?.ANTHROPIC_AUTH_TOKEN || cfg.env?.ANTHROPIC_API_KEY || ''
+    return { url, key }
+  }
+  if (appType === 'codex') {
+    const key = cfg.auth?.OPENAI_API_KEY || ''
+    const rawToml = String(cfg.config || '')
+    const m = rawToml.match(/base_url\s*=\s*"([^"]+)"/)
+    const url = m ? m[1] : ''
+    return { url, key }
+  }
+  return null
+}
+
+function defaultModelOption(modelId, codexCatalogMap = new Map()) {
+  const id = String(modelId || '')
+  const low = id.toLowerCase()
+  const fromCodex = codexCatalogMap.get(id)
+
+  let maxTokens = fromCodex?.contextWindow || 200000
+  if (!fromCodex?.contextWindow) {
+    if (/qwen(3\.7|3\.8|4)|glm-5/i.test(low)) maxTokens = 1000000
+    else if (/gpt-6|gpt-5/i.test(low)) maxTokens = 272000
+    else if (/kimi/i.test(low)) maxTokens = 262144
+    else if (/deepseek/i.test(low)) maxTokens = 128000
+  }
+  maxTokens = Math.max(16384, Math.trunc(maxTokens))
+
+  let maxOutputTokens = 65536
+  if (/gpt-6|gpt-5/i.test(low)) maxOutputTokens = 128000
+  else if (/deepseek/i.test(low)) maxOutputTokens = 32768
+  // Enforce Antigravity hard rule: contextWindow >= 2 * maxOutputTokens
+  maxOutputTokens = Math.max(4096, Math.min(maxOutputTokens, Math.floor(maxTokens / 2)))
+
+  const supportsImages = fromCodex?.inputModalities
+    ? fromCodex.inputModalities.includes('image')
+    : !/deepseek|glm/i.test(low)
+
+  const opt = { maxTokens, maxOutputTokens, supportsImages }
+  if (Array.isArray(fromCodex?.reasoningLevels) && fromCodex.reasoningLevels.length > 0) {
+    const levels = fromCodex.reasoningLevels.filter(l => l !== 'none')
+    if (levels.length > 0) opt.effortVariants = levels
+  } else if (/qwen(3\.8|4)/i.test(low)) {
+    opt.effortVariants = ['low', 'medium', 'high', 'xhigh']
+  } else if (/gpt-6|gpt-5/i.test(low)) {
+    opt.effortVariants = ['low', 'medium', 'high', 'xhigh', 'max']
+  } else if (/glm-5/i.test(low)) {
+    opt.effortVariants = ['low', 'high', 'max']
+  }
+  return opt
+}
+
+async function queryAllProviders(dbPath) {
+  const DatabaseSync = await tryLoadNodeSqlite()
+  if (DatabaseSync) {
+    const db = new DatabaseSync(dbPath, { readOnly: true })
+    try {
+      return db.prepare('SELECT id, app_type, name, is_current, settings_config FROM providers').all()
+    } finally {
+      db.close()
+    }
+  }
+  const py = `
+import os, json, sqlite3
+p = json.loads(os.environ['AGB_PAYLOAD'])
+conn = sqlite3.connect(p['dbPath'])
+cur = conn.cursor()
+cur.execute("SELECT id, app_type, name, is_current, settings_config FROM providers")
+rows = [{"id": r[0], "app_type": r[1], "name": r[2], "is_current": r[3], "settings_config": r[4]} for r in cur.fetchall()]
+print(json.dumps(rows))
+`
+  return await runPythonSqlite(py, { dbPath })
+}
+
+export async function inspectCcSwitch(listenUrl, upstreamBase) {
+  const dbPath = getCcSwitchDbPath()
+  if (!fs.existsSync(dbPath)) {
+    return { installed: false, dbPath, agyProviders: [], importCandidates: [], activeAgy: null }
+  }
+  const rows = await queryAllProviders(dbPath)
+  const agyProviders = []
+  const importCandidates = []
+  let activeAgy = null
+  const normUpstream = normalizeUpstreamBase(upstreamBase)
+
+  for (const r of rows) {
+    let cfg = null
+    try { cfg = JSON.parse(r.settings_config || '{}') } catch {}
+    if (!cfg) continue
+
+    if (r.app_type === 'agy') {
+      const url = cfg.env?.GOOGLE_GEMINI_BASE_URL || ''
+      const gw = cfg.gateway || {}
+      const info = {
+        id: r.id,
+        name: r.name,
+        isCurrent: Boolean(r.is_current),
+        baseUrl: url,
+        wireProtocol: gw.wireProtocol || '',
+        defaultModel: gw.defaultModel || cfg.env?.GEMINI_MODEL || '',
+        modelCount: Array.isArray(gw.models) ? gw.models.length : 0,
+        isBridged: Boolean(url && listenUrl && url.replace(/\/+$/, '') === listenUrl.replace(/\/+$/, '')),
+        hasKey: Boolean(cfg.env?.GEMINI_API_KEY),
+        keyMask: maskKey(cfg.env?.GEMINI_API_KEY || ''),
+      }
+      agyProviders.push(info)
+      if (info.isCurrent) activeAgy = info
+    }
+
+    const extracted = extractUpstreamAndKey(r.app_type, cfg)
+    if (extracted && extracted.url && extracted.key) {
+      const cleanUrl = normalizeUpstreamBase(extracted.url)
+      // Exclude local bridge URL itself from upstream import candidates
+      if (cleanUrl && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(cleanUrl)) {
+        importCandidates.push({
+          id: r.id,
+          appType: r.app_type,
+          name: r.name,
+          upstreamBase: cleanUrl,
+          keyMask: maskKey(extracted.key),
+          matchesCurrentUpstream: Boolean(normUpstream && cleanUrl === normUpstream),
+        })
+      }
+    }
+  }
+
+  return { installed: true, dbPath, agyProviders, importCandidates, activeAgy }
+}
+
+export async function readCredentialsFromCcSwitch(providerId, appType) {
+  const dbPath = getCcSwitchDbPath()
+  if (!fs.existsSync(dbPath)) throw new Error('本机未检测到 CC Switch 数据库')
+  const rows = await queryAllProviders(dbPath)
+  for (const r of rows) {
+    if (r.id === providerId && (!appType || r.app_type === appType)) {
+      const cfg = JSON.parse(r.settings_config || '{}')
+      const extracted = extractUpstreamAndKey(r.app_type, cfg)
+      if (!extracted?.url || !extracted?.key) throw new Error('所选渠道未包含完整的地址或 API Key')
+      return {
+        name: r.name,
+        appType: r.app_type,
+        upstreamBase: normalizeUpstreamBase(extracted.url),
+        apiKey: extracted.key,
+      }
+    }
+  }
+  throw new Error('未在 CC Switch 中找到对应渠道')
+}
+
+export async function syncToCcSwitchAgy({ targetProviderId, providerName, listenUrl, apiKey, models, defaultModel }) {
+  const dbPath = getCcSwitchDbPath()
+  if (!fs.existsSync(dbPath)) throw new Error('本机未检测到 CC Switch（~/.cc-switch/cc-switch.db 不存在）')
+  if (!apiKey) throw new Error('请先填写或导入 API Key 后再同步到 CC Switch')
+  if (!Array.isArray(models) || models.length === 0) throw new Error('模型列表为空，请先测试连接并拉取模型')
+
+  const modelIds = [...new Set(models.map(m => (typeof m === 'string' ? m : m.id)).filter(Boolean))]
+  const chosenDefault = modelIds.includes(defaultModel) ? defaultModel : modelIds[0]
+
+  const rows = await queryAllProviders(dbPath)
+  // Collect Codex modelCatalog metadata if present for richer contextWindow / effortVariants
+  const codexCatalogMap = new Map()
+  for (const r of rows) {
+    if (r.app_type === 'codex') {
+      try {
+        const c = JSON.parse(r.settings_config || '{}')
+        for (const item of c?.modelCatalog?.models || []) {
+          if (item?.model) codexCatalogMap.set(item.model, item)
+        }
+      } catch {}
+    }
+  }
+
+  const existingRow = targetProviderId
+    ? rows.find(r => r.app_type === 'agy' && r.id === targetProviderId)
+    : null
+
+  const existingCfg = existingRow ? (() => { try { return JSON.parse(existingRow.settings_config || '{}') } catch { return {} } })() : {}
+  const prevModelOpts = existingCfg?.gateway?.modelOptions || {}
+  const modelOptions = {}
+  for (const id of modelIds) {
+    const base = defaultModelOption(id, codexCatalogMap)
+    const prev = prevModelOpts[id]
+    if (prev && typeof prev === 'object' && prev.maxTokens >= 2 * prev.maxOutputTokens) {
+      modelOptions[id] = { ...base, ...prev }
+    } else {
+      modelOptions[id] = base
+    }
+  }
+
+  const nextCfg = {
+    ...existingCfg,
+    env: {
+      ...(existingCfg.env || {}),
+      GOOGLE_GEMINI_BASE_URL: listenUrl,
+      GEMINI_API_KEY: apiKey,
+      GEMINI_MODEL: chosenDefault,
+    },
+    config: {
+      ...(existingCfg.config || {}),
+      model: { name: chosenDefault },
+    },
+    gateway: {
+      ...(existingCfg.gateway || {}),
+      wireProtocol: 'openai',
+      models: modelIds,
+      defaultModel: chosenDefault,
+      modelOptions,
+    },
+  }
+
+  const backupPath = backupDb(dbPath)
+  const finalName = String(providerName || existingRow?.name || 'AI 协议转换').trim()
+  const finalId = existingRow ? existingRow.id : `agb-${crypto.randomBytes(6).toString('hex')}`
+  const serialized = JSON.stringify(nextCfg)
+
+  const DatabaseSync = await tryLoadNodeSqlite()
+  if (DatabaseSync) {
+    const db = new DatabaseSync(dbPath)
+    try {
+      if (existingRow) {
+        db.prepare('UPDATE providers SET name=?, settings_config=? WHERE id=? AND app_type=?')
+          .run(finalName, serialized, finalId, 'agy')
+      } else {
+        const maxSortRow = db.prepare("SELECT COALESCE(MAX(sort_index), 0) AS m FROM providers WHERE app_type='agy'").get()
+        const sortIndex = Number(maxSortRow?.m || 0) + 1
+        db.prepare(`
+          INSERT INTO providers (id, app_type, name, settings_config, website_url, category, created_at, sort_index, notes, icon, icon_color, meta, is_current, in_failover_queue)
+          VALUES (?, 'agy', ?, ?, '', 'custom', ?, ?, '由 AI 协议转换插件自动同步', '', '', '{}', 0, 0)
+        `).run(finalId, finalName, serialized, Date.now(), sortIndex)
+      }
+      const integrity = db.prepare('PRAGMA integrity_check').get()
+      if (integrity?.integrity_check !== 'ok') throw new Error('SQLite 完整性校验失败')
+    } finally {
+      db.close()
+    }
+  } else {
+    const py = `
+import os, json, sqlite3, time
+p = json.loads(os.environ['AGB_PAYLOAD'])
+conn = sqlite3.connect(p['dbPath'])
+cur = conn.cursor()
+if p['isUpdate']:
+    cur.execute("UPDATE providers SET name=?, settings_config=? WHERE id=? AND app_type='agy'", (p['name'], p['cfg'], p['id']))
+else:
+    cur.execute("SELECT COALESCE(MAX(sort_index), 0) FROM providers WHERE app_type='agy'")
+    sort_idx = (cur.fetchone()[0] or 0) + 1
+    cur.execute("""
+      INSERT INTO providers (id, app_type, name, settings_config, website_url, category, created_at, sort_index, notes, icon, icon_color, meta, is_current, in_failover_queue)
+      VALUES (?, 'agy', ?, ?, '', 'custom', ?, ?, '由 AI 协议转换插件自动同步', '', '', '{}', 0, 0)
+    """, (p['id'], p['name'], p['cfg'], int(time.time()*1000), sort_idx))
+conn.commit()
+cur.execute("PRAGMA integrity_check")
+assert cur.fetchone()[0] == 'ok'
+print(json.dumps({"ok": True}))
+`
+    await runPythonSqlite(py, { dbPath, isUpdate: Boolean(existingRow), id: finalId, name: finalName, cfg: serialized })
+  }
+
+  return {
+    ok: true,
+    id: finalId,
+    name: finalName,
+    updated: Boolean(existingRow),
+    defaultModel: chosenDefault,
+    modelCount: modelIds.length,
+    listenUrl,
+    backupPath,
+  }
+}

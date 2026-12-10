@@ -1,11 +1,12 @@
-# Antigravity 效率插件包（Git 分支 & Worktree + 悬浮终端）
+# Antigravity 效率插件包（Git 分支 & Worktree + 悬浮终端 + AI 协议转换）
 
-> 当前版本：**`v1.4.31`** · 查看完整 [更新日志 (CHANGELOG.md)](./CHANGELOG.md) · [GitHub Releases](https://github.com/RunAiWan/antigravity-plugins/releases)
+> 当前版本：**`v1.5.0`** · 查看完整 [更新日志 (CHANGELOG.md)](./CHANGELOG.md) · [GitHub Releases](https://github.com/RunAiWan/antigravity-plugins/releases)
 
 一套面向 **Antigravity Desktop** 的零依赖增强插件，原生兼容 **macOS / Windows**，支持浅色与深色主题自适应，并内置 GitHub 新版本检测：
 
 1. **`git-branches`（Git 分支）**：可视化管理 Git 分支、**Git Worktree（工作树）**、代码 Diff、AI 生成提交说明、合并冲突（含 AI 解冲突与工作树隔离解冲突）、贮藏（Stash）、提交历史与一键建 MR。
 2. **`ghostty-terminal`（悬浮 / 侧栏终端）**：在顶栏提供随用随收的**悬浮终端**与多标签交互式终端（macOS 走 PTY + zsh/bash，Windows 走零依赖 ConPTY + PowerShell/CMD），并支持一键唤起外部终端。
+3. **`ai-gateway-bridge`（AI 协议转换）**：本地零依赖协议桥接，将上游 AI 网关中**仅支持 Anthropic（`/v1/messages`）协议**的模型实时转换为 **OpenAI Chat Completions**，让 Antigravity（AGY）/ CC Switch 可直接使用；支持流式 SSE、思考链、工具调用、一键批量测可用与一键同步 CC Switch，可选后台独立常驻（关闭 Antigravity 后继续服务）。
 
 ---
 
@@ -13,6 +14,8 @@
 
 ### 方式 A：一行命令安装 / 更新（推荐，新装和更新通用）
 
+> 安装脚本会列出全部三款插件并**让你逐个选择是否安装**（直接回车 = 全部）；也支持参数静默指定：`--all`（全部）、`--only=git-branches,ai-gateway-bridge`（仅指定）、`--skip=ghostty-terminal`（跳过指定）。
+>
 > Windows 在外部 PowerShell 中执行时，脚本会自动关闭并重启 Antigravity 以释放文件占用；若在 Antigravity 内置终端中执行遇到占用提示，请先手动关闭客户端后重试。
 
 **macOS / Linux：**
@@ -68,6 +71,7 @@ $d="$HOME\.antigravity-plugins"; if(Test-Path "$d\.git"){git -C $d pull}else{git
 | :--- | :--- | :--- |
 | **`git-branches`** | Node.js 18+、Git | Node.js 18+、Git |
 | **`ghostty-terminal`** | Python 3（系统自带） | **需 Python 3**（仅侧边栏/悬浮内嵌终端需要；脚本会说明用途并询问是否通过 `winget` 安装） |
+| **`ai-gateway-bridge`** | Node.js 18+（仅使用 CC Switch 一键同步时若 Node 较旧需 Python 3 兜底） | 同左 |
 
 ---
 
@@ -137,10 +141,24 @@ $d="$HOME\.antigravity-plugins"; if(Test-Path "$d\.git"){git -C $d pull}else{git
 
 ---
 
-## 六、常见问题
+## 六、`ai-gateway-bridge` 详细功能指南（AI 协议转换）
+
+面向企业 / 团队自建 AI 网关（如 NewAPI / OneAPI 类分发网关）的本地协议桥接插件：很多网关上的国产模型（Qwen / GLM / Kimi / DeepSeek 等）只开放 **Anthropic `/v1/messages`** 协议，而 Antigravity（AGY）/ CC Switch 需要 **OpenAI Chat Completions**，直连会报「模型协议不支持 / No available channel」。本插件在本地 `127.0.0.1:18910` 起一个零依赖转换层自动搞定：
+
+- **按模型自动分流**：读取网关 `/v1/models` 的 `supported_endpoint_types`，仅支持 Anthropic 的模型自动双向转换（完整支持流式 SSE、思考链 `reasoning_content`、`tools` / 多轮 `tool_result`、图片输入、`reasoning_effort` 映射、Token 统计）；原生支持 OpenAI 的模型直接透传。
+- **一键批量测可用**：面板内「⚡ 一键全测」并发检测全部模型，直观展示 可用 / 额度超限 / 鉴权失败 / 超时，不用再逐个手动试。
+- **一键接入 AGY / CC Switch**：自动备份 `~/.cc-switch/cc-switch.db` 后写入本地桥接地址与全部模型，自动满足 AGY「上下文 ≥ 2×输出」硬规则；未装 CC Switch 也可直接复制参数手动配置。若已在 CC Switch 配过网关渠道，支持**一键导入**地址与 Key。
+- **后台独立常驻（可选）**：在「网关配置 → 后台运行模式」一键开启后，桥接服务脱离 Antigravity 独立后台运行（macOS LaunchAgent / Windows 无黑框启动项 / Linux systemd --user，均开机自启、异常保活），关闭 Antigravity 后其它客户端仍可继续使用；随时可一键关闭并卸载。
+- **隐私安全**：插件本体不含任何密钥；API Key 仅保存在本机 `~/.ai-gateway-bridge/config.json`（权限 600）。
+
+**快速上手**：安装后重启 Antigravity → 打开右侧「AI 协议转换」面板 → 「网关配置」填写公司网关地址与 Key（或从 CC Switch 导入）→「模型与测可用」一键全测 →「接入 AGY」一键同步 → 重启 CC Switch 切换渠道即可。
+
+---
+
+## 七、常见问题
 
 1. **安装后右侧看不到插件图标？**
-   - 请完全退出并重新打开 Antigravity 客户端，确认 `~/.gemini/config/plugins/` 下存在 `git-branches` 和 `ghostty-terminal` 两个文件夹（真实目录而非无效软链），并在「插件/自定义设置」中已开启。
+   - 请完全退出并重新打开 Antigravity 客户端，确认 `~/.gemini/config/plugins/` 下存在你选择安装的插件文件夹（真实目录而非无效软链），并在「插件/自定义设置」中已开启。
 2. **更新按钮 `🆕` 什么时候出现？**
    - 更新检测功能自 **`v1.2.0`** 起内置，打开面板约 1.5 秒后后台检查 GitHub 最新 Release（本地缓存 6 小时）；只有远端版本号高于本机当前版本时才会显示。若本机还是 `v1.0.0` / `v1.1.0`，请先执行一次上方的一行命令升级。
 3. **Windows 下 `ghostty-terminal` 提示需要 Python 3？**

@@ -3,9 +3,12 @@
  * Antigravity 插件一键安装 / 更新 / 卸载脚本（支持 macOS / Windows / Linux）
  *
  * 用法：
- *   node install.mjs              # 默认复制安装（兼容 Antigravity 客户端插件扫描）
+ *   node install.mjs              # 交互式选择要安装的插件（回车默认全部）
+ *   node install.mjs --all        # 不询问，直接安装/更新全部插件
+ *   node install.mjs --only=git-branches,ai-gateway-bridge   # 仅安装指定插件
+ *   node install.mjs --skip=ghostty-terminal                 # 跳过指定插件
  *   node install.mjs --symlink    # 软链接/目录联接模式（部分客户端版本可能不识别软链）
- *   node install.mjs --uninstall  # 卸载这两款插件
+ *   node install.mjs --uninstall  # 卸载插件（同样支持 --only / --skip / --all）
  */
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -15,6 +18,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readFileSync,
   readdirSync,
   renameSync,
   rmSync,
@@ -35,9 +39,91 @@ const useSymlink = args.has('--symlink');
 const isUninstall = args.has('--uninstall');
 
 const PLUGINS = [
-  { dir: 'git-branches', title: 'Git 分支 & Worktree 管理' },
-  { dir: 'ghostty-terminal', title: 'Ghostty 终端面板' },
+  { dir: 'git-branches', title: 'Git 分支 & Worktree 管理', desc: '分支 / 工作树 / Diff / AI 提交说明 / 解冲突 / 一键建 MR' },
+  { dir: 'ghostty-terminal', title: '悬浮终端面板', desc: '顶栏悬浮终端与多标签交互终端（macOS PTY / Windows ConPTY）' },
+  { dir: 'ai-gateway-bridge', title: 'AI 协议转换', desc: '将仅支持 Anthropic 的上游网关模型转为 OpenAI 协议接入 AGY / CC Switch' },
 ];
+const PLUGIN_ID_RE = '(git[-_]branches|ghostty[-_]terminal|ai[-_]gateway[-_]bridge)';
+
+function readVersionAt(baseDir, dir) {
+  try {
+    const p = join(baseDir, dir, 'plugin.json');
+    if (!existsSync(p)) return '';
+    return String(JSON.parse(readFileSync(p, 'utf8'))?.version || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+function isPluginInstalled(dir) {
+  return existsSync(join(targetRoot, dir, 'plugin.json'));
+}
+
+/**
+ * 解析插件选择：支持 --all / --only=a,b / --skip=c / --yes；
+ * 交互式终端下未指定任何选择参数时询问用户，非交互（如客户端内自动更新）默认全部。
+ */
+async function resolveSelection() {
+  const argv = process.argv.slice(2);
+  const findValue = (flag) => {
+    const eq = argv.find((a) => a.startsWith(`${flag}=`));
+    if (eq) return eq.slice(flag.length + 1);
+    const i = argv.indexOf(flag);
+    return i >= 0 ? argv[i + 1] || '' : '';
+  };
+  const norm = (raw) => String(raw || '').split(/[,\s+]+/).map(s => s.trim().toLowerCase()).filter(Boolean);
+  const known = new Set(PLUGINS.map(p => p.dir));
+  const pick = (list) => {
+    const hit = new Set(norm(list).map(s => (s === 'gb' ? 'git-branches' : s === 'gt' ? 'ghostty-terminal' : s === 'agb' || s === 'bridge' ? 'ai-gateway-bridge' : s)));
+    const dirs = PLUGINS.filter(p => hit.has(p.dir) || hit.has(p.dir.replace(/-/g, '_'))).map(p => p.dir);
+    return dirs.length ? dirs : null;
+  };
+
+  if (argv.includes('--all') || argv.includes('--yes') || argv.includes('-y')) return PLUGINS.map(p => p.dir);
+  const only = pick(findValue('--only'));
+  if (only) return only;
+  const skip = new Set(pick(findValue('--skip')) || []);
+  if (skip.size) return PLUGINS.map(p => p.dir).filter(d => !skip.has(d));
+
+  const hasKnownFlag = argv.some(a => a.startsWith('--only') || a.startsWith('--skip'));
+  if (hasKnownFlag) return PLUGINS.map(p => p.dir);
+
+  if (!process.stdin.isTTY) return PLUGINS.map(p => p.dir);
+
+  const actionWord = isUninstall ? '卸载' : '安装';
+  console.log(`请选择要${actionWord}的插件（直接回车默认全部）：`);
+  PLUGINS.forEach((p, i) => {
+    const pkgVer = readVersionAt(__dirname, p.dir);
+    const installedVer = readVersionAt(targetRoot, p.dir);
+    const state = isPluginInstalled(p.dir) ? `已安装${installedVer ? ` v${installedVer}` : ''}` : '未安装';
+    console.log(`  [${i + 1}] ${p.title}${pkgVer ? ` v${pkgVer}` : ''} (${state})`);
+    console.log(`      ${p.desc}`);
+  });
+  console.log('');
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  let answer = '';
+  try {
+    answer = (await rl.question(`输入编号（多选用逗号，如 1,3；回车或 a=全部；n=取消）: `)).trim().toLowerCase();
+  } finally {
+    rl.close();
+  }
+  if (answer === 'n' || answer === 'none' || answer === 'q') {
+    console.log(`已取消，未${actionWord}任何插件。`);
+    process.exit(0);
+  }
+  if (!answer || answer === 'a' || answer === 'all') return PLUGINS.map(p => p.dir);
+  const dirs = answer.split(/[,\s+]+/).filter(Boolean).map(s => {
+    const byIdx = /^\d+$/.test(s) ? PLUGINS[Number(s) - 1]?.dir : '';
+    const byName = known.has(s) ? s : '';
+    return byIdx || byName || '';
+  }).filter(Boolean);
+  const uniq = [...new Set(dirs)];
+  if (uniq.length === 0) {
+    console.log(`未识别到有效选项，默认${actionWord}全部插件。`);
+    return PLUGINS.map(p => p.dir);
+  }
+  return uniq;
+}
 
 const geminiDir = process.env.ANTIGRAVITY_GEMINI_DIR || join(homedir(), '.gemini');
 const targetRoot = join(geminiDir, 'config', 'plugins');
@@ -170,11 +256,11 @@ function getWinAntigravityState() {
       '$procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue;',
       '$byPid = @{}; foreach ($p in $procs) { $byPid[[int]$p.ProcessId] = $p };',
       '$ancSet = @{}; $cur = ' + process.pid + '; $anc = $false;',
-      'for ($i = 0; $i -lt 24 -and $cur -gt 0; $i++) { $ancSet[$cur] = $true; $p = $byPid[$cur]; if (-not $p) { break }; if ($p.Name -eq "Antigravity.exe" -or ($p.CommandLine -and $p.CommandLine -match "(git[-_]branches|ghostty[-_]terminal)")) { $anc = $true }; $cur = [int]$p.ParentProcessId };',
+      'for ($i = 0; $i -lt 24 -and $cur -gt 0; $i++) { $ancSet[$cur] = $true; $p = $byPid[$cur]; if (-not $p) { break }; if ($p.Name -eq "Antigravity.exe" -or ($p.CommandLine -and $p.CommandLine -match "' + PLUGIN_ID_RE + '")) { $anc = $true }; $cur = [int]$p.ParentProcessId };',
       '$ag = $procs | Where-Object { $_.Name -eq "Antigravity.exe" -and $_.ExecutablePath } | Select-Object -First 1;',
       'if (-not $ag) { $ag = $procs | Where-Object { $_.Name -eq "Antigravity.exe" } | Select-Object -First 1 };',
       '$exe = if ($ag -and $ag.ExecutablePath) { $ag.ExecutablePath } else { "" };',
-      '$sc = $procs | Where-Object { -not $ancSet.ContainsKey([int]$_.ProcessId) -and $_.Name -in @("node.exe","python.exe","pythonw.exe") -and $_.CommandLine -and $_.CommandLine -match "(git[-_]branches|ghostty[-_]terminal)" } | Select-Object -First 1;',
+      '$sc = $procs | Where-Object { -not $ancSet.ContainsKey([int]$_.ProcessId) -and $_.Name -in @("node.exe","python.exe","pythonw.exe") -and $_.CommandLine -and $_.CommandLine -match "' + PLUGIN_ID_RE + '" } | Select-Object -First 1;',
       'Write-Output ("RUNNING=" + [bool]$ag);',
       'Write-Output ("SIDECARS=" + [bool]$sc);',
       'Write-Output ("ANCESTOR=" + $anc);',
@@ -218,7 +304,7 @@ function stopWinAntigravityAndSidecars(includeHost = true) {
       '$byPid = @{}; foreach ($p in $procs) { $byPid[[int]$p.ProcessId] = $p };',
       '$ancSet = @{}; $cur = ' + process.pid + ';',
       'for ($i = 0; $i -lt 24 -and $cur -gt 0; $i++) { $ancSet[$cur] = $true; $p = $byPid[$cur]; if (-not $p) { break }; $cur = [int]$p.ParentProcessId };',
-      '$targets = $procs | Where-Object { -not $ancSet.ContainsKey([int]$_.ProcessId) -and (' + hostFilter + '($_.Name -in @("node.exe","python.exe","pythonw.exe") -and $_.CommandLine -and $_.CommandLine -match "(git[-_]branches|ghostty[-_]terminal)")) };',
+      '$targets = $procs | Where-Object { -not $ancSet.ContainsKey([int]$_.ProcessId) -and (' + hostFilter + '($_.Name -in @("node.exe","python.exe","pythonw.exe") -and $_.CommandLine -and $_.CommandLine -match "' + PLUGIN_ID_RE + '")) };',
       'foreach ($t in $targets) { Stop-Process -Id $t.ProcessId -Force -ErrorAction SilentlyContinue };',
     ].join(' ');
     execFileSync('powershell.exe', ['-NoProfile', '-Command', ps], {
@@ -292,6 +378,10 @@ console.log(' Antigravity 插件管理工具 (Mac / Windows)');
 console.log('========================================');
 console.log(`目标插件目录: ${targetRoot}\n`);
 
+const SELECTED = new Set(await resolveSelection());
+const ACTIVE_PLUGINS = PLUGINS.filter((p) => SELECTED.has(p.dir));
+console.log(`\n本次${isUninstall ? '卸载' : '安装'}: ${ACTIVE_PLUGINS.map((p) => p.dir).join(', ')}\n`);
+
 let winRestartExe = '';
 let winInsideAntigravity = false;
 if (isWin) {
@@ -308,7 +398,7 @@ if (isWin) {
 }
 
 if (isUninstall) {
-  for (const p of PLUGINS) {
+  for (const p of ACTIVE_PLUGINS) {
     const dest = join(targetRoot, p.dir);
     if (entryExists(dest)) {
       try {
@@ -332,7 +422,7 @@ if (isUninstall) {
 
 mkdirSync(targetRoot, { recursive: true });
 
-for (const p of PLUGINS) {
+for (const p of ACTIVE_PLUGINS) {
   const src = resolve(__dirname, p.dir);
   const dest = join(targetRoot, p.dir);
 
@@ -470,36 +560,41 @@ function tryAutoInstallPython3() {
 
 console.log('\n--- 环境依赖检查 ---');
 const hasGit = checkCmd('git');
-let hasPy = hasPython3();
 console.log(`${hasGit ? '✅' : '⚠️ '} Git: ${hasGit ? '已就绪' : '未检测到 git，请先安装 Git 并加入 PATH'}`);
-if (hasPy) {
-  console.log('✅ Python 3: 已就绪（终端插件可用）');
-} else {
-  console.log('⚠️  Python 3: 未检测到');
-  console.log('   用途说明：仅「ghostty-terminal 侧边栏内嵌终端」需要用 Python 3 调用系统 ConPTY/PTY 桥接默认终端；');
-  console.log('             「git-branches 分支/Worktree 管理」与 Antigravity 自带底部终端均不依赖 Python。');
-  let shouldInstallPy = args.has('--with-python');
-  if (!shouldInstallPy && process.stdin.isTTY) {
-    const rl = createInterface({ input: process.stdin, output: process.stdout });
-    try {
-      const answer = await rl.question('   是否现在自动安装 Python 3？(y/N): ');
-      shouldInstallPy = /^y(es)?$/i.test(answer.trim());
-    } finally {
-      rl.close();
+const needPython = SELECTED.has('ghostty-terminal');
+if (needPython) {
+  let hasPy = hasPython3();
+  if (hasPy) {
+    console.log('✅ Python 3: 已就绪（终端插件可用）');
+  } else {
+    console.log('⚠️  Python 3: 未检测到');
+    console.log('   用途说明：仅「ghostty-terminal 侧边栏内嵌终端」需要用 Python 3 调用系统 ConPTY/PTY 桥接默认终端；');
+    console.log('             「git-branches 分支/Worktree 管理」「ai-gateway-bridge 协议转换」与 Antigravity 自带底部终端均不依赖 Python。');
+    let shouldInstallPy = args.has('--with-python');
+    if (!shouldInstallPy && process.stdin.isTTY) {
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      try {
+        const answer = await rl.question('   是否现在自动安装 Python 3？(y/N): ');
+        shouldInstallPy = /^y(es)?$/i.test(answer.trim());
+      } finally {
+        rl.close();
+      }
+    }
+    if (shouldInstallPy) {
+      hasPy = tryAutoInstallPython3();
+      console.log(
+        `${hasPy ? '✅' : '⚠️ '} Python 3: ${
+          hasPy
+            ? '已就绪（终端插件可用）'
+            : '自动安装未完成（请通过 Microsoft Store / python.org 手动安装 Python 3 并勾选 Add to PATH）'
+        }`
+      );
+    } else {
+      console.log('ℹ️  已跳过安装 Python 3（不影响 git-branches / ai-gateway-bridge 使用，后续需要内嵌终端时再安装即可）。');
     }
   }
-  if (shouldInstallPy) {
-    hasPy = tryAutoInstallPython3();
-    console.log(
-      `${hasPy ? '✅' : '⚠️ '} Python 3: ${
-        hasPy
-          ? '已就绪（终端插件可用）'
-          : '自动安装未完成（请通过 Microsoft Store / python.org 手动安装 Python 3 并勾选 Add to PATH）'
-      }`
-    );
-  } else {
-    console.log('ℹ️  已跳过安装 Python 3（不影响 git-branches 使用，后续需要内嵌终端时再安装即可）。');
-  }
+} else {
+  console.log('ℹ️  本次未选择 ghostty-terminal，跳过 Python 3 依赖检查。');
 }
 
 const relaunched = winRestartExe ? relaunchWinAntigravity(winRestartExe) : false;

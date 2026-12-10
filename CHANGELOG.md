@@ -1,5 +1,11 @@
 # 更新日志 (Changelog)
 
+## v1.5.0 (2026-12-10)
+- 新增第三款插件 **`ai-gateway-bridge`（AI 协议转换）**：本地零依赖桥接，将仅支持 Anthropic 协议的上游网关模型实时转换为 OpenAI Chat Completions 接入 AGY / CC Switch（支持流式、思考链、工具调用）
+- 支持面板内一键批量测可用、一键同步 CC Switch（自动备份 + 自动满足上下文≥2×输出规则）、从 CC Switch 一键导入网关地址与 Key
+- 可选后台独立常驻模式（macOS LaunchAgent / Windows 无黑框启动项 / Linux systemd --user，开机自启、关闭 Antigravity 后继续服务）
+- 安装脚本升级：支持三款插件逐个选择安装（`--all` / `--only=` / `--skip=`），未选终端插件时自动跳过 Python 依赖检查
+
 ## v1.4.31 (2026-12-10)
 - 写索引命令前置等锁并扩充 Unable to write index 等锁竞争自动重试
 
