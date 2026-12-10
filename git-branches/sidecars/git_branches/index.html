@@ -2484,6 +2484,9 @@
       query: '',
       busy: false,
       polling: false,
+      loadingWsKey: '',
+      lastLoadAt: 0,
+      lastSwitchAttempt: null,
       pendingAction: null, // { type: 'del' | 'merge' | 'discard', target: string }
       expandedDiffKey: null, // `${ws}:${staged?1:0}:${file}`
       diffCache: {},
@@ -2979,15 +2982,34 @@
     async function openWorktreeSession(wtPath, branchHint = '', forceNew = false) {
       if (!wtPath) return false;
       try {
-        const matchedWt = (state.repo?.worktrees || []).find((w) => normalizeWsPath(w.path) === normalizeWsPath(wtPath));
+        const wtKey = normalizeWsPath(wtPath);
+        const now = Date.now();
+        // 若 8 秒内重复点同一工作树「切入」（可能原缓存会话被手动删除），自动跳过缓存强制重建/重查
+        const bypassCache = Boolean(
+          !forceNew &&
+          state.lastSwitchAttempt &&
+          state.lastSwitchAttempt.key === wtKey &&
+          now - state.lastSwitchAttempt.ts < 8000
+        );
+        state.lastSwitchAttempt = { key: wtKey, ts: now };
+        const matchedWt = (state.repo?.worktrees || []).find((w) => normalizeWsPath(w.path) === wtKey);
         const res = await apiPost('/api/worktree/session', {
           workspace: wtPath,
           worktreePath: wtPath,
           branch: branchHint,
           forceNew,
+          bypassCache,
           mainRepoRoot: state.repo?.mainRepoRoot || '',
           isMain: matchedWt ? Boolean(matchedWt.isMain) : undefined,
         });
+        if (typeof res?.timingMs === 'number') {
+          console.debug('[git-branches] worktree/session', {
+            wtPath,
+            timingMs: res.timingMs,
+            cached: Boolean(res.cached),
+            created: Boolean(res.created),
+          });
+        }
         if (!res.ok) {
           showToast(res.error || '切换会话失败', 'err');
           return false;
@@ -3955,13 +3977,20 @@
         return;
       }
       if (silent && (state.busy || state.polling || state.pendingAction || document.visibilityState !== 'visible')) return;
+      const wsKey = normalizeWsPath(state.activeWorkspace);
+      if (!silent && state.loadingWsKey && state.loadingWsKey === wsKey) return;
       if (silent) state.polling = true;
-      else setBusy(true, triggerBtn);
+      else {
+        state.loadingWsKey = wsKey;
+        setBusy(true, triggerBtn);
+      }
 
       try {
         const etagParam = silent && state.etag ? `&etag=${encodeURIComponent(state.etag)}` : '';
         const fastParam = fast ? '&fast=1' : '';
         const res = await apiGet(`/api/state?workspace=${encodeURIComponent(state.activeWorkspace)}${etagParam}${fastParam}`);
+        if (normalizeWsPath(state.activeWorkspace) !== wsKey) return;
+        state.lastLoadAt = Date.now();
         if (res.unchanged) return;
         if (!res.ok) {
           if (!silent) {
@@ -3984,7 +4013,10 @@
         if (!silent) showToast(err.message || '加载失败', 'err');
       } finally {
         if (silent) state.polling = false;
-        else setBusy(false);
+        else if (state.loadingWsKey === wsKey) {
+          state.loadingWsKey = '';
+          setBusy(false);
+        }
       }
     }
 
@@ -6671,7 +6703,8 @@
       const list = Array.isArray(uris) ? uris : [];
       state.workspaces = list;
       const primary = list[0] || '';
-      if (primary && normalizeWsPath(primary) !== normalizeWsPath(state.activeWorkspace)) {
+      const primaryKey = normalizeWsPath(primary);
+      if (primary && primaryKey !== normalizeWsPath(state.activeWorkspace)) {
         state.activeWorkspace = primary;
         state.etag = '';
         state.expandedDiffKey = null;
@@ -6680,7 +6713,7 @@
         state.commitDetailCache = {};
         state.commitFileDiffCache = {};
         loadState(false, null, true);
-      } else if (!state.repo && primary) {
+      } else if (!state.repo && primary && state.loadingWsKey !== primaryKey) {
         state.activeWorkspace = primary;
         loadState(false, null, true);
       }
@@ -6707,16 +6740,18 @@
       syncFromHostWorkspaces(uris);
     });
 
-    // Auto-refresh: single adaptive ETag polling (Windows 6s / macOS 3s) + instant refresh on window focus / tab visible
-    setInterval(() => loadState(true), isWinPlatform() ? 6000 : 3000);
-    window.addEventListener('focus', () => loadState(true));
+    // Auto-refresh: single adaptive ETag polling (Windows 10s / macOS 3s) + throttled refresh on window focus / tab visible
+    setInterval(() => loadState(true), isWinPlatform() ? 10000 : 3000);
+    window.addEventListener('focus', () => {
+      if (Date.now() - state.lastLoadAt >= 2000) loadState(true);
+    });
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
         const primary = state.workspaces[0] || '';
         const isViewingSub = state.subRepos.some((s) => normalizeWsPath(s.path) === normalizeWsPath(state.activeWorkspace));
         if (primary && !isViewingSub && normalizeWsPath(primary) !== normalizeWsPath(state.activeWorkspace)) {
           syncFromHostWorkspaces(state.workspaces);
-        } else {
+        } else if (Date.now() - state.lastLoadAt >= 2000) {
           loadState(true);
         }
       }
