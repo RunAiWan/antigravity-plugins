@@ -1273,7 +1273,9 @@
       display: none;
     }
     .tab {
-      padding: 6px 9px;
+      flex: 1 0 auto;
+      text-align: center;
+      padding: 6px 8px;
       border-radius: 4px 4px 0 0;
       font-size: 12px;
       color: var(--gb-muted);
@@ -1425,6 +1427,7 @@
       flex: 0 1 auto;
       min-height: 0;
       overflow-y: auto;
+      overscroll-behavior: contain;
       display: flex;
       flex-direction: column;
       gap: 4px;
@@ -1432,11 +1435,6 @@
     }
     .list > * {
       flex-shrink: 0;
-    }
-    .list .item,
-    .subdock-list .item {
-      content-visibility: auto;
-      contain-intrinsic-size: auto 44px;
     }
     .item {
       display: flex;
@@ -1561,8 +1559,11 @@
       flex-direction: column;
       gap: 6px;
       margin-top: 2px;
-      max-height: 46vh;
       overflow-y: auto;
+    }
+    .subrepos-dock.has-open-sub {
+      flex: 1 1 auto;
+      min-height: 200px;
     }
     .subrepos-dock.hidden { display: none; }
     .subdock-card {
@@ -1573,8 +1574,11 @@
       flex-direction: column;
       flex: 0 0 auto;
       min-height: 0;
-      max-height: 46vh;
       overflow: hidden;
+    }
+    .subdock-card.is-open {
+      flex: 1 1 auto;
+      min-height: 0;
     }
     .subdock-head {
       display: flex;
@@ -1644,6 +1648,7 @@
       flex: 1 1 auto;
       min-height: 0;
       overflow-y: auto;
+      overscroll-behavior: contain;
       display: flex;
       flex-direction: column;
       gap: 4px;
@@ -1666,6 +1671,15 @@
         margin-top 0.2s cubic-bezier(0.22, 1, 0.36, 1),
         display 0.2s allow-discrete;
     }
+    .app:has(.subrepos-dock.has-open-sub) .mainrepo-body:not(.hidden) {
+      flex: 0 1 auto;
+      min-height: 0;
+      max-height: 48%;
+    }
+    .app:has(.subrepos-dock.has-open-sub) .subrepos-dock.has-open-sub {
+      flex: 1 1 0%;
+      min-height: 180px;
+    }
     @starting-style {
       .mainrepo-body:not(.hidden) {
         height: 0;
@@ -1680,11 +1694,19 @@
       margin-top: -8px;
     }
     .subrepos-dock.expanded-full {
-      flex: 1 1 auto;
+      flex: 0 0 auto;
       min-height: 0;
       max-height: none;
     }
+    .subrepos-dock.expanded-full.has-open-sub {
+      flex: 1 1 auto;
+      min-height: 0;
+    }
     .subrepos-dock.expanded-full .subdock-card {
+      flex: 0 0 auto;
+      min-height: 0;
+    }
+    .subrepos-dock.expanded-full .subdock-card.is-open {
       flex: 1 1 auto;
       min-height: 0;
       max-height: 100%;
@@ -2311,6 +2333,56 @@
     .mr-step-link:hover {
       background: color-mix(in srgb, var(--gb-primary) 22%, transparent);
       border-color: var(--gb-primary);
+    }
+    .mr-copy-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-family: var(--gb-font-sans);
+      font-size: 11px;
+      line-height: 1.45;
+      font-weight: 500;
+      cursor: pointer;
+      color: color-mix(in srgb, var(--gb-fg) 78%, transparent);
+      background: color-mix(in srgb, var(--gb-fg) 6%, transparent);
+      border: 1px solid color-mix(in srgb, var(--gb-fg) 18%, transparent);
+      transition: background-color 0.15s var(--gb-ease), border-color 0.15s var(--gb-ease), color 0.15s var(--gb-ease);
+      vertical-align: middle;
+      flex-shrink: 0;
+    }
+    .mr-copy-btn svg {
+      width: 11px;
+      height: 11px;
+      flex-shrink: 0;
+      display: block;
+    }
+    .mr-copy-btn:hover {
+      color: var(--gb-fg);
+      background: color-mix(in srgb, var(--gb-fg) 12%, transparent);
+      border-color: color-mix(in srgb, var(--gb-fg) 34%, transparent);
+    }
+    .mr-copy-btn.is-copied {
+      color: color-mix(in srgb, #18a058 88%, var(--gb-fg));
+      background: rgba(24, 160, 88, 0.14);
+      border-color: rgba(24, 160, 88, 0.45);
+    }
+    .mr-copy-btn-inline {
+      margin-left: 6px;
+      padding: 0 5px;
+      font-size: 10.5px;
+    }
+    .mr-summary-link-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .mr-summary-link-main {
+      flex: 1;
+      min-width: 0;
+      word-break: break-all;
     }
     .mr-log-footer {
       display: flex;
@@ -4265,10 +4337,13 @@
       const subs = state.repo?.submodules || [];
       if (!subs.length) {
         dock.classList.add('hidden');
+        dock.classList.remove('has-open-sub');
         dock.innerHTML = '';
         return;
       }
       dock.classList.remove('hidden');
+      const hasOpenSub = subs.some((s) => Boolean(state.subPanelOpen[s.path]));
+      dock.classList.toggle('has-open-sub', hasOpenSub);
       const activeEl = document.activeElement;
       if (activeEl && dock.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA')) {
         return;
@@ -4331,7 +4406,7 @@
         if (sub.ahead > 0) subBadges.push(`<span class="badge badge-blue">↑${sub.ahead}</span>`);
         if (sub.behind > 0) subBadges.push(`<span class="badge badge-amber">↓${sub.behind}</span>`);
 
-        return `<div class="subdock-card">
+        return `<div class="subdock-card ${isOpen ? 'is-open' : ''}">
           <div class="subdock-head" data-act="toggle-sub-panel" ${wsAttr}>
             <div class="subdock-row1">
               <div class="subrepo-title">
@@ -4792,6 +4867,60 @@
       pending: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.55"><circle cx="9" cy="9" r="7.2"/></svg>',
     };
 
+    const MR_COPY_ICON_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/></svg>';
+
+    async function copyTextToClipboard(text) {
+      const val = String(text || '');
+      if (!val) return false;
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(val);
+          return true;
+        }
+      } catch {}
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = val;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-9999px';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        ta.setSelectionRange(0, val.length);
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        return Boolean(ok);
+      } catch {
+        return false;
+      }
+    }
+
+    $('mrResult')?.addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-copy-url]');
+      if (!btn) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const url = btn.getAttribute('data-copy-url') || '';
+      if (!url) return;
+      const ok = await copyTextToClipboard(url);
+      if (!ok) {
+        showToast('复制失败，请手动复制链接', 'err');
+        return;
+      }
+      const label = btn.getAttribute('data-copy-label') || '合并链接';
+      showToast(`已复制 ${label}`, 'ok');
+      btn.classList.add('is-copied');
+      const span = btn.querySelector('span');
+      const prev = span ? span.textContent : '';
+      if (span) span.textContent = '已复制';
+      clearTimeout(btn._copyTimer);
+      btn._copyTimer = setTimeout(() => {
+        btn.classList.remove('is-copied');
+        if (span && prev) span.textContent = prev;
+      }, 1600);
+    });
+
     function normalizeMrLogText(raw) {
       // 兼容 Windows CRLF / \r 及终端 ANSI 色码
       return String(raw || '')
@@ -4807,19 +4936,21 @@
     function parseMrSteps(rawOutput, targets, opts = {}) {
       const text = normalizeMrLogText(rawOutput);
       const { isRunning = false, autoMerge = true, toMaster = false, jenkins = false } = opts;
+      const summaryPos = text.search(/全仓库执行结果汇总/);
+      const mainText = summaryPos >= 0 ? text.slice(0, summaryPos) : text;
       const repoRe = /开始处理仓库:\s*([^\n]+)/g;
-      const repoMatches = [...text.matchAll(repoRe)];
+      const repoMatches = [...mainText.matchAll(repoRe)];
       const sections = repoMatches.length
         ? repoMatches.map((m, idx) => {
           const start = m.index;
-          const end = idx + 1 < repoMatches.length ? repoMatches[idx + 1].index : text.length;
-          return { repoName: m[1].trim(), body: text.slice(start, end) };
+          const end = idx + 1 < repoMatches.length ? repoMatches[idx + 1].index : mainText.length;
+          return { repoName: m[1].trim(), body: mainText.slice(start, end) };
         })
-        : [{ repoName: '', body: text }];
+        : [{ repoName: '', body: mainText }];
 
       const groups = [];
       const envList = [...(Array.isArray(targets) ? targets : [])];
-      if ((toMaster || /正在创建 MR:[^\n]*➔\s*\[master\]/.test(text)) && !envList.includes('master')) {
+      if ((toMaster || /正在核查终局联动:[^\n]*\[master\]|正在创建 MR:[^\n]*➔\s*\[master\]|\[pre_prod\]\s*➔\s*\[master\]/.test(mainText)) && !envList.includes('master')) {
         envList.push('master');
       }
 
@@ -4844,15 +4975,28 @@
         steps.push({ status: pushStatus, label: pushLabel });
 
         for (const env of envList) {
+          const isMaster = env === 'master';
           const eEsc = escapeRegExpStr(env);
-          const envStartRe = new RegExp(`(?:正在创建 MR:[^\\n]*\\[${eEsc}\\]|目标分支\\s*\\[${eEsc}\\]|跳过:\\s*目标分支\\s*\\[${eEsc}\\]|安全阻断:[\\s\\S]{0,120}\\[${eEsc}\\])`);
-          const mStart = b.match(envStartRe);
           let envChunk = '';
-          if (mStart) {
-            const fromIdx = mStart.index;
-            const rest = b.slice(fromIdx);
-            const nextSep = rest.search(/\n-{6,}|\n={6,}/);
-            envChunk = nextSep > 0 ? rest.slice(0, nextSep) : rest;
+          if (isMaster) {
+            const mTrigger = b.match(/(?:正在核查终局联动:[^\n]*\[master\]|已跳过\s*\[pre_prod\]\s*➔\s*\[master\]|已自动阻断\s*\[pre_prod\]\s*➔\s*\[master\]|\[master\]\s*主干已包含|正在创建 MR:[^\n]*\[master\])/);
+            if (mTrigger) {
+              const rest = b.slice(mTrigger.index);
+              // 跳过“正在核查终局联动”标题下方紧跟的 === 分隔线
+              const afterHeaderSep = rest.match(/^[^\n]*\n[=\-]{6,}[^\n]*\n/);
+              const searchOffset = afterHeaderSep ? afterHeaderSep[0].length : 0;
+              const nextSepRel = rest.slice(searchOffset).search(/\n={6,}/);
+              envChunk = nextSepRel > 0 ? rest.slice(0, searchOffset + nextSepRel) : rest;
+            }
+          } else {
+            const envStartRe = new RegExp(`(?:正在创建 MR:[^\\n]*\\[${eEsc}\\]|目标分支\\s*\\[${eEsc}\\]|跳过:\\s*目标分支\\s*\\[${eEsc}\\]|安全阻断:[\\s\\S]{0,120}\\[${eEsc}\\])`);
+            const mStart = b.match(envStartRe);
+            if (mStart) {
+              const fromIdx = mStart.index;
+              const rest = b.slice(fromIdx);
+              const nextSep = rest.search(/\n-{6,}|\n={6,}/);
+              envChunk = nextSep > 0 ? rest.slice(0, nextSep) : rest;
+            }
           }
 
           const urlMatch = envChunk.match(/https?:\/\/[^\s<>"'）)]+\/merge_requests\/(\d+)/) || envChunk.match(/https?:\/\/[^\s<>"'）)]+/);
@@ -4866,6 +5010,38 @@
           if (!envChunk) {
             if (!isRunning && /❌|失败/.test(b)) {
               status = 'pending';
+            }
+          } else if (isMaster) {
+            if (/主干已包含|已包含源分支全部代码/.test(envChunk)) {
+              status = 'done';
+              label = '[master] 主干已包含最新代码，自动跳过';
+            } else if (/已跳过\s*\[pre_prod\]\s*➔\s*\[master\]/.test(envChunk)) {
+              status = 'warn';
+              label = '[master] 因 pre_prod 未完成，已跳过';
+            } else if (/安全阻断|已自动阻断\s*\[pre_prod\]\s*➔\s*\[master\]/.test(envChunk)) {
+              status = 'warn';
+              label = '[master] 前置未就绪，已安全阻断';
+            } else if (/存在合并冲突|存在代码冲突/.test(envChunk)) {
+              status = 'error';
+              label = '[master] 存在合并冲突，需先解决冲突';
+            } else if (/创建[^\n]*MR 失败|创建 MR 失败/.test(envChunk)) {
+              status = 'error';
+              label = '向 [master] 创建 MR 失败';
+            } else if (/已成功自动合并/.test(envChunk)) {
+              status = 'done';
+              label = '已创建并自动合并到 [master]';
+            } else if (/已存在未关闭的合并请求|MR 已存在/.test(envChunk)) {
+              status = 'done';
+              label = '[master] MR 已存在（待审批）';
+            } else if (mrUrl || /成功创建\s*\[pre_prod\]\s*➔\s*\[master\]\s*的 MR|成功创建向\s*\[master\]\s*的 MR|\[master\]\s*MR 已成功创建/.test(envChunk)) {
+              status = 'done';
+              label = '[master] MR 已成功创建';
+            } else if (isRunning) {
+              status = 'active';
+              label = `正在向 [master] 创建${autoMerge ? '并合并 ' : ''}MR`;
+            } else {
+              status = 'warn';
+              label = '[master] 流程未完成';
             }
           } else if (/已包含源分支全部代码|目标分支\s*\[[^\]]+\]\s*与源分支相同/.test(envChunk)) {
             status = 'done';
@@ -4938,13 +5114,21 @@
       const items = [];
       for (const line of lines) {
         if (/^[=\-─]{6,}$/.test(line) || /全仓库执行结果汇总/.test(line)) continue;
-        if (/^(📦|🎉|✅|❌|⚠️|⚡|🔗)/.test(line)) {
+        if (/^(📦|🎉|✅|❌|⚠️|⚡|🔗|👑)/.test(line)) {
           if (/^📦\s*【/.test(line)) continue;
           let type = 'info';
-          if (/^(🎉|✅)/.test(line)) type = 'ok';
+          let displayText = line;
+          if (/^👑/.test(line)) {
+            if (/冲突|失败/.test(line)) type = 'err';
+            else if (/阻断|跳过/.test(line)) type = 'warn';
+            else {
+              type = 'ok';
+              displayText = displayText.replace(/MR 已创建\/已存在（待审批\/手动合并）/, 'MR 已成功创建（受保护分支需审批）');
+            }
+          } else if (/^(🎉|✅)/.test(line)) type = 'ok';
           else if (/^❌/.test(line)) type = 'err';
           else if (/^(⚠️|⚡)/.test(line)) type = 'warn';
-          items.push({ type, text: line });
+          items.push({ type, text: displayText });
         }
       }
       return items;
@@ -4999,7 +5183,14 @@
         const summaryItems = extractMrSummary(rawOutput);
         if (summaryItems.length) {
           summaryEl.innerHTML = summaryItems
-            .map((it) => `<div class="mr-summary-item is-${it.type}">${renderMrInlineTokens(it.text)}</div>`)
+            .map((it) => {
+              const pureLink = it.text.match(/^🔗\s*(https?:\/\/[^\s<>"'）)]+)$/);
+              if (pureLink) {
+                const safeUrl = escapeHtml(pureLink[1]);
+                return `<div class="mr-summary-item is-${it.type} mr-summary-link-row"><span class="mr-summary-link-main">🔗 <a class="mr-log-url" href="${safeUrl}" target="_blank" rel="noopener">${safeUrl}</a></span><button type="button" class="mr-copy-btn" data-copy-url="${safeUrl}" data-copy-label="合并链接" title="一键复制合并链接">${MR_COPY_ICON_SVG}<span>复制</span></button></div>`;
+              }
+              return `<div class="mr-summary-item is-${it.type}">${renderMrInlineTokens(it.text)}</div>`;
+            })
             .join('');
           summaryEl.classList.remove('hidden');
         } else {
@@ -5027,7 +5218,7 @@
       return parts.map((part, idx) => {
         if (idx % 2 === 1) {
           const safeUrl = escapeHtml(part);
-          return `<a class="mr-log-url" href="${safeUrl}" target="_blank" rel="noopener">${safeUrl}</a>`;
+          return `<a class="mr-log-url" href="${safeUrl}" target="_blank" rel="noopener">${safeUrl}</a><button type="button" class="mr-copy-btn mr-copy-btn-inline" data-copy-url="${safeUrl}" data-copy-label="合并链接" title="一键复制合并链接">${MR_COPY_ICON_SVG}<span>复制</span></button>`;
         }
         return escapeHtml(part)
           .replace(/\[([^\]]+)\]/g, '<span class="mr-env-pill">$1</span>')
@@ -5037,11 +5228,22 @@
 
     function formatMrLogHtml(raw) {
       const lines = normalizeMrLogText(raw).split('\n');
+      let skipNextMasterMergeResp = false;
       return lines.map((line) => {
-        const trimmed = line.trim();
+        let trimmed = line.trim();
         if (!trimmed) return '';
+        if (skipNextMasterMergeResp) {
+          skipNextMasterMergeResp = false;
+          if (/^GitLab 响应:/.test(trimmed)) return '';
+        }
         if (/^[=\-─]{6,}$/.test(trimmed)) {
           return '<div class="mr-log-divider"></div>';
+        }
+        if (/\[master\]\s*MR 已成功创建，但未能自动合并/.test(trimmed)) {
+          trimmed = '✅ [master] MR 已成功创建（受保护分支需审批合并）';
+          skipNextMasterMergeResp = true;
+        } else if (/\[master\]\s*MR 已存在（待审批\/手动合并）/.test(trimmed)) {
+          trimmed = '✅ [master] MR 已存在（受保护分支需审批合并）';
         }
         const html = renderMrInlineTokens(trimmed);
         let cls = 'mr-line';
@@ -6551,6 +6753,12 @@
             clearTimeout(body._animTimer);
             body.classList.add('is-animating');
             body.classList.toggle('hidden', !isOpen);
+            card?.classList.toggle('is-open', isOpen);
+            const dock = $('subreposDock');
+            if (dock) {
+              const anyOpen = Boolean(dock.querySelector('.subdock-card.is-open'));
+              dock.classList.toggle('has-open-sub', anyOpen);
+            }
             arrow?.classList.toggle('collapsed', !isOpen);
             body._animTimer = setTimeout(() => body.classList.remove('is-animating'), 260);
           } else {
