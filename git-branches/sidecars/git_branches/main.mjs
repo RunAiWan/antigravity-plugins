@@ -109,15 +109,49 @@ async function runGitOnce(cwd, args, timeoutMs = 30000) {
   }
 }
 
+const GIT_TRANSIENT_LOCK_RE = /(?:\.lock['"]?:\s*File exists|Unable to write (?:new )?index|Unable to create ['"][^'"]*\.lock['"]|cannot lock ref .*File exists)/i;
+const GIT_MUTATING_INDEX_CMDS = new Set([
+  'merge', 'checkout', 'switch', 'rebase', 'cherry-pick', 'revert',
+  'stash', 'reset', 'commit', 'add', 'rm', 'restore', 'apply', 'pull',
+]);
+
+async function waitForGitIndexUnlocked(cwd, maxWaitMs = 1500) {
+  const gitDir = readGitDirSyncFast(cwd);
+  if (!gitDir) return;
+  const lockPath = join(gitDir, 'index.lock');
+  const deadline = Date.now() + maxWaitMs;
+  while (existsSync(lockPath) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 120));
+  }
+}
+
 async function runGit(cwd, args, timeoutMs = 30000) {
-  const delays = [300, 600];
+  const subCmd = String(args?.[0] || '').toLowerCase();
+  const mutatesIndex = GIT_MUTATING_INDEX_CMDS.has(subCmd);
+  if (mutatesIndex) {
+    await waitForGitIndexUnlocked(cwd, 1500);
+  }
+  const delays = [400, 900, 1600];
   for (let attempt = 0; attempt <= delays.length; attempt++) {
     try {
       return await runGitOnce(cwd, args, timeoutMs);
     } catch (err) {
-      if (attempt < delays.length && /index\.lock['"]?:\s*File exists/i.test(err?.message || '')) {
-        await new Promise((r) => setTimeout(r, delays[attempt]));
-        continue;
+      const msg = String(err?.message || '');
+      const isLockErr = GIT_TRANSIENT_LOCK_RE.test(msg)
+        && !/CONFLICT|Automatic merge failed|You have not concluded your merge/i.test(msg);
+      if (isLockErr) {
+        if (subCmd === 'merge') {
+          const gitDir = readGitDirSyncFast(cwd);
+          if (gitDir && existsSync(join(gitDir, 'MERGE_HEAD'))) {
+            throw err;
+          }
+        }
+        if (attempt < delays.length) {
+          await new Promise((r) => setTimeout(r, delays[attempt]));
+          await waitForGitIndexUnlocked(cwd, 1500);
+          continue;
+        }
+        throw new Error(`${msg}\n（.git 索引正被其他进程占用，常见于 Sourcetree / VS Code 后台刷新，请稍后重试或关闭并发 Git 工具）`);
       }
       throw err;
     }

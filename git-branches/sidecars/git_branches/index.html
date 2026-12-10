@@ -1964,6 +1964,17 @@
       background: rgba(168, 85, 247, 0.12);
       color: color-mix(in srgb, #a855f7 82%, var(--gb-fg));
     }
+    .mr-chip:has(input:disabled),
+    .mr-opts .checkbox-label:has(input:disabled) {
+      opacity: 0.55;
+      cursor: not-allowed;
+      pointer-events: none;
+    }
+    #mrPkgSelect:disabled,
+    #mrTitleInput:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
     .mr-opts {
       display: flex;
       flex-wrap: wrap;
@@ -2196,7 +2207,12 @@
       height: 16px;
       display: block;
     }
-    .mr-step.is-done .mr-step-icon { color: #f97316; }
+    .mr-step.is-done .mr-step-icon {
+      color: color-mix(in srgb, #34d399 82%, var(--gb-fg));
+    }
+    .mr-step.is-done .mr-step-icon svg circle {
+      fill: rgba(52, 211, 153, 0.12);
+    }
     .mr-step.is-active .mr-step-icon { color: var(--gb-primary); }
     .mr-step.is-error .mr-step-icon { color: var(--gb-red); }
     .mr-step.is-warn .mr-step-icon { color: var(--gb-amber); }
@@ -4825,6 +4841,18 @@
       $('mrToMaster').checked = false;
       $('mrJenkins').checked = false;
       $('mrPkgSelect').value = 'root';
+      setMrFormDisabled(false);
+    }
+
+    function setMrFormDisabled(disabled) {
+      const flag = Boolean(disabled);
+      document.querySelectorAll('#mrTargets input[type="checkbox"]').forEach((el) => {
+        el.disabled = flag;
+      });
+      ['mrAutoMerge', 'mrToMaster', 'mrJenkins', 'mrPkgSelect', 'mrTitleInput'].forEach((id) => {
+        const el = $(id);
+        if (el) el.disabled = flag;
+      });
     }
 
     $('btnCancelMr').addEventListener('click', () => {
@@ -5291,6 +5319,7 @@
       btn.textContent = '执行中…';
       btn.disabled = true;
       btn.classList.add('is-loading');
+      setMrFormDisabled(true);
       $('btnStopMr').classList.remove('hidden');
       $('mrMergedBanner')?.classList.add('hidden');
       $('mrResolveBar').classList.add('hidden');
@@ -5411,6 +5440,7 @@
             btn.textContent = prevText;
             btn.disabled = false;
             btn.classList.remove('is-loading');
+            setMrFormDisabled(false);
             $('btnStopMr').classList.add('hidden');
             $('mrPromptBar').classList.add('hidden');
             if (st.state) {
@@ -5444,6 +5474,7 @@
         btn.textContent = prevText;
         btn.disabled = false;
         btn.classList.remove('is-loading');
+        setMrFormDisabled(false);
         $('btnStopMr').classList.add('hidden');
       }
     });
