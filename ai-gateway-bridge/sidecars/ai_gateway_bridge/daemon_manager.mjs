@@ -181,7 +181,8 @@ ${envBlock}  <key>RunAtLoad</key>
       `sh.Run ${cmd}, 0, False`,
       '',
     ].filter(Boolean).join('\r\n')
-    fs.writeFileSync(vbsPath, vbs, 'utf8')
+    // Windows wscript.exe 按系统 ANSI(GBK) 读 UTF-8 文件，中文用户名路径会乱码；写 UTF-16LE + BOM 可完美支持任意 Unicode 路径
+    fs.writeFileSync(vbsPath, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(vbs, 'utf16le')]))
 
     // Spawn immediately in detached hidden background mode
     const child = spawn(runtime.bin, [DAEMON_SCRIPT], {

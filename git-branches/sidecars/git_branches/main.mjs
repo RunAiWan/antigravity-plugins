@@ -5439,12 +5439,92 @@ app.api('/api/worktree/conflict-resolve', async (data) => {
         state,
       };
     }
-    mkdirSync(dirname(wtPath), { recursive: true });
+    const wtParentDir = dirname(wtPath);
+    mkdirSync(wtParentDir, { recursive: true });
 
-    await runGit(mainRepoRoot, ['-c', 'checkout.workers=0', 'worktree', 'add', '--detach', wtPath, `origin/${targetEnv}`], 60000);
+    const mainModules = join(mainRepoRoot, 'node_modules');
+    const targetWtModules = join(wtPath, 'node_modules');
+    let parallelCloneJob = null;
+    if (process.platform !== 'win32' && existsSync(mainModules)) {
+      parallelCloneJob = {
+        cancelled: false,
+        promise: stageCloneNodeModules(mainModules, wtParentDir, targetWtModules),
+      };
+    }
+    const abortParallelClone = () => {
+      if (!parallelCloneJob) return;
+      parallelCloneJob.cancelled = true;
+      parallelCloneJob.promise
+        .then((staged) => {
+          if (staged?.tmpDst) evictDirInBackground(staged.tmpDst, wtParentDir);
+        })
+        .catch(() => {});
+    };
+
+    try {
+      await runGit(mainRepoRoot, ['-c', 'checkout.workers=0', 'worktree', 'add', '--detach', wtPath, `origin/${targetEnv}`], 60000);
+    } catch (addErr) {
+      abortParallelClone();
+      throw addErr;
+    }
     await initWorktreeSubmodules(mainRepoRoot, wtPath).catch(() => {});
     const modsName = detectMrModsName(mainRepoRoot, []);
-    await linkSharedNodeModules(mainRepoRoot, wtPath, modsName, { preferSymlink: true });
+    ensureExcludeNodeModules(mainRepoRoot, modsName);
+    if (process.platform === 'win32') {
+      await linkSharedNodeModules(mainRepoRoot, wtPath, modsName, { preferSymlink: true });
+    } else {
+      const applyStagedRoot = async (staged) => {
+        if (!staged || parallelCloneJob?.cancelled || !existsSync(wtPath)) {
+          if (staged?.tmpDst) evictDirInBackground(staged.tmpDst, wtParentDir);
+          return { ok: false, mode: '' };
+        }
+        if (staged.ok && staged.tmpDst && !pathEntryExists(targetWtModules)) {
+          try {
+            await renameWithRetry(staged.tmpDst, targetWtModules);
+            return { ok: true, mode: staged.mode };
+          } catch {
+            evictDirInBackground(staged.tmpDst, wtParentDir);
+          }
+        }
+        if (!pathEntryExists(targetWtModules) && existsSync(mainModules)) {
+          try {
+            symlinkSync(mainModules, targetWtModules, 'dir');
+            return { ok: true, mode: 'symlink' };
+          } catch {}
+        }
+        return { ok: false, mode: '' };
+      };
+
+      let cloningInBackground = false;
+      if (parallelCloneJob) {
+        const raceRes = await Promise.race([
+          parallelCloneJob.promise.then((staged) => ({ done: true, staged })),
+          new Promise((r) => setTimeout(() => r({ done: false }), 1500)),
+        ]);
+        if (raceRes.done) {
+          await applyStagedRoot(raceRes.staged);
+        } else {
+          const jobRef = parallelCloneJob;
+          const key = wtPathKey(wtPath);
+          activeDepsClones.set(key, jobRef);
+          cloningInBackground = true;
+          jobRef.promise
+            .then(async (staged) => {
+              await applyStagedRoot(staged);
+              if (modsName && !jobRef.cancelled && existsSync(join(mainRepoRoot, modsName, 'node_modules'))) {
+                await cloneSingleNodeModules(join(mainRepoRoot, modsName, 'node_modules'), join(wtPath, modsName, 'node_modules'));
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              if (activeDepsClones.get(key) === jobRef) activeDepsClones.delete(key);
+            });
+        }
+      }
+      if (!cloningInBackground && modsName && existsSync(join(mainRepoRoot, modsName, 'node_modules')) && existsSync(join(wtPath, modsName))) {
+        await cloneSingleNodeModules(join(mainRepoRoot, modsName, 'node_modules'), join(wtPath, modsName, 'node_modules'));
+      }
+    }
     syncLocalEnvAndAiConfigs(mainRepoRoot, wtPath);
 
     await writeWorktreeConflictMeta(wtPath, {

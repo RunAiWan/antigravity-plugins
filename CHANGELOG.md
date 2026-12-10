@@ -1,5 +1,10 @@
 # 更新日志 (Changelog)
 
+## v1.5.1 (2026-12-10)
+- `git-branches`：对齐「工作树解冲突」与「新建工作树」的依赖克隆逻辑，macOS/Linux 改为并行零拷贝克隆（`⚡ 零拷贝依赖`，不再出现 `⚠️ 软链依赖` 提示），Windows 保持 1ms Junction 秒建
+- `ai-gateway-bridge`：Windows 后台常驻启动脚本 `.vbs` 改用 UTF-16LE + BOM 编码，彻底兼容中文 Windows 用户名路径
+- 安装脚本：`install-win.bat` 支持透传命令行参数（如 `--only=` / `--all`），Windows 更新/卸载进程清理同步覆盖 `Antigravity Helper.exe`
+
 ## v1.5.0 (2026-12-10)
 - 新增第三款插件 **`ai-gateway-bridge`（AI 协议转换）**：本地零依赖桥接，将仅支持 Anthropic 协议的上游网关模型实时转换为 OpenAI Chat Completions 接入 AGY / CC Switch（支持流式、思考链、工具调用）
 - 支持面板内一键批量测可用、一键同步 CC Switch（自动备份 + 自动满足上下文≥2×输出规则）、从 CC Switch 一键导入网关地址与 Key

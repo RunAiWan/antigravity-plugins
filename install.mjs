@@ -260,7 +260,7 @@ function getWinAntigravityState() {
       '$ag = $procs | Where-Object { $_.Name -eq "Antigravity.exe" -and $_.ExecutablePath } | Select-Object -First 1;',
       'if (-not $ag) { $ag = $procs | Where-Object { $_.Name -eq "Antigravity.exe" } | Select-Object -First 1 };',
       '$exe = if ($ag -and $ag.ExecutablePath) { $ag.ExecutablePath } else { "" };',
-      '$sc = $procs | Where-Object { -not $ancSet.ContainsKey([int]$_.ProcessId) -and $_.Name -in @("node.exe","python.exe","pythonw.exe") -and $_.CommandLine -and $_.CommandLine -match "' + PLUGIN_ID_RE + '" } | Select-Object -First 1;',
+      '$sc = $procs | Where-Object { -not $ancSet.ContainsKey([int]$_.ProcessId) -and $_.Name -in @("node.exe","python.exe","pythonw.exe","Antigravity Helper.exe") -and $_.CommandLine -and $_.CommandLine -match "' + PLUGIN_ID_RE + '" } | Select-Object -First 1;',
       'Write-Output ("RUNNING=" + [bool]$ag);',
       'Write-Output ("SIDECARS=" + [bool]$sc);',
       'Write-Output ("ANCESTOR=" + $anc);',
@@ -304,7 +304,7 @@ function stopWinAntigravityAndSidecars(includeHost = true) {
       '$byPid = @{}; foreach ($p in $procs) { $byPid[[int]$p.ProcessId] = $p };',
       '$ancSet = @{}; $cur = ' + process.pid + ';',
       'for ($i = 0; $i -lt 24 -and $cur -gt 0; $i++) { $ancSet[$cur] = $true; $p = $byPid[$cur]; if (-not $p) { break }; $cur = [int]$p.ParentProcessId };',
-      '$targets = $procs | Where-Object { -not $ancSet.ContainsKey([int]$_.ProcessId) -and (' + hostFilter + '($_.Name -in @("node.exe","python.exe","pythonw.exe") -and $_.CommandLine -and $_.CommandLine -match "' + PLUGIN_ID_RE + '")) };',
+      '$targets = $procs | Where-Object { -not $ancSet.ContainsKey([int]$_.ProcessId) -and (' + hostFilter + '($_.Name -in @("node.exe","python.exe","pythonw.exe","Antigravity Helper.exe") -and $_.CommandLine -and $_.CommandLine -match "' + PLUGIN_ID_RE + '")) };',
       'foreach ($t in $targets) { Stop-Process -Id $t.ProcessId -Force -ErrorAction SilentlyContinue };',
     ].join(' ');
     execFileSync('powershell.exe', ['-NoProfile', '-Command', ps], {

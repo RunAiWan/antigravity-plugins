@@ -7,6 +7,6 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-node "%~dp0install.mjs"
+node "%~dp0install.mjs" %*
 echo.
 pause
