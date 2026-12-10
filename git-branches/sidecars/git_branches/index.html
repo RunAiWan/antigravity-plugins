@@ -1557,8 +1557,8 @@
       min-height: 0;
       display: flex;
       flex-direction: column;
-      gap: 6px;
-      margin-top: 2px;
+      gap: 8px;
+      margin-top: 0;
       overflow-y: auto;
     }
     .subrepos-dock.has-open-sub {
@@ -1567,9 +1567,9 @@
     }
     .subrepos-dock.hidden { display: none; }
     .subdock-card {
-      background: var(--gb-card);
-      border: 1px solid var(--gb-border);
-      border-radius: var(--gb-radius);
+      background: transparent;
+      border: none;
+      border-radius: 0;
       display: flex;
       flex-direction: column;
       flex: 0 0 auto;
@@ -1581,13 +1581,17 @@
       min-height: 0;
     }
     .subdock-head {
+      background: var(--gb-card);
+      border: 1px solid var(--gb-border);
+      border-radius: var(--gb-radius);
       display: flex;
       flex-direction: column;
-      gap: 6px;
-      padding: 8px 10px;
+      gap: 7px;
+      padding: 9px 11px;
       cursor: pointer;
       user-select: none;
       flex-shrink: 0;
+      transition: background-color 0.16s var(--gb-ease);
     }
     .subdock-row1 {
       display: flex;
@@ -1602,11 +1606,10 @@
     }
     .subdock-head:hover { background: var(--gb-card-hover); }
     .subdock-body {
-      border-top: 1px solid var(--gb-border);
-      padding: 8px;
+      padding: 8px 0 0 0;
       display: flex;
       flex-direction: column;
-      gap: 7px;
+      gap: 8px;
       flex: 1 1 auto;
       min-height: 0;
       height: auto;
@@ -1619,27 +1622,10 @@
       transition:
         height 0.2s cubic-bezier(0.22, 1, 0.36, 1),
         opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1),
-        padding-top 0.2s cubic-bezier(0.22, 1, 0.36, 1),
-        padding-bottom 0.2s cubic-bezier(0.22, 1, 0.36, 1),
-        border-top-width 0.2s cubic-bezier(0.22, 1, 0.36, 1),
-        display 0.2s allow-discrete;
-    }
-    @starting-style {
-      .subdock-body.is-animating:not(.hidden) {
-        height: 0;
-        opacity: 0;
-        padding-top: 0;
-        padding-bottom: 0;
-        border-top-width: 0;
-      }
+        padding-top 0.2s cubic-bezier(0.22, 1, 0.36, 1);
     }
     .subdock-body.hidden {
       display: none;
-      height: 0;
-      opacity: 0;
-      padding-top: 0;
-      padding-bottom: 0;
-      border-top-width: 0;
     }
     .subdock-body .panel-box {
       transition: none;
@@ -1652,6 +1638,7 @@
       display: flex;
       flex-direction: column;
       gap: 4px;
+      padding-right: 2px;
     }
     .subdock-list > * { flex-shrink: 0; }
     .mainrepo-body {
@@ -1664,12 +1651,13 @@
       opacity: 1;
       overflow: hidden;
       contain: layout paint;
+    }
+    .mainrepo-body.is-animating {
       will-change: height, opacity;
       transition:
         height 0.2s cubic-bezier(0.22, 1, 0.36, 1),
         opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1),
-        margin-top 0.2s cubic-bezier(0.22, 1, 0.36, 1),
-        display 0.2s allow-discrete;
+        margin-top 0.2s cubic-bezier(0.22, 1, 0.36, 1);
     }
     .app:has(.subrepos-dock.has-open-sub) .mainrepo-body:not(.hidden) {
       flex: 0 1 auto;
@@ -1680,18 +1668,8 @@
       flex: 1 1 0%;
       min-height: 180px;
     }
-    @starting-style {
-      .mainrepo-body:not(.hidden) {
-        height: 0;
-        opacity: 0;
-        margin-top: -8px;
-      }
-    }
     .mainrepo-body.hidden {
       display: none;
-      height: 0;
-      opacity: 0;
-      margin-top: -8px;
     }
     .subrepos-dock.expanded-full {
       flex: 0 0 auto;
@@ -6101,11 +6079,97 @@
       btn.addEventListener('click', () => switchTab(btn.dataset.tab));
     });
 
+    function clearMainRepoAnim(mainBody) {
+      if (!mainBody) return;
+      clearTimeout(mainBody._animTimer);
+      mainBody._animTimer = null;
+      if (mainBody._animEndHandler) {
+        mainBody.removeEventListener('transitionend', mainBody._animEndHandler);
+        mainBody._animEndHandler = null;
+      }
+      mainBody.classList.remove('is-animating');
+    }
+
+    function clearMainRepoInlineStyles(mainBody) {
+      mainBody.style.flex = '';
+      mainBody.style.maxHeight = '';
+      mainBody.style.height = '';
+      mainBody.style.marginTop = '';
+      mainBody.style.opacity = '';
+    }
+
+    function animateMainRepoToggle(collapsed) {
+      const mainBody = $('mainRepoBody');
+      const dock = $('subreposDock');
+      $('mainRepoArrow')?.classList.toggle('collapsed', collapsed);
+      if (!mainBody) return;
+      clearMainRepoAnim(mainBody);
+
+      const wasHidden = mainBody.classList.contains('hidden');
+      const curRect = wasHidden ? null : mainBody.getBoundingClientRect();
+      const cs = wasHidden ? null : getComputedStyle(mainBody);
+      const curH = curRect ? curRect.height : 0;
+      const curOpacity = cs ? cs.opacity : '0';
+      const curMarginTop = cs ? cs.marginTop : '-8px';
+
+      const finish = () => {
+        clearMainRepoAnim(mainBody);
+        clearMainRepoInlineStyles(mainBody);
+        mainBody.classList.toggle('hidden', collapsed);
+        dock?.classList.toggle('expanded-full', collapsed);
+      };
+
+      if (collapsed) {
+        if (curH <= 1) {
+          finish();
+          return;
+        }
+        mainBody.classList.remove('hidden');
+        mainBody.style.flex = '0 0 auto';
+        mainBody.style.maxHeight = 'none';
+        mainBody.style.height = `${curH.toFixed(2)}px`;
+        mainBody.style.marginTop = curMarginTop;
+        mainBody.style.opacity = curOpacity;
+        void mainBody.offsetHeight;
+
+        mainBody.classList.add('is-animating');
+        mainBody.style.height = '0px';
+        mainBody.style.marginTop = '-8px';
+        mainBody.style.opacity = '0';
+      } else {
+        clearMainRepoInlineStyles(mainBody);
+        mainBody.classList.remove('hidden');
+        dock?.classList.remove('expanded-full');
+        const targetH = mainBody.getBoundingClientRect().height;
+        if (targetH <= 1) {
+          finish();
+          return;
+        }
+        mainBody.style.flex = '0 0 auto';
+        mainBody.style.maxHeight = 'none';
+        mainBody.style.height = `${curH.toFixed(2)}px`;
+        mainBody.style.marginTop = curMarginTop;
+        mainBody.style.opacity = curOpacity;
+        void mainBody.offsetHeight;
+
+        mainBody.classList.add('is-animating');
+        mainBody.style.height = `${targetH.toFixed(2)}px`;
+        mainBody.style.marginTop = '0px';
+        mainBody.style.opacity = '1';
+      }
+
+      const onEnd = (ev) => {
+        if (ev.target !== mainBody || ev.propertyName !== 'height') return;
+        finish();
+      };
+      mainBody._animEndHandler = onEnd;
+      mainBody.addEventListener('transitionend', onEnd);
+      mainBody._animTimer = setTimeout(finish, 260);
+    }
+
     $('btnToggleMainRepo').addEventListener('click', () => {
       state.mainCollapsed = !state.mainCollapsed;
-      $('mainRepoBody').classList.toggle('hidden', state.mainCollapsed);
-      $('mainRepoArrow').classList.toggle('collapsed', state.mainCollapsed);
-      $('subreposDock').classList.toggle('expanded-full', state.mainCollapsed);
+      animateMainRepoToggle(state.mainCollapsed);
     });
 
     $('searchInput').addEventListener('input', (e) => {
@@ -6739,6 +6803,114 @@
       }
     }
 
+    function clearSubdockAnim(body) {
+      if (!body) return;
+      clearTimeout(body._animTimer);
+      body._animTimer = null;
+      if (body._animEndHandler) {
+        body.removeEventListener('transitionend', body._animEndHandler);
+        body._animEndHandler = null;
+      }
+      body.classList.remove('is-animating');
+    }
+
+    function clearSubdockInlineStyles(body) {
+      body.style.flex = '';
+      body.style.height = '';
+      body.style.paddingTop = '';
+      body.style.paddingBottom = '';
+      body.style.borderTopWidth = '';
+      body.style.opacity = '';
+    }
+
+    function animateSubdockToggle(card, body, arrow, isOpen) {
+      const dock = $('subreposDock');
+      arrow?.classList.toggle('collapsed', !isOpen);
+      clearSubdockAnim(body);
+
+      const wasHidden = body.classList.contains('hidden');
+      const curRect = wasHidden ? null : body.getBoundingClientRect();
+      const cs = wasHidden ? null : getComputedStyle(body);
+      const curH = curRect ? curRect.height : 0;
+      const curOpacity = cs ? cs.opacity : '0';
+      const curPadTop = cs ? cs.paddingTop : '0px';
+      const curPadBottom = cs ? cs.paddingBottom : '0px';
+      const curBorderTop = cs ? cs.borderTopWidth : '0px';
+
+      const syncDockOpenState = () => {
+        if (!dock) return;
+        const anyOpen = Boolean(dock.querySelector('.subdock-card.is-open'));
+        dock.classList.toggle('has-open-sub', anyOpen);
+      };
+
+      const finish = () => {
+        if (!body.isConnected) return;
+        clearSubdockAnim(body);
+        clearSubdockInlineStyles(body);
+        card?.classList.toggle('is-open', isOpen);
+        body.classList.toggle('hidden', !isOpen);
+        syncDockOpenState();
+      };
+
+      if (!isOpen) {
+        if (curH <= 1) {
+          finish();
+          return;
+        }
+        body.classList.remove('hidden');
+        body.style.flex = '0 0 auto';
+        body.style.height = `${curH.toFixed(2)}px`;
+        body.style.paddingTop = curPadTop;
+        body.style.paddingBottom = curPadBottom;
+        body.style.borderTopWidth = curBorderTop;
+        body.style.opacity = curOpacity;
+        card?.classList.remove('is-open');
+        syncDockOpenState();
+        void body.offsetHeight;
+
+        body.classList.add('is-animating');
+        body.style.height = '0px';
+        body.style.paddingTop = '0px';
+        body.style.paddingBottom = '0px';
+        body.style.borderTopWidth = '0px';
+        body.style.opacity = '0';
+      } else {
+        clearSubdockInlineStyles(body);
+        body.classList.remove('hidden');
+        card?.classList.add('is-open');
+        syncDockOpenState();
+        const targetH = body.getBoundingClientRect().height;
+        if (targetH <= 1) {
+          finish();
+          return;
+        }
+        card?.classList.remove('is-open');
+        syncDockOpenState();
+        body.style.flex = '0 0 auto';
+        body.style.height = `${curH.toFixed(2)}px`;
+        body.style.paddingTop = curPadTop;
+        body.style.paddingBottom = curPadBottom;
+        body.style.borderTopWidth = curBorderTop;
+        body.style.opacity = curOpacity;
+        void body.offsetHeight;
+
+        body.classList.add('is-animating');
+        body.style.height = `${targetH.toFixed(2)}px`;
+        body.style.paddingTop = '';
+        body.style.paddingBottom = '';
+        body.style.borderTopWidth = '';
+        body.style.opacity = '1';
+      }
+
+      const onEnd = (ev) => {
+        if (ev.target !== body || ev.propertyName !== 'height') return;
+        finish();
+      };
+      body._animEndHandler = onEnd;
+      body.addEventListener('transitionend', onEnd);
+      body._animTimer = setTimeout(finish, 260);
+    }
+
     async function handleRepoContainerClick(e) {
       const subHead = e.target.closest('.subdock-head[data-act="toggle-sub-panel"]');
       if (subHead && !e.target.closest('button[data-act]')) {
@@ -6750,17 +6922,7 @@
           const body = card?.querySelector('.subdock-body');
           const arrow = card?.querySelector('.subdock-arrow');
           if (body) {
-            clearTimeout(body._animTimer);
-            body.classList.add('is-animating');
-            body.classList.toggle('hidden', !isOpen);
-            card?.classList.toggle('is-open', isOpen);
-            const dock = $('subreposDock');
-            if (dock) {
-              const anyOpen = Boolean(dock.querySelector('.subdock-card.is-open'));
-              dock.classList.toggle('has-open-sub', anyOpen);
-            }
-            arrow?.classList.toggle('collapsed', !isOpen);
-            body._animTimer = setTimeout(() => body.classList.remove('is-animating'), 260);
+            animateSubdockToggle(card, body, arrow, isOpen);
           } else {
             renderSubreposDock();
           }
