@@ -337,21 +337,30 @@
     }
 
     .gt-term-pane .xterm-viewport::-webkit-scrollbar {
-      width: 8px;
-      height: 8px;
+      width: 6px;
+      height: 6px;
     }
 
     .gt-term-pane .xterm-viewport::-webkit-scrollbar-track {
       background: transparent;
     }
 
-    .gt-term-pane .xterm-viewport::-webkit-scrollbar-thumb {
-      background: rgba(255, 255, 255, 0.22);
-      border-radius: 4px;
+    .gt-term-pane .xterm-viewport::-webkit-scrollbar-corner {
+      background: transparent;
     }
 
-    .gt-term-pane .xterm-viewport::-webkit-scrollbar-thumb:hover {
-      background: rgba(255, 255, 255, 0.38);
+    .gt-term-pane .xterm-viewport::-webkit-scrollbar-thumb {
+      background: transparent;
+      border-radius: 999px;
+    }
+
+    .gt-term-pane .xterm-viewport.sb-visible::-webkit-scrollbar-thumb {
+      background: color-mix(in srgb, var(--gt-fg, #ffffff) 24%, transparent);
+    }
+
+    .gt-term-pane .xterm-viewport.sb-visible::-webkit-scrollbar-thumb:hover,
+    .gt-term-pane .xterm-viewport::-webkit-scrollbar-thumb:active {
+      background: color-mix(in srgb, var(--gt-fg, #ffffff) 40%, transparent);
     }
 
     .gt-toast {
@@ -1198,6 +1207,44 @@
       });
       document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePop(); });
       window.addEventListener('blur', closePop);
+    })();
+
+    (function initAutoHideScrollbars() {
+      let hovered = null;
+      const scrollTimers = new WeakMap();
+      const isScrollable = (el) => {
+        if (!(el instanceof Element)) return false;
+        const cs = getComputedStyle(el);
+        const oy = cs.overflowY === 'auto' || cs.overflowY === 'scroll';
+        const ox = cs.overflowX === 'auto' || cs.overflowX === 'scroll';
+        return (oy && el.scrollHeight > el.clientHeight + 1) || (ox && el.scrollWidth > el.clientWidth + 1);
+      };
+      const findScrollable = (node) => {
+        let cur = node instanceof Element ? node : null;
+        while (cur && cur !== document.documentElement) {
+          if (isScrollable(cur)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      };
+      const setHovered = (next) => {
+        if (hovered === next) return;
+        if (hovered && !scrollTimers.has(hovered)) hovered.classList.remove('sb-visible');
+        hovered = next;
+        if (hovered) hovered.classList.add('sb-visible');
+      };
+      document.addEventListener('pointermove', (e) => setHovered(findScrollable(e.target)), { passive: true });
+      document.documentElement.addEventListener('pointerleave', () => setHovered(null));
+      document.addEventListener('scroll', (e) => {
+        const el = e.target instanceof Element ? e.target : null;
+        if (!el) return;
+        el.classList.add('sb-visible');
+        clearTimeout(scrollTimers.get(el));
+        scrollTimers.set(el, setTimeout(() => {
+          scrollTimers.delete(el);
+          if (hovered !== el) el.classList.remove('sb-visible');
+        }, 900));
+      }, true);
     })();
   </script>
 </body>

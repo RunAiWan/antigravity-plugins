@@ -160,7 +160,7 @@ function convertToolResultContent(content) {
   return typeof content === 'object' ? JSON.stringify(content) : String(content)
 }
 
-export function openaiToAnthropicRequest(body) {
+export function openaiToAnthropicRequest(body, modelConfig = null) {
   const systemParts = []
   const rawTurns = []
 
@@ -250,10 +250,24 @@ export function openaiToAnthropicRequest(body) {
     out.system = systemParts.join('\n\n')
   }
 
-  const effort = typeof body.reasoning_effort === 'string' ? body.reasoning_effort.toLowerCase() : ''
-  const effortBudgets = { low: 2048, medium: 8192, high: 16384, xhigh: 24576, max: 32768 }
+  // Resolve reasoning effort from OpenAI `reasoning_effort`, nested `reasoning.effort`, or plugin fallback `defaultEffort`
+  const rawEffort = typeof body.reasoning_effort === 'string'
+    ? body.reasoning_effort
+    : (typeof body.reasoning?.effort === 'string'
+        ? body.reasoning.effort
+        : (typeof modelConfig?.defaultEffort === 'string' ? modelConfig.defaultEffort : ''))
+  const effort = rawEffort.trim().toLowerCase()
+  const effortBudgets = { minimal: 1024, low: 2048, medium: 8192, high: 16384, xhigh: 24576, max: 32768 }
   let thinkingEnabled = false
-  if (effort && effort !== 'none' && effortBudgets[effort] && maxTokens > 1024) {
+  if (body.thinking && typeof body.thinking === 'object' && body.thinking.type === 'enabled') {
+    let budget = Number(body.thinking.budget_tokens || 8192)
+    if (!Number.isFinite(budget) || budget < 1024) budget = 2048
+    if (budget >= maxTokens) budget = Math.max(1024, Math.floor(maxTokens * 0.6))
+    if (budget < maxTokens && budget >= 1024) {
+      out.thinking = { type: 'enabled', budget_tokens: Math.trunc(budget) }
+      thinkingEnabled = true
+    }
+  } else if (effort && effort !== 'none' && effort !== 'off' && effortBudgets[effort] && maxTokens > 1024) {
     let budget = effortBudgets[effort]
     if (budget >= maxTokens) budget = Math.max(1024, Math.floor(maxTokens * 0.6))
     if (budget < maxTokens && budget >= 1024) {
@@ -675,7 +689,8 @@ export function createBridgeManager({ getConfig, onLog = () => {}, mode = 'sidec
 
   async function handleAnthropicBridge(upstream, reqBody, apiKey, res, signal) {
     stats.anthropicBridged += 1
-    const anthReq = openaiToAnthropicRequest(reqBody)
+    const modelCfg = getConfig()?.modelConfigs?.[reqBody.model] || null
+    const anthReq = openaiToAnthropicRequest(reqBody, modelCfg)
     const includeUsage = reqBody.stream_options?.include_usage !== false
 
     const upstreamResp = await fetch(`${upstream}/v1/messages`, {

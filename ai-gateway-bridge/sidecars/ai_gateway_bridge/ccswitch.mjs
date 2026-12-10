@@ -104,7 +104,15 @@ function extractUpstreamAndKey(appType, cfg) {
   return null
 }
 
-function defaultModelOption(modelId, codexCatalogMap = new Map()) {
+export const ALLOWED_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
+
+export function normalizeEffortVariants(list) {
+  if (!Array.isArray(list)) return null
+  const set = new Set(list.map(s => String(s || '').trim().toLowerCase()).filter(s => ALLOWED_EFFORTS.includes(s)))
+  return ALLOWED_EFFORTS.filter(e => set.has(e))
+}
+
+export function defaultModelOption(modelId, codexCatalogMap = new Map()) {
   const id = String(modelId || '')
   const low = id.toLowerCase()
   const fromCodex = codexCatalogMap.get(id)
@@ -130,14 +138,23 @@ function defaultModelOption(modelId, codexCatalogMap = new Map()) {
 
   const opt = { maxTokens, maxOutputTokens, supportsImages }
   if (Array.isArray(fromCodex?.reasoningLevels) && fromCodex.reasoningLevels.length > 0) {
-    const levels = fromCodex.reasoningLevels.filter(l => l !== 'none')
-    if (levels.length > 0) opt.effortVariants = levels
-  } else if (/qwen(3\.8|4)/i.test(low)) {
-    opt.effortVariants = ['low', 'medium', 'high', 'xhigh']
+    const levels = normalizeEffortVariants(fromCodex.reasoningLevels)
+    if (levels && levels.length > 0) {
+      opt.effortVariants = levels
+      opt.defaultEffort = levels.includes('medium') ? 'medium' : levels[Math.floor(levels.length / 2)]
+    }
   } else if (/gpt-6|gpt-5/i.test(low)) {
     opt.effortVariants = ['low', 'medium', 'high', 'xhigh', 'max']
+    opt.defaultEffort = 'medium'
+  } else if (/qwen(3\.8|4)/i.test(low)) {
+    opt.effortVariants = ['low', 'medium', 'high', 'xhigh']
+    opt.defaultEffort = 'medium'
   } else if (/glm-5/i.test(low)) {
-    opt.effortVariants = ['low', 'high', 'max']
+    opt.effortVariants = ['low', 'medium', 'high', 'max']
+    opt.defaultEffort = 'medium'
+  } else if (/qwen|kimi|deepseek|claude|gemini|reason|think|r1|o1|o3|o4/i.test(low)) {
+    opt.effortVariants = ['low', 'medium', 'high']
+    opt.defaultEffort = 'medium'
   }
   return opt
 }
@@ -194,6 +211,7 @@ export async function inspectCcSwitch(listenUrl, upstreamBase) {
         isBridged: Boolean(url && listenUrl && url.replace(/\/+$/, '') === listenUrl.replace(/\/+$/, '')),
         hasKey: Boolean(cfg.env?.GEMINI_API_KEY),
         keyMask: maskKey(cfg.env?.GEMINI_API_KEY || ''),
+        modelOptions: (gw.modelOptions && typeof gw.modelOptions === 'object') ? gw.modelOptions : {},
       }
       agyProviders.push(info)
       if (info.isCurrent) activeAgy = info
@@ -239,14 +257,17 @@ export async function readCredentialsFromCcSwitch(providerId, appType) {
   throw new Error('未在 CC Switch 中找到对应渠道')
 }
 
-export async function syncToCcSwitchAgy({ targetProviderId, providerName, listenUrl, apiKey, models, defaultModel }) {
+export async function syncToCcSwitchAgy({ targetProviderId, providerName, listenUrl, apiKey, models, defaultModel, modelConfigs = {} }) {
   const dbPath = getCcSwitchDbPath()
   if (!fs.existsSync(dbPath)) throw new Error('本机未检测到 CC Switch（~/.cc-switch/cc-switch.db 不存在）')
   if (!apiKey) throw new Error('请先填写或导入 API Key 后再同步到 CC Switch')
   if (!Array.isArray(models) || models.length === 0) throw new Error('模型列表为空，请先测试连接并拉取模型')
 
-  const modelIds = [...new Set(models.map(m => (typeof m === 'string' ? m : m.id)).filter(Boolean))]
-  const chosenDefault = modelIds.includes(defaultModel) ? defaultModel : modelIds[0]
+  const rawModelIds = [...new Set(models.map(m => (typeof m === 'string' ? m : m.id)).filter(Boolean))]
+  const cleanDefault = String(defaultModel || '').split('@')[0]
+  const chosenDefault = rawModelIds.includes(cleanDefault) ? cleanDefault : rawModelIds[0]
+  // Put defaultModel strictly at index 0 so Antigravity / CC Switch always shows it first
+  const modelIds = [chosenDefault, ...rawModelIds.filter(id => id !== chosenDefault)]
 
   const rows = await queryAllProviders(dbPath)
   // Collect Codex modelCatalog metadata if present for richer contextWindow / effortVariants
@@ -269,14 +290,50 @@ export async function syncToCcSwitchAgy({ targetProviderId, providerName, listen
   const existingCfg = existingRow ? (() => { try { return JSON.parse(existingRow.settings_config || '{}') } catch { return {} } })() : {}
   const prevModelOpts = existingCfg?.gateway?.modelOptions || {}
   const modelOptions = {}
+
   for (const id of modelIds) {
     const base = defaultModelOption(id, codexCatalogMap)
     const prev = prevModelOpts[id]
-    if (prev && typeof prev === 'object' && prev.maxTokens >= 2 * prev.maxOutputTokens) {
-      modelOptions[id] = { ...base, ...prev }
-    } else {
-      modelOptions[id] = base
+    let merged = (prev && typeof prev === 'object' && prev.maxTokens >= 2 * prev.maxOutputTokens)
+      ? { ...base, ...prev }
+      : { ...base }
+    const userCfg = modelConfigs && typeof modelConfigs === 'object' ? modelConfigs[id] : null
+    if (userCfg && typeof userCfg === 'object') {
+      if (Number.isFinite(Number(userCfg.maxTokens)) && Number(userCfg.maxTokens) >= 16384) {
+        merged.maxTokens = Math.trunc(Number(userCfg.maxTokens))
+      }
+      if (Number.isFinite(Number(userCfg.maxOutputTokens)) && Number(userCfg.maxOutputTokens) >= 1024) {
+        merged.maxOutputTokens = Math.trunc(Number(userCfg.maxOutputTokens))
+      }
+      if (typeof userCfg.supportsImages === 'boolean') {
+        merged.supportsImages = userCfg.supportsImages
+      }
+      if (Array.isArray(userCfg.effortVariants)) {
+        const cleaned = normalizeEffortVariants(userCfg.effortVariants)
+        if (cleaned && cleaned.length > 0) merged.effortVariants = cleaned
+        else {
+          delete merged.effortVariants
+          delete merged.defaultEffort
+        }
+      }
+      if (typeof userCfg.defaultEffort === 'string') {
+        const eff = userCfg.defaultEffort.trim().toLowerCase()
+        if (eff && ALLOWED_EFFORTS.includes(eff)) merged.defaultEffort = eff
+      }
     }
+    if (Array.isArray(merged.effortVariants) && merged.effortVariants.length > 0) {
+      if (!merged.defaultEffort || !merged.effortVariants.includes(merged.defaultEffort)) {
+        merged.defaultEffort = merged.effortVariants.includes('medium')
+          ? 'medium'
+          : merged.effortVariants[Math.floor(merged.effortVariants.length / 2)]
+      }
+    } else {
+      delete merged.defaultEffort
+    }
+    // Always enforce Antigravity hard rule: contextWindow >= 2 * maxOutputTokens
+    merged.maxTokens = Math.max(16384, Math.trunc(Number(merged.maxTokens) || 200000))
+    merged.maxOutputTokens = Math.max(1024, Math.min(Math.trunc(Number(merged.maxOutputTokens) || 65536), Math.floor(merged.maxTokens / 2)))
+    modelOptions[id] = merged
   }
 
   const nextCfg = {

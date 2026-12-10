@@ -1,5 +1,10 @@
 # 更新日志 (Changelog)
 
+## v1.5.2 (2026-12-10)
+- `ai-gateway-bridge`：模型列表新增 `上下文 · 推理 · 图片` 能力标签（支持按 `推理` / `图片` / `1M` / `256K` 等关键词搜索筛选），默认模型在模型列表与「接入 AGY」下拉框中自动置顶第一位
+- `ai-gateway-bridge`：新增模型卡「思考」档位与兜底等级配置（支持 `low` / `medium` / `high` / `xhigh` / `max`），补齐主流思考模型默认档位，并支持一键同步至 CC Switch（同时将默认模型排到列表首位）
+- 全部三款插件（`ai-gateway-bridge` / `git-branches` / `ghostty-terminal`）：统一滚动条为鼠标移入或滚动时自动显示、离开后渐隐，采用透明固定轨道消除布局抖动，完整兼容 macOS 与 Windows 深浅色主题
+
 ## v1.5.1 (2026-12-10)
 - `git-branches`：对齐「工作树解冲突」与「新建工作树」的依赖克隆逻辑，macOS/Linux 改为并行零拷贝克隆（`⚡ 零拷贝依赖`，不再出现 `⚠️ 软链依赖` 提示），Windows 保持 1ms Junction 秒建
 - `ai-gateway-bridge`：Windows 后台常驻启动脚本 `.vbs` 改用 UTF-16LE + BOM 编码，彻底兼容中文 Windows 用户名路径

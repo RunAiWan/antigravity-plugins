@@ -4,7 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { SidecarApp, Response } from 'sidecar_sdk'
 import { createBridgeManager, normalizeUpstreamBase } from './bridge.mjs'
-import { inspectCcSwitch, readCredentialsFromCcSwitch, syncToCcSwitchAgy } from './ccswitch.mjs'
+import { ALLOWED_EFFORTS, defaultModelOption, inspectCcSwitch, normalizeEffortVariants, readCredentialsFromCcSwitch, syncToCcSwitchAgy } from './ccswitch.mjs'
 import {
   getPlatformHint,
   installAndStartDaemon,
@@ -30,6 +30,7 @@ const DEFAULT_CONFIG = {
   defaultModel: '',
   targetAgyProviderId: '',
   targetAgyProviderName: '',
+  modelConfigs: {},
 }
 
 const logs = []
@@ -137,6 +138,8 @@ app.api('/api/overview', async () => {
       defaultModel: config.defaultModel,
       targetAgyProviderId: config.targetAgyProviderId,
       targetAgyProviderName: config.targetAgyProviderName,
+      modelConfigs: config.modelConfigs || {},
+      allowedEfforts: ALLOWED_EFFORTS,
     },
     ccSwitch: cc,
   }
@@ -237,8 +240,74 @@ app.api('/api/bridge/restart', async () => {
 
 app.api('/api/models', async data => {
   const force = Boolean(data?.force)
-  const models = await bridge.fetchModels(undefined, force)
-  return { ok: true, models, status: await getEffectiveStatus() }
+  const rawModels = await bridge.fetchModels(undefined, force)
+  const status = await getEffectiveStatus()
+  const cc = await inspectCcSwitch(status.listenUrl, config.upstreamBase).catch(() => null)
+  const targetAgy = cc?.agyProviders?.find(p => p.id === config.targetAgyProviderId)
+    || cc?.agyProviders?.find(p => p.isBridged)
+    || cc?.agyProviders?.find(p => p.id !== 'default')
+    || null
+  const ccOpts = targetAgy?.modelOptions || {}
+  const userCfgs = config.modelConfigs || {}
+  const models = rawModels.map(m => {
+    const base = defaultModelOption(m.id)
+    const fromCc = ccOpts[m.id] || {}
+    const fromUser = userCfgs[m.id] || {}
+    const effortVariants = Array.isArray(fromUser.effortVariants)
+      ? normalizeEffortVariants(fromUser.effortVariants)
+      : (Array.isArray(fromCc.effortVariants) && fromCc.effortVariants.length > 0
+          ? normalizeEffortVariants(fromCc.effortVariants)
+          : (base.effortVariants || []))
+    return {
+      ...m,
+      effortVariants: effortVariants || [],
+      defaultEffort: typeof fromUser.defaultEffort === 'string' ? fromUser.defaultEffort : '',
+      maxTokens: Number(fromUser.maxTokens || fromCc.maxTokens || base.maxTokens),
+      maxOutputTokens: Number(fromUser.maxOutputTokens || fromCc.maxOutputTokens || base.maxOutputTokens),
+      supportsImages: typeof fromUser.supportsImages === 'boolean'
+        ? fromUser.supportsImages
+        : (typeof fromCc.supportsImages === 'boolean' ? fromCc.supportsImages : Boolean(base.supportsImages)),
+    }
+  })
+  return { ok: true, models, status }
+}, 'POST')
+
+app.api('/api/models/config', async data => {
+  const nextConfigs = { ...(config.modelConfigs || {}) }
+  const items = Array.isArray(data?.items)
+    ? data.items
+    : (data?.modelId ? [data] : [])
+  if (items.length === 0) return { ok: false, error: '缺少模型配置参数' }
+
+  for (const item of items) {
+    const modelId = String(item?.modelId || '').trim()
+    if (!modelId) continue
+    const prev = nextConfigs[modelId] || {}
+    const updated = { ...prev }
+    if (Array.isArray(item.effortVariants)) {
+      updated.effortVariants = normalizeEffortVariants(item.effortVariants) || []
+    }
+    if (item.defaultEffort !== undefined) {
+      const eff = String(item.defaultEffort || '').trim().toLowerCase()
+      updated.defaultEffort = ALLOWED_EFFORTS.includes(eff) ? eff : ''
+    }
+    if (item.maxTokens !== undefined && Number.isFinite(Number(item.maxTokens))) {
+      updated.maxTokens = Math.max(16384, Math.trunc(Number(item.maxTokens)))
+    }
+    if (item.maxOutputTokens !== undefined && Number.isFinite(Number(item.maxOutputTokens))) {
+      updated.maxOutputTokens = Math.max(1024, Math.trunc(Number(item.maxOutputTokens)))
+    }
+    if (typeof item.supportsImages === 'boolean') {
+      updated.supportsImages = item.supportsImages
+    }
+    nextConfigs[modelId] = updated
+  }
+
+  config = saveConfig({ ...config, modelConfigs: nextConfigs })
+  const st = await getEffectiveStatus()
+  if (st.mode === 'daemon' && st.running) await sendDaemonControl('reload', config.host, config.port)
+  addLog(`已更新 ${items.length} 个模型的思考等级/参数配置`)
+  return { ok: true, modelConfigs: config.modelConfigs }
 }, 'POST')
 
 app.api('/api/models/test', async data => {
@@ -290,6 +359,7 @@ app.api('/api/ccswitch/sync', async data => {
     apiKey: config.apiKey,
     models,
     defaultModel,
+    modelConfigs: config.modelConfigs || {},
   })
   config = saveConfig({
     ...config,

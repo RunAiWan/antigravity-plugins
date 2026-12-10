@@ -57,14 +57,19 @@
     overflow: hidden;
   }
 
-  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar { width: 5px; height: 5px; }
   ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-corner { background: transparent; }
   ::-webkit-scrollbar-thumb {
-    background: color-mix(in srgb, var(--agb-fg) 22%, transparent);
+    background: transparent;
     border-radius: 999px;
   }
-  ::-webkit-scrollbar-thumb:hover {
-    background: color-mix(in srgb, var(--agb-fg) 36%, transparent);
+  .sb-visible::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--agb-fg) 24%, transparent);
+  }
+  .sb-visible::-webkit-scrollbar-thumb:hover,
+  ::-webkit-scrollbar-thumb:active {
+    background: color-mix(in srgb, var(--agb-fg) 42%, transparent);
   }
 
   .wrap {
@@ -208,6 +213,22 @@
     flex-shrink: 0;
   }
   .model-id { font-weight: 600; font-size: 13px; word-break: break-all; }
+  .effort-editor {
+    margin-top: 4px; padding: 8px 9px; border-radius: 6px;
+    background: var(--agb-bg); border: 1px solid var(--agb-border-strong);
+    display: flex; flex-direction: column; gap: 7px;
+  }
+  .effort-chip {
+    padding: 2px 8px; border-radius: 999px; font-size: 11.5px;
+    border: 1px solid var(--agb-border-strong); background: var(--agb-surface);
+    color: var(--agb-fg-soft);
+  }
+  .effort-chip.on {
+    background: color-mix(in srgb, var(--agb-accent) 18%, var(--agb-bg));
+    border-color: var(--agb-accent);
+    color: var(--agb-blue-text);
+    font-weight: 600;
+  }
 
   .banner {
     padding: 9px 11px; border-radius: 7px; font-size: 12px; flex-shrink: 0;
@@ -338,7 +359,7 @@
     </div>
 
     <div class="row" style="flex-shrink:0;">
-      <input id="modelSearch" type="text" placeholder="搜索模型 ID 或协议..." style="flex:1; min-width:120px;" />
+      <input id="modelSearch" type="text" placeholder="搜索模型 ID、协议或能力（如 推理 / 图片 / 1M）..." style="flex:1; min-width:120px;" />
       <button id="btnBatchTest" class="btn-primary btn-sm" title="并发测试当前列表内所有模型可用性">⚡ 一键全测</button>
       <button id="btnRefreshModels" class="btn-sm">刷新</button>
     </div>
@@ -494,7 +515,10 @@
     batchTesting: false,
     selectedDefaultModel: '',
     cselectHi: -1,
+    expandedEffortModel: '',
+    effortDraft: null, // { modelId, variants: Set<string>, defaultEffort: string }
   };
+  const ALL_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
   let toastTimer = null;
   function showToast(msg, type = 'ok') {
@@ -751,17 +775,45 @@
     });
   }
 
+  function fmtCtx(n) {
+    const num = Number(n || 0);
+    if (!Number.isFinite(num) || num <= 0) return '';
+    if (num >= 1000000) return `${+(num / 1000000).toFixed(1).replace(/\.0$/, '')}M`;
+    if (num % 1000 === 0) return `${num / 1000}K`;
+    return `${Math.round(num / 1024)}K`;
+  }
+
+  function getModelCapText(m) {
+    const parts = [];
+    const ctx = fmtCtx(m.maxTokens);
+    if (ctx) parts.push(ctx);
+    if (Array.isArray(m.effortVariants) && m.effortVariants.length > 0) parts.push('推理');
+    if (m.supportsImages) parts.push('图片');
+    return parts.join(' · ');
+  }
+
+  function isDefaultBaseModel(modelId) {
+    const def = state.selectedDefaultModel || '';
+    return def === modelId || def.startsWith(modelId + '@');
+  }
+
   function getFilteredModels() {
     const q = state.search.trim().toLowerCase();
-    return state.models.filter(m => {
+    const filtered = state.models.filter(m => {
       if (state.filter === 'anthropic-bridge' && m.routeMode !== 'anthropic-bridge') return false;
       if (state.filter === 'openai-passthrough' && m.routeMode !== 'openai-passthrough') return false;
       if (state.filter === 'ok' && !state.testResults[m.id]?.ok) return false;
       if (q) {
-        const hay = `${m.id} ${m.ownedBy} ${m.routeMode} ${(m.endpoints || []).join(' ')}`.toLowerCase();
+        const hay = `${m.id} ${m.ownedBy} ${m.routeMode} ${(m.endpoints || []).join(' ')} ${getModelCapText(m)}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
+    });
+    // Always pin the default model strictly at index 0
+    return filtered.sort((a, b) => {
+      const ad = isDefaultBaseModel(a.id) ? 0 : 1;
+      const bd = isDefaultBaseModel(b.id) ? 0 : 1;
+      return ad - bd;
     });
   }
 
@@ -787,22 +839,144 @@
         : `<span class="badge" title="上游原生支持 OpenAI，插件直接透传">OpenAI 原生透传</span>`;
       const isDefault = state.selectedDefaultModel === m.id;
       const defaultTag = isDefault ? `<span class="badge badge-green">默认</span>` : '';
+      const efforts = Array.isArray(m.effortVariants) ? m.effortVariants : [];
+      const capText = getModelCapText(m);
+      const capTitle = [
+        m.maxTokens ? `上下文 ${Number(m.maxTokens).toLocaleString()}` : '',
+        m.maxOutputTokens ? `最大输出 ${Number(m.maxOutputTokens).toLocaleString()}` : '',
+        efforts.length ? `支持推理 (${efforts.join('/')})` : '无推理档位',
+        m.supportsImages ? '支持图片输入' : '纯文本',
+      ].filter(Boolean).join(' · ');
+      const capBadge = capText ? `<span class="badge" title="${esc(capTitle)}">${esc(capText)}</span>` : '';
+      const effortTitle = efforts.length
+        ? `AGY 可选思考等级：${efforts.join(' / ')}${m.defaultEffort ? '（兜底：' + m.defaultEffort + '）' : ''}，点击配置`
+        : '未配置思考等级，点击配置后同步到 AGY 即可选择';
+      const effortBadge = efforts.length
+        ? `<span class="badge badge-click btn-effort-toggle" title="${esc(effortTitle)}">思考 ${efforts.length} 档${m.defaultEffort ? ' · ' + esc(m.defaultEffort) : ''}</span>`
+        : `<span class="badge badge-amber badge-click btn-effort-toggle" title="${esc(effortTitle)}">无思考档位 · 点此配</span>`;
+      const isOpen = state.expandedEffortModel === m.id;
       card.innerHTML = `
         <div class="row-between">
           <span class="model-id mono">${esc(m.id)}</span>
           <div class="row" style="gap:5px;">
+            <button class="btn-sm btn-effort-toggle" title="配置该模型在 AGY 中的思考等级">${isOpen ? '收起' : '思考'}</button>
             <button class="btn-sm btn-copy-id">复制</button>
             <button class="btn-sm btn-green btn-test-one" ${tr?.testing ? 'disabled' : ''}>${tr?.testing ? '测中...' : '⚡ 测可用'}</button>
           </div>
         </div>
         <div class="row" style="gap:5px;">
           ${routeBadge}
+          ${capBadge}
+          ${effortBadge}
           ${defaultTag}
           ${formatTestBadge(tr)}
         </div>
       `;
+      const toggleEditor = () => {
+        if (state.expandedEffortModel === m.id) {
+          state.expandedEffortModel = '';
+          state.effortDraft = null;
+        } else {
+          state.expandedEffortModel = m.id;
+          state.effortDraft = {
+            modelId: m.id,
+            variants: new Set(efforts),
+            defaultEffort: m.defaultEffort || '',
+          };
+        }
+        renderModels();
+      };
+      card.querySelectorAll('.btn-effort-toggle').forEach(el => el.addEventListener('click', toggleEditor));
       card.querySelector('.btn-copy-id').addEventListener('click', () => copyText(m.id, '已复制模型名'));
       card.querySelector('.btn-test-one').addEventListener('click', () => runSingleTest(m.id));
+
+      if (isOpen && state.effortDraft?.modelId === m.id) {
+        const ed = document.createElement('div');
+        ed.className = 'effort-editor';
+        const chipsHtml = ALL_EFFORTS.map(lv =>
+          `<button type="button" class="effort-chip${state.effortDraft.variants.has(lv) ? ' on' : ''}" data-lv="${lv}">${lv}</button>`
+        ).join('');
+        const optsHtml = ['<option value="">跟随客户端</option>', ...ALL_EFFORTS.map(lv =>
+          `<option value="${lv}"${state.effortDraft.defaultEffort === lv ? ' selected' : ''}>${lv}</option>`
+        )].join('');
+        ed.innerHTML = `
+          <div class="row-between">
+            <span class="sub">AGY 可选思考等级（勾选后同步生效）</span>
+            <div class="row" style="gap:4px;">
+              <button type="button" class="btn-sm btn-eff-all">全选</button>
+              <button type="button" class="btn-sm btn-eff-clear">清空</button>
+            </div>
+          </div>
+          <div class="row" style="gap:5px;">${chipsHtml}</div>
+          <div class="row-between" style="gap:8px;">
+            <span class="sub" style="white-space:nowrap;">未传档位时兜底</span>
+            <select class="sel-def-effort" style="width:auto; min-width:120px; padding:3px 7px; font-size:12px;">${optsHtml}</select>
+          </div>
+          <div class="row-between" style="margin-top:2px;">
+            <span class="sub">同步后重启 CC Switch 生效</span>
+            <div class="row" style="gap:5px;">
+              <button type="button" class="btn-sm btn-eff-save">保存</button>
+              <button type="button" class="btn-sm btn-primary btn-eff-sync">保存并同步 AGY</button>
+            </div>
+          </div>
+        `;
+        ed.querySelectorAll('.effort-chip').forEach(chip => {
+          chip.addEventListener('click', () => {
+            const lv = chip.dataset.lv;
+            if (state.effortDraft.variants.has(lv)) state.effortDraft.variants.delete(lv);
+            else state.effortDraft.variants.add(lv);
+            renderModels();
+          });
+        });
+        ed.querySelector('.btn-eff-all').addEventListener('click', () => {
+          state.effortDraft.variants = new Set(ALL_EFFORTS);
+          renderModels();
+        });
+        ed.querySelector('.btn-eff-clear').addEventListener('click', () => {
+          state.effortDraft.variants = new Set();
+          renderModels();
+        });
+        ed.querySelector('.sel-def-effort').addEventListener('change', e => {
+          state.effortDraft.defaultEffort = e.target.value;
+        });
+        const saveEffort = async (andSync) => {
+          const variants = ALL_EFFORTS.filter(lv => state.effortDraft.variants.has(lv));
+          const defEff = state.effortDraft.defaultEffort;
+          try {
+            await api('/api/models/config', 'POST', {
+              modelId: m.id,
+              effortVariants: variants,
+              defaultEffort: defEff,
+            });
+            m.effortVariants = variants;
+            m.defaultEffort = defEff;
+            if (andSync) {
+              const res = await api('/api/ccswitch/sync', 'POST', {
+                targetProviderId: $('ccTargetSelect').value || state.overview?.config?.targetAgyProviderId || '',
+                providerName: $('ccProviderName').value.trim() || state.overview?.config?.targetAgyProviderName || '',
+                defaultModel: state.selectedDefaultModel,
+              });
+              if (res.defaultModel) {
+                state.selectedDefaultModel = res.defaultModel;
+                updateDefaultModelLabel();
+              }
+              showToast(`已保存 ${m.id} 思考档位并同步到「${res.name}」，重启 CC Switch 后重切渠道即可生效`);
+            } else {
+              showToast(`已保存 ${m.id} 思考档位（${variants.length ? variants.join('/') : '无'}）`);
+            }
+            state.expandedEffortModel = '';
+            state.effortDraft = null;
+            renderModels();
+            renderDefaultModelOptions();
+          } catch (e) {
+            showToast(e.message, 'err');
+          }
+        };
+        ed.querySelector('.btn-eff-save').addEventListener('click', () => saveEffort(false));
+        ed.querySelector('.btn-eff-sync').addEventListener('click', () => saveEffort(true));
+        card.appendChild(ed);
+      }
+
       box.appendChild(card);
     }
   }
@@ -874,14 +1048,16 @@
   function renderDefaultModelOptions() {
     const q = $('defaultModelSearch').value.trim().toLowerCase();
     const list = $('defaultModelList');
-    const items = state.models.filter(m => !q || m.id.toLowerCase().includes(q));
+    const items = state.models
+      .filter(m => !q || m.id.toLowerCase().includes(q))
+      .sort((a, b) => (a.id === state.selectedDefaultModel ? 0 : 1) - (b.id === state.selectedDefaultModel ? 0 : 1));
     list.innerHTML = '';
     state.cselectHi = -1;
     if (items.length === 0) {
       list.innerHTML = '<div class="empty" style="padding:10px;">无匹配模型</div>';
       return;
     }
-    items.forEach((m, idx) => {
+    items.forEach((m) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       const isSel = m.id === state.selectedDefaultModel;
@@ -1057,8 +1233,13 @@
         providerName: $('ccProviderName').value.trim() || '',
         defaultModel: state.selectedDefaultModel,
       });
+      if (res.defaultModel) {
+        state.selectedDefaultModel = res.defaultModel;
+        updateDefaultModelLabel();
+      }
       showToast(`已同步 ${res.modelCount} 个模型到「${res.name}」（默认 ${res.defaultModel}），重启 CC Switch 即可生效`);
       state.overview = await api('/api/overview');
+      renderModels();
       renderCcSwitch();
     } catch (e) {
       showToast(e.message, 'err');
@@ -1110,6 +1291,45 @@
       showToast('初始化失败：' + e.message, 'err');
     }
   }
+
+  // Cross-platform (macOS + Windows Electron) hover/scroll reveal scrollbars without layout shift
+  (() => {
+    let hovered = null;
+    const scrollTimers = new WeakMap();
+    const isScrollable = el => {
+      if (!(el instanceof Element)) return false;
+      const cs = getComputedStyle(el);
+      const oy = cs.overflowY === 'auto' || cs.overflowY === 'scroll';
+      const ox = cs.overflowX === 'auto' || cs.overflowX === 'scroll';
+      return (oy && el.scrollHeight > el.clientHeight + 1) || (ox && el.scrollWidth > el.clientWidth + 1);
+    };
+    const findScrollable = node => {
+      let cur = node instanceof Element ? node : null;
+      while (cur && cur !== document.documentElement) {
+        if (isScrollable(cur)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    };
+    const setHovered = next => {
+      if (hovered === next) return;
+      if (hovered && !scrollTimers.has(hovered)) hovered.classList.remove('sb-visible');
+      hovered = next;
+      if (hovered) hovered.classList.add('sb-visible');
+    };
+    document.addEventListener('pointermove', e => setHovered(findScrollable(e.target)), { passive: true });
+    document.documentElement.addEventListener('pointerleave', () => setHovered(null));
+    document.addEventListener('scroll', e => {
+      const el = e.target instanceof Element ? e.target : null;
+      if (!el) return;
+      el.classList.add('sb-visible');
+      clearTimeout(scrollTimers.get(el));
+      scrollTimers.set(el, setTimeout(() => {
+        scrollTimers.delete(el);
+        if (hovered !== el) el.classList.remove('sb-visible');
+      }, 900));
+    }, true);
+  })();
 
   loadAll(false);
 })();
