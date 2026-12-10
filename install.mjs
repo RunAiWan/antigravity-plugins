@@ -10,11 +10,13 @@
 
 import { execFileSync, spawn } from 'node:child_process';
 import {
+  copyFileSync,
   cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
   readdirSync,
+  renameSync,
   rmSync,
   rmdirSync,
   symlinkSync,
@@ -49,12 +51,28 @@ function entryExists(p) {
   }
 }
 
+const BUSY_ERR_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY']);
+
+function isBusyErr(err) {
+  return Boolean(err && BUSY_ERR_CODES.has(err.code));
+}
+
 function safeRemoveEntry(p) {
   if (!entryExists(p)) return;
   const st = lstatSync(p);
   if (st.isSymbolicLink()) {
-    unlinkSync(p);
-    return;
+    try {
+      unlinkSync(p);
+      return;
+    } catch (err) {
+      if (isWin) {
+        try {
+          rmdirSync(p);
+          return;
+        } catch {}
+      }
+      throw err;
+    }
   }
   if (isWin && st.isDirectory()) {
     // Windows Junction 可能被识别为目录，优先 unlink / rmdir（绝不递归清空源目录）
@@ -68,6 +86,68 @@ function safeRemoveEntry(p) {
     } catch {}
   }
   rmSync(p, { recursive: true, force: true });
+}
+
+async function safeRemoveEntryWithRetry(p, maxAttempts = 6) {
+  const delays = [250, 350, 500, 650, 800];
+  let lastErr = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      safeRemoveEntry(p);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (!isBusyErr(err) || attempt >= maxAttempts - 1) throw err;
+      await sleep(delays[Math.min(attempt, delays.length - 1)]);
+    }
+  }
+  if (lastErr) throw lastErr;
+}
+
+async function copyPluginInPlace(srcDir, destDir) {
+  mkdirSync(destDir, { recursive: true });
+  // 顺手清理上次热覆写可能残留的 .gb-old.* 备份文件
+  try {
+    for (const entry of readdirSync(destDir, { withFileTypes: true })) {
+      if (entry.isFile() && /\.gb-old\.\d+$/i.test(entry.name)) {
+        try { unlinkSync(join(destDir, entry.name)); } catch {}
+      }
+    }
+  } catch {}
+
+  const entries = readdirSync(srcDir, { withFileTypes: true });
+  for (const entry of entries) {
+    const srcPath = join(srcDir, entry.name);
+    if (!COPY_FILTER(srcPath)) continue;
+    const dstPath = join(destDir, entry.name);
+    if (entry.isDirectory()) {
+      await copyPluginInPlace(srcPath, dstPath);
+    } else if (entry.isFile()) {
+      let copied = false;
+      let lastErr = null;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          copyFileSync(srcPath, dstPath);
+          copied = true;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (!isBusyErr(err)) throw err;
+          await sleep(200 * (attempt + 1));
+        }
+      }
+      if (!copied) {
+        // Windows 允许重命名正被打开的文件：先改名避让再写入新版本
+        const backupPath = `${dstPath}.gb-old.${Date.now()}`;
+        try {
+          renameSync(dstPath, backupPath);
+          copyFileSync(srcPath, dstPath);
+        } catch {
+          throw lastErr;
+        }
+      }
+    }
+  }
 }
 
 function checkCmd(cmd) {
@@ -84,53 +164,122 @@ function sleep(ms) {
 }
 
 function getWinAntigravityState() {
-  if (!isWin) return { running: false, exePath: '', isAncestor: false };
+  if (!isWin) return { running: false, sidecarsRunning: false, exePath: '', isAncestor: false };
   try {
     const ps = [
       '$procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue;',
       '$byPid = @{}; foreach ($p in $procs) { $byPid[[int]$p.ProcessId] = $p };',
-      '$ag = $procs | Where-Object { $_.Name -eq "Antigravity.exe" } | Select-Object -First 1;',
-      '$exe = if ($ag) { $ag.ExecutablePath } else { "" };',
-      '$cur = ' + process.pid + '; $anc = $false;',
-      'for ($i = 0; $i -lt 16 -and $cur -gt 0; $i++) { $p = $byPid[$cur]; if (-not $p) { break }; if ($p.Name -eq "Antigravity.exe") { $anc = $true; break }; $cur = [int]$p.ParentProcessId };',
+      '$ancSet = @{}; $cur = ' + process.pid + '; $anc = $false;',
+      'for ($i = 0; $i -lt 24 -and $cur -gt 0; $i++) { $ancSet[$cur] = $true; $p = $byPid[$cur]; if (-not $p) { break }; if ($p.Name -eq "Antigravity.exe" -or ($p.CommandLine -and $p.CommandLine -match "(git[-_]branches|ghostty[-_]terminal)")) { $anc = $true }; $cur = [int]$p.ParentProcessId };',
+      '$ag = $procs | Where-Object { $_.Name -eq "Antigravity.exe" -and $_.ExecutablePath } | Select-Object -First 1;',
+      'if (-not $ag) { $ag = $procs | Where-Object { $_.Name -eq "Antigravity.exe" } | Select-Object -First 1 };',
+      '$exe = if ($ag -and $ag.ExecutablePath) { $ag.ExecutablePath } else { "" };',
+      '$sc = $procs | Where-Object { -not $ancSet.ContainsKey([int]$_.ProcessId) -and $_.Name -in @("node.exe","python.exe","pythonw.exe") -and $_.CommandLine -and $_.CommandLine -match "(git[-_]branches|ghostty[-_]terminal)" } | Select-Object -First 1;',
       'Write-Output ("RUNNING=" + [bool]$ag);',
+      'Write-Output ("SIDECARS=" + [bool]$sc);',
       'Write-Output ("ANCESTOR=" + $anc);',
       'Write-Output ("EXE=" + $exe);',
     ].join(' ');
     const out = execFileSync('powershell.exe', ['-NoProfile', '-Command', ps], {
       encoding: 'utf8',
-      timeout: 5000,
+      timeout: 15000,
       windowsHide: true,
     });
     const running = /RUNNING=True/i.test(out);
+    const sidecarsRunning = /SIDECARS=True/i.test(out);
     const isAncestor = /ANCESTOR=True/i.test(out);
     const exeMatch = out.match(/EXE=(.+)/);
     const exePath = exeMatch ? exeMatch[1].trim() : '';
-    return { running, exePath, isAncestor };
+    return { running, sidecarsRunning, exePath, isAncestor };
   } catch {
-    return { running: false, exePath: '', isAncestor: false };
+    return { running: false, sidecarsRunning: false, exePath: '', isAncestor: false };
   }
 }
 
-function stopWinAntigravityAndSidecars() {
+function stopWinAntigravityAndSidecars(includeHost = true) {
   if (!isWin) return;
+  if (includeHost) {
+    // 1. 优先用 taskkill /F /T 一次性终止 Antigravity 主进程及整棵子进程树（含 language_server 与 node sidecar）
+    try {
+      execFileSync('taskkill', ['/F', '/T', '/IM', 'Antigravity.exe'], {
+        stdio: 'ignore',
+        timeout: 10000,
+        windowsHide: true,
+      });
+    } catch {}
+  }
+  // 2. 精准清扫可能脱离进程树的孤儿插件 sidecar（node.exe / python.exe / language_server），严格排除当前安装脚本及其祖先进程
   try {
+    const hostFilter = includeHost
+      ? '$_.Name -eq "Antigravity.exe" -or $_.Name -like "language_server*" -or '
+      : '';
     const ps = [
-      'Get-CimInstance Win32_Process -Filter "Name=\'python.exe\' OR Name=\'pythonw.exe\'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match "ghostty[_-]terminal" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue };',
-      'Get-Process -Name "Antigravity" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue;',
+      '$procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue;',
+      '$byPid = @{}; foreach ($p in $procs) { $byPid[[int]$p.ProcessId] = $p };',
+      '$ancSet = @{}; $cur = ' + process.pid + ';',
+      'for ($i = 0; $i -lt 24 -and $cur -gt 0; $i++) { $ancSet[$cur] = $true; $p = $byPid[$cur]; if (-not $p) { break }; $cur = [int]$p.ParentProcessId };',
+      '$targets = $procs | Where-Object { -not $ancSet.ContainsKey([int]$_.ProcessId) -and (' + hostFilter + '($_.Name -in @("node.exe","python.exe","pythonw.exe") -and $_.CommandLine -and $_.CommandLine -match "(git[-_]branches|ghostty[-_]terminal)")) };',
+      'foreach ($t in $targets) { Stop-Process -Id $t.ProcessId -Force -ErrorAction SilentlyContinue };',
     ].join(' ');
     execFileSync('powershell.exe', ['-NoProfile', '-Command', ps], {
       stdio: 'ignore',
-      timeout: 5000,
+      timeout: 15000,
       windowsHide: true,
     });
   } catch {}
 }
 
+async function waitWinProcessesStopped(includeHost = true, maxWaitMs = 5000) {
+  if (!isWin) return;
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    const st = getWinAntigravityState();
+    const stillBusy = (includeHost && st.running) || st.sidecarsRunning;
+    if (!stillBusy) {
+      await sleep(250);
+      return;
+    }
+    await sleep(300);
+  }
+}
+
+function findWinAntigravityExe() {
+  if (!isWin) return '';
+  const localAppData = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local');
+  const candidates = [
+    join(localAppData, 'Programs', 'Antigravity', 'Antigravity.exe'),
+    join(localAppData, 'Antigravity', 'Antigravity.exe'),
+    process.env.ProgramFiles ? join(process.env.ProgramFiles, 'Antigravity', 'Antigravity.exe') : '',
+    process.env['ProgramFiles(x86)'] ? join(process.env['ProgramFiles(x86)'], 'Antigravity', 'Antigravity.exe') : '',
+  ].filter(Boolean);
+  for (const p of candidates) {
+    if (existsSync(p)) return p;
+  }
+  return '';
+}
+
 function relaunchWinAntigravity(exePath) {
-  if (!isWin || !exePath || !existsSync(exePath)) return false;
+  const targetExe = (exePath && existsSync(exePath)) ? exePath : findWinAntigravityExe();
+  if (!isWin || !targetExe || !existsSync(targetExe)) return false;
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.ELECTRON_RUN_AS_NODE;
+  delete cleanEnv.NODE_OPTIONS;
+  delete cleanEnv.ANTIGRAVITY_LS_ADDRESS;
+  delete cleanEnv.ANTIGRAVITY_CSRF_TOKEN;
+  delete cleanEnv.ANTIGRAVITY_SIDECAR_WEB_PORT;
+  delete cleanEnv.ANTIGRAVITY_SIDECAR_UI_TOKEN;
   try {
-    const child = spawn(exePath, [], { detached: true, stdio: 'ignore' });
+    // 使用 PowerShell Start-Process 走 ShellExecute 独立会话启动，脱离控制台 Job Object 且安全处理空格/中文路径
+    execFileSync('powershell.exe', ['-NoProfile', '-Command', 'Start-Process -FilePath $env:AGY_RELAUNCH_EXE'], {
+      env: { ...cleanEnv, AGY_RELAUNCH_EXE: targetExe },
+      stdio: 'ignore',
+      timeout: 10000,
+      windowsHide: true,
+    });
+    return true;
+  } catch {}
+  try {
+    const child = spawn(targetExe, [], { detached: true, stdio: 'ignore', env: cleanEnv });
     child.unref();
     return true;
   } catch {
@@ -144,38 +293,42 @@ console.log('========================================');
 console.log(`目标插件目录: ${targetRoot}\n`);
 
 let winRestartExe = '';
+let winInsideAntigravity = false;
 if (isWin) {
   const winState = getWinAntigravityState();
-  if (winState.running && !winState.isAncestor) {
-    console.log('🔄 检测到 Antigravity 正在运行，正在自动关闭以释放文件占用...');
-    stopWinAntigravityAndSidecars();
-    await sleep(900);
-    winRestartExe = winState.exePath;
+  winInsideAntigravity = winState.isAncestor;
+  if (winState.isAncestor) {
+    console.log('ℹ️  检测到当前在 Antigravity 内部终端运行，将自动采用热覆写更新（不关闭当前窗口）...');
+  } else if (winState.running || winState.sidecarsRunning) {
+    console.log('🔄 检测到 Antigravity 或插件后台进程正在运行，正在自动终止进程树以释放文件占用...');
+    stopWinAntigravityAndSidecars(winState.running);
+    await waitWinProcessesStopped(winState.running, 5000);
+    if (winState.running) winRestartExe = winState.exePath || findWinAntigravityExe();
   }
 }
 
-  if (isUninstall) {
-    for (const p of PLUGINS) {
-      const dest = join(targetRoot, p.dir);
-      if (entryExists(dest)) {
-        try {
-          safeRemoveEntry(dest);
-          console.log(`✅ 已卸载: ${p.dir} (${p.title})`);
-        } catch (err) {
-          if (err && (err.code === 'EBUSY' || err.code === 'EPERM')) {
-            console.error(`❌ 卸载失败 (${p.dir}): 目录正在被占用 (${err.code})。请先完全退出 Antigravity 客户端（及任务管理器中残留的 python.exe）后重试。`);
-            process.exitCode = 1;
-          } else {
-            throw err;
-          }
+if (isUninstall) {
+  for (const p of PLUGINS) {
+    const dest = join(targetRoot, p.dir);
+    if (entryExists(dest)) {
+      try {
+        await safeRemoveEntryWithRetry(dest);
+        console.log(`✅ 已卸载: ${p.dir} (${p.title})`);
+      } catch (err) {
+        if (isBusyErr(err)) {
+          console.error(`❌ 卸载失败 (${p.dir}): 目录正在被占用 (${err.code})。请先完全退出 Antigravity 客户端（及任务管理器中残留的 node.exe / python.exe）后重试。`);
+          process.exitCode = 1;
+        } else {
+          throw err;
         }
-      } else {
-        console.log(`ℹ️  未安装，跳过: ${p.dir}`);
       }
+    } else {
+      console.log(`ℹ️  未安装，跳过: ${p.dir}`);
     }
-    console.log('\n卸载完成，请重启 Antigravity 客户端生效。');
-    process.exit(process.exitCode || 0);
   }
+  console.log('\n卸载完成，请重启 Antigravity 客户端生效。');
+  process.exit(process.exitCode || 0);
+}
 
 mkdirSync(targetRoot, { recursive: true });
 
@@ -189,21 +342,45 @@ for (const p of PLUGINS) {
     continue;
   }
 
+  let useInPlaceFallback = false;
   if (entryExists(dest)) {
+    const isDestLink = (() => {
+      try { return lstatSync(dest).isSymbolicLink(); } catch { return false; }
+    })();
+    if (isWin && winInsideAntigravity && !useSymlink && !isDestLink) {
+      useInPlaceFallback = true;
+    } else {
+      try {
+        await safeRemoveEntryWithRetry(dest);
+      } catch (err) {
+        if (isBusyErr(err) && !isDestLink) {
+          // 目录句柄仍被外部进程占用（如残留终端 CWD），自动无缝降级为原地热覆写
+          useInPlaceFallback = true;
+        } else if (isBusyErr(err)) {
+          console.error(`❌ 更新/覆盖失败 (${p.dir}): 旧目录正在被占用 (${err.code})。请先完全退出 Antigravity 客户端（及任务管理器中残留的 node.exe / python.exe）后重试。`);
+          process.exitCode = 1;
+          continue;
+        } else {
+          throw err;
+        }
+      }
+    }
+  }
+
+  let installedMode = '';
+  if (useInPlaceFallback) {
     try {
-      safeRemoveEntry(dest);
+      await copyPluginInPlace(src, dest);
+      installedMode = useSymlink ? '原地热覆写 (软链降级)' : '原地热覆写';
     } catch (err) {
-      if (err && (err.code === 'EBUSY' || err.code === 'EPERM')) {
-        console.error(`❌ 更新/覆盖失败 (${p.dir}): 旧目录正在被占用 (${err.code})。请先完全退出 Antigravity 客户端（及任务管理器中残留的 python.exe）后重试。`);
+      if (isBusyErr(err)) {
+        console.error(`❌ 更新/覆盖失败 (${p.dir}): 文件仍被占用 (${err.code})。请先完全退出 Antigravity 客户端后重试。`);
         process.exitCode = 1;
         continue;
       }
       throw err;
     }
-  }
-
-  let installedMode = '';
-  if (useSymlink) {
+  } else if (useSymlink) {
     try {
       symlinkSync(src, dest, isWin ? 'junction' : 'dir');
       installedMode = isWin ? '目录联接 (Junction)' : '软链接 (Symlink)';
