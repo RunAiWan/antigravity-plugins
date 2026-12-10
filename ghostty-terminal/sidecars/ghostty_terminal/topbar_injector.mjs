@@ -17,7 +17,7 @@ function resolvePortFile() {
 }
 
 const PORT_FILE = resolvePortFile();
-const INJECT_VERSION = '11';
+const INJECT_VERSION = '12';
 
 function connectWS(wsUrl) {
   const u = new URL(wsUrl);
@@ -152,6 +152,7 @@ function buildInjectScript(port, token) {
         st.id = 'gt-float-style';
         st.textContent = \`
           #gt-float-box {
+            box-sizing: border-box;
             position: fixed;
             top: 44px;
             right: 16px;
@@ -159,8 +160,8 @@ function buildInjectScript(port, token) {
             height: 440px;
             min-width: 380px;
             min-height: 240px;
-            max-width: calc(100vw - 32px);
-            max-height: calc(100vh - 64px);
+            max-width: calc(100vw - 16px);
+            max-height: calc(100vh - 52px);
             background: #18181c;
             border: 1px solid rgba(255, 255, 255, 0.11);
             border-radius: 8px;
@@ -191,6 +192,21 @@ function buildInjectScript(port, token) {
           }
           #gt-float-box.dragging #gt-float-iframe {
             pointer-events: none;
+          }
+          body.gt-float-interacting iframe,
+          body.gt-float-interacting webview {
+            pointer-events: none !important;
+          }
+          #gt-float-drag-shield {
+            position: fixed;
+            inset: 0;
+            z-index: 2147483647;
+            display: none;
+            background: transparent;
+            user-select: none;
+          }
+          #gt-float-drag-shield.active {
+            display: block;
           }
           .gt-resize-handle {
             position: absolute;
@@ -413,11 +429,49 @@ function buildInjectScript(port, token) {
       const header = document.getElementById('gt-float-header');
       let drag = null;
       let resize = null;
+      const resizeCursorMap = {
+        w: 'ew-resize',
+        e: 'ew-resize',
+        s: 'ns-resize',
+        sw: 'nesw-resize',
+        se: 'nwse-resize',
+      };
+
+      function ensureDragShield() {
+        let shield = document.getElementById('gt-float-drag-shield');
+        if (!shield) {
+          shield = document.createElement('div');
+          shield.id = 'gt-float-drag-shield';
+          document.body.appendChild(shield);
+        }
+        return shield;
+      }
+
+      function beginInteraction(cursor) {
+        box.classList.add('dragging');
+        document.body.classList.add('gt-float-interacting');
+        const shield = ensureDragShield();
+        shield.style.cursor = cursor || 'default';
+        shield.classList.add('active');
+      }
+
+      function endInteraction() {
+        if (drag || resize) {
+          box.classList.remove('dragging');
+          saveRect();
+        }
+        document.body.classList.remove('gt-float-interacting');
+        document.getElementById('gt-float-drag-shield')?.classList.remove('active');
+        drag = null;
+        resize = null;
+      }
+
       header.addEventListener('mousedown', (e) => {
         if (e.target.closest('.gt-float-hbtn')) return;
         const rect = box.getBoundingClientRect();
         drag = { sx: e.clientX, sy: e.clientY, left: rect.left, top: rect.top };
-        box.classList.add('dragging');
+        preMaxRect = null;
+        beginInteraction('move');
         box.style.right = 'auto';
         box.style.left = rect.left + 'px';
         box.style.top = rect.top + 'px';
@@ -427,8 +481,9 @@ function buildInjectScript(port, token) {
       box.querySelectorAll('.gt-resize-handle').forEach((handle) => {
         handle.addEventListener('mousedown', (e) => {
           const rect = box.getBoundingClientRect();
+          const dir = handle.getAttribute('data-dir') || '';
           resize = {
-            dir: handle.getAttribute('data-dir'),
+            dir,
             sx: e.clientX,
             sy: e.clientY,
             left: rect.left,
@@ -436,7 +491,8 @@ function buildInjectScript(port, token) {
             width: rect.width,
             height: rect.height,
           };
-          box.classList.add('dragging');
+          preMaxRect = null;
+          beginInteraction(resizeCursorMap[dir] || 'default');
           box.style.right = 'auto';
           box.style.left = rect.left + 'px';
           box.style.top = rect.top + 'px';
@@ -445,7 +501,7 @@ function buildInjectScript(port, token) {
         });
       });
 
-      window.addEventListener('mousemove', (e) => {
+      const onMouseMove = (e) => {
         if (drag) {
           const nx = Math.max(8, Math.min(window.innerWidth - 120, drag.left + e.clientX - drag.sx));
           const ny = Math.max(36, Math.min(window.innerHeight - 80, drag.top + e.clientY - drag.sy));
@@ -474,15 +530,20 @@ function buildInjectScript(port, token) {
           box.style.width = width + 'px';
           box.style.height = height + 'px';
         }
-      });
-      window.addEventListener('mouseup', () => {
-        if (drag || resize) {
-          box.classList.remove('dragging');
-          saveRect();
-        }
-        drag = null;
-        resize = null;
-      });
+      };
+      const onMouseUp = () => endInteraction();
+      const onWindowBlur = () => endInteraction();
+
+      window.addEventListener('mousemove', onMouseMove);
+      window.addEventListener('mouseup', onMouseUp);
+      window.addEventListener('blur', onWindowBlur);
+      box.__gtCleanupInteraction = () => {
+        endInteraction();
+        window.removeEventListener('mousemove', onMouseMove);
+        window.removeEventListener('mouseup', onMouseUp);
+        window.removeEventListener('blur', onWindowBlur);
+        document.getElementById('gt-float-drag-shield')?.remove();
+      };
 
       return box;
     }
@@ -564,9 +625,12 @@ function buildInjectScript(port, token) {
       try { window.__agyGhosttyTopbarCleanup(); } catch {}
     }
     window.__agyGhosttyTopbarVer = VER;
+    document.getElementById('gt-float-box')?.__gtCleanupInteraction?.();
     document.getElementById('gt-topbar-term-btn')?.remove();
     document.getElementById('gt-float-box')?.remove();
+    document.getElementById('gt-float-drag-shield')?.remove();
     document.getElementById('gt-float-style')?.remove();
+    document.body.classList.remove('gt-float-interacting');
 
     mountTopbarButton();
     let lastPath = location.pathname;
@@ -587,6 +651,7 @@ function buildInjectScript(port, token) {
     window.__agyGhosttyTopbarCleanup = () => {
       obs.disconnect();
       window.removeEventListener('popstate', onRouteCheck);
+      document.getElementById('gt-float-box')?.__gtCleanupInteraction?.();
     };
     return 'installed';
   })()`;
