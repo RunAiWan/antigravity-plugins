@@ -1012,14 +1012,32 @@
 
     /* Collapsible panels */
     .collapse-arrow {
-      display: inline-block;
-      font-size: 11px;
-      color: var(--gb-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      border-radius: 4px;
+      color: color-mix(in srgb, var(--gb-fg) 72%, transparent);
+      background: color-mix(in srgb, var(--gb-fg) 6%, transparent);
       flex-shrink: 0;
-      transition: transform 0.22s var(--gb-ease);
+      transform: rotate(180deg);
+      transition: transform 0.22s var(--gb-ease), color 0.15s var(--gb-ease), background-color 0.15s var(--gb-ease);
+    }
+    .collapse-arrow svg {
+      width: 13px;
+      height: 13px;
+      display: block;
+    }
+    .branch-pill:hover .collapse-arrow,
+    .group-title:hover .collapse-arrow,
+    .subdock-head:hover .collapse-arrow,
+    .item[data-act="toggle-commit"]:hover .collapse-arrow {
+      color: var(--gb-fg);
+      background: color-mix(in srgb, var(--gb-fg) 12%, transparent);
     }
     .collapse-arrow.collapsed {
-      transform: rotate(-90deg);
+      transform: rotate(0deg);
     }
     .panel-box {
       background: var(--gb-card);
@@ -2300,21 +2318,38 @@
       justify-content: flex-start;
     }
     .mr-log-toggle {
-      background: transparent;
-      border: none;
-      padding: 2px 4px;
+      background: color-mix(in srgb, var(--gb-fg) 4%, transparent);
+      border: 1px solid color-mix(in srgb, var(--gb-border) 70%, transparent);
+      padding: 3px 8px;
       font-size: 11.5px;
-      color: var(--gb-muted);
+      color: color-mix(in srgb, var(--gb-fg) 78%, transparent);
       cursor: pointer;
       display: inline-flex;
       align-items: center;
       gap: 4px;
-      border-radius: 4px;
-      transition: color 0.15s var(--gb-ease), background-color 0.15s var(--gb-ease);
+      border-radius: 5px;
+      transition: color 0.15s var(--gb-ease), background-color 0.15s var(--gb-ease), border-color 0.15s var(--gb-ease);
     }
     .mr-log-toggle:hover {
       color: var(--gb-fg);
-      background: color-mix(in srgb, var(--gb-fg) 6%, transparent);
+      background: color-mix(in srgb, var(--gb-fg) 9%, transparent);
+      border-color: var(--gb-border);
+    }
+    .mr-log-toggle-arrow {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+      height: 14px;
+      transition: transform 0.2s var(--gb-ease);
+    }
+    .mr-log-toggle-arrow svg {
+      width: 13px;
+      height: 13px;
+      display: block;
+    }
+    .mr-log-toggle.is-open .mr-log-toggle-arrow {
+      transform: rotate(180deg);
     }
     .mr-log.hidden { display: none; }
     .mr-prompt-bar {
@@ -2466,7 +2501,7 @@
     <div class="current-card" id="currentCard">
       <div class="current-row">
         <div class="branch-pill" id="btnToggleMainRepo" style="cursor:pointer" data-tip="点击折叠/展开主仓库面板">
-          <span id="mainRepoArrow" class="collapse-arrow">▾</span>
+          <span id="mainRepoArrow" class="collapse-arrow"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 6 8 10 12 6"/></svg></span>
           <span class="branch-dot"></span>
           <span class="branch-title" id="currentBranch">-</span>
         </div>
@@ -2537,7 +2572,7 @@
         <div class="mr-checklist" id="mrSteps"></div>
         <div class="mr-summary hidden" id="mrSummary"></div>
         <div class="mr-log-footer">
-          <button class="mr-log-toggle" id="btnToggleMrLog" type="button">查看详细日志 ▾</button>
+          <button class="mr-log-toggle" id="btnToggleMrLog" type="button"><span class="mr-log-toggle-label">查看详细日志</span><span class="mr-log-toggle-arrow"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 6 8 10 12 6"/></svg></span></button>
         </div>
         <div class="mr-log hidden" id="mrLog"></div>
       </div>
@@ -2866,6 +2901,16 @@
     };
 
     const $ = (id) => document.getElementById(id);
+
+    const CHEVRON_DOWN_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 6 8 10 12 6"/></svg>';
+
+    function setMrLogToggleState(isOpen) {
+      const btn = $('btnToggleMrLog');
+      if (!btn) return;
+      const label = btn.querySelector('.mr-log-toggle-label');
+      if (label) label.textContent = isOpen ? '收起详细日志' : '查看详细日志';
+      btn.classList.toggle('is-open', Boolean(isOpen));
+    }
 
     function markPendingTab(tab) {
       try {
@@ -3801,7 +3846,7 @@
         const collapsed = Boolean(state.collapsedGroups[stagedKey]);
         html += `<div class="change-group">
           <div class="group-header">
-            <span class="group-title" data-act="toggle-group" data-group="${escapeHtml(stagedKey)}"><span class="collapse-arrow ${collapsed ? 'collapsed' : ''}">▾</span> 暂存的更改 <span class="group-count">${stagedFiles.length}</span></span>
+            <span class="group-title" data-act="toggle-group" data-group="${escapeHtml(stagedKey)}"><span class="collapse-arrow ${collapsed ? 'collapsed' : ''}">${CHEVRON_DOWN_SVG}</span> 暂存的更改 <span class="group-count">${stagedFiles.length}</span></span>
             <button class="btn btn-xs" data-act="unstage-all" ${wsAttr} title="取消暂存全部">− 全部取消</button>
           </div>
           <div class="group-body ${collapsed ? 'hidden' : ''}">${stagedFiles.map((f) => renderFileItem(f, true, targetWorkspace)).join('')}</div>
@@ -3811,7 +3856,7 @@
         const collapsed = Boolean(state.collapsedGroups[unstagedKey]);
         html += `<div class="change-group">
           <div class="group-header">
-            <span class="group-title" data-act="toggle-group" data-group="${escapeHtml(unstagedKey)}"><span class="collapse-arrow ${collapsed ? 'collapsed' : ''}">▾</span> 更改 <span class="group-count">${unstagedFiles.length}</span></span>
+            <span class="group-title" data-act="toggle-group" data-group="${escapeHtml(unstagedKey)}"><span class="collapse-arrow ${collapsed ? 'collapsed' : ''}">${CHEVRON_DOWN_SVG}</span> 更改 <span class="group-count">${unstagedFiles.length}</span></span>
             <button class="btn btn-xs" data-act="stage-all" ${wsAttr} title="暂存全部更改">+ 全部暂存</button>
           </div>
           <div class="group-body ${collapsed ? 'hidden' : ''}">${unstagedFiles.map((f) => renderFileItem(f, false, targetWorkspace)).join('')}</div>
@@ -4070,7 +4115,7 @@
               ${canFinishConflict ? `<button class="btn btn-sm btn-green" data-act="wt-ask-conflict-finish" data-wt-path="${escapeHtml(wt.path)}" data-target-env="${escapeHtml(wt.conflictTarget.targetEnv)}" data-tip="推送合并结果到 origin/${escapeHtml(wt.conflictTarget.targetEnv)} 并销毁临时工作树（需二次确认）">推送至 ${escapeHtml(wt.conflictTarget.targetEnv)} 并销毁</button>` : ''}
               ${!wt.isActive && wt.exists ? `<button class="btn btn-sm btn-primary" data-act="switch-workspace" data-workspace="${escapeHtml(wt.path)}" data-tip="切入此工作树并自动切换/创建对应会话窗口">切入</button>` : ''}
               ${wt.exists ? `<button class="btn btn-sm" data-act="wt-new-session" data-wt-path="${escapeHtml(wt.path)}" data-branch="${escapeHtml(wt.branch || '')}" data-tip="为该工作树新建一个 Antigravity 会话窗口">+会话</button>` : ''}
-              ${wt.exists ? `<button class="btn btn-sm" data-act="wt-open-ide" data-wt-path="${escapeHtml(wt.path)}" data-tip="选择本地已安装的 IDE 打开该工作树目录">IDE ▾</button>` : ''}
+              ${wt.exists ? `<button class="btn btn-sm" data-act="wt-open-ide" data-wt-path="${escapeHtml(wt.path)}" data-tip="选择本地已安装的 IDE 打开该工作树目录" style="display:inline-flex;align-items:center;gap:3px">IDE <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 6 8 10 12 6"/></svg></button>` : ''}
               <button class="btn btn-sm btn-more" data-act="open-branch-menu" data-menu-kind="worktree" ${wsAttr} data-wt-path="${escapeHtml(wt.path)}" data-wt-name="${escapeHtml(wt.name)}" data-branch="${escapeHtml(wt.branch || '')}" data-is-main="${wt.isMain ? '1' : '0'}" data-exists="${wt.exists ? '1' : '0'}" data-has-nm="${wt.hasNodeModules ? '1' : '0'}" data-nm-mode="${escapeHtml(nmMode)}" data-deps-cloning="${wt.depsCloning ? '1' : '0'}" data-is-conflict="${isConflictWt ? '1' : '0'}" data-has-remote="${wt.hasRemote ? '1' : '0'}" data-unpushed="${wt.unpushedCount || 0}" data-remote-temp="${escapeHtml(wt.remoteTempBranch || '')}" title="更多操作（终端、访达/目录、依赖、移除）">更多</button>`;
           }
 
@@ -4190,7 +4235,7 @@
             <div class="item ${isHead ? 'is-current' : ''}" style="border:none;border-radius:0;cursor:pointer" data-act="toggle-commit" ${wsAttr} data-hash="${escapeHtml(c.hash)}">
               <div class="item-main">
                 <div class="item-name" data-tip="点击展开查看提交详情与改动文件">
-                  <span style="flex-shrink:0">${isExpanded ? '▾' : '▸'}</span>
+                  <span class="collapse-arrow ${isExpanded ? '' : 'collapsed'}">${CHEVRON_DOWN_SVG}</span>
                   <span class="item-name-text">${escapeHtml(c.subject)}</span>
                 </div>
                 <div class="item-sub">${escapeHtml(c.hash)} · ${escapeHtml(c.author)} · ${escapeHtml(c.relTime)}</div>
@@ -4290,7 +4335,7 @@
           <div class="subdock-head" data-act="toggle-sub-panel" ${wsAttr}>
             <div class="subdock-row1">
               <div class="subrepo-title">
-                <span class="collapse-arrow subdock-arrow ${isOpen ? '' : 'collapsed'}">▾</span>
+                <span class="collapse-arrow subdock-arrow ${isOpen ? '' : 'collapsed'}">${CHEVRON_DOWN_SVG}</span>
                 <span class="subrepo-name" title="${escapeHtml(sub.name)}">📦 ${escapeHtml(sub.name)}</span>
                 <span class="subrepo-branch" title="${escapeHtml(sub.currentBranch)}">${escapeHtml(sub.currentBranch)}</span>
               </div>
@@ -4718,7 +4763,7 @@
       $('mrSummary').classList.add('hidden');
       $('mrLog').innerHTML = '';
       $('mrLog').classList.add('hidden');
-      if ($('btnToggleMrLog')) $('btnToggleMrLog').textContent = '查看详细日志 ▾';
+      setMrLogToggleState(false);
       $('mrTitleInput').value = '';
       document.querySelectorAll('#mrTargets input[type="checkbox"]').forEach((el) => {
         el.checked = el.value === 'uat';
@@ -4971,7 +5016,7 @@
       const btn = $('btnToggleMrLog');
       if (!logEl || !btn) return;
       const isHidden = logEl.classList.toggle('hidden');
-      btn.textContent = isHidden ? '查看详细日志 ▾' : '收起详细日志 ▴';
+      setMrLogToggleState(!isHidden);
       if (!isHidden) logEl.scrollTop = logEl.scrollHeight;
     });
 
@@ -5075,7 +5120,7 @@
       $('mrResult').classList.remove('hidden');
       $('mrLinks').innerHTML = '';
       $('mrLog').classList.add('hidden');
-      if ($('btnToggleMrLog')) $('btnToggleMrLog').textContent = '查看详细日志 ▾';
+      setMrLogToggleState(false);
       const initStepOpts = {
         isRunning: true,
         autoMerge: $('mrAutoMerge').checked,
@@ -5214,7 +5259,7 @@
         });
         $('mrLog').innerHTML = formatMrLogHtml(`❌ ${err.message || '请求失败'}`);
         $('mrLog').classList.remove('hidden');
-        if ($('btnToggleMrLog')) $('btnToggleMrLog').textContent = '收起详细日志 ▴';
+        setMrLogToggleState(true);
         showToast(err.message || '建 MR 失败', 'err');
         btn.textContent = prevText;
         btn.disabled = false;
