@@ -1,5 +1,9 @@
 # AI 协议转换（Antigravity 插件）
 
+<p align="center">
+  <img src="../docs/ai-gateway-bridge-models.png" alt="AI 协议转换面板截图" width="380" />
+</p>
+
 将企业 / 团队自建 AI 网关中**仅支持 Anthropic (`/v1/messages`) 协议**的模型（如 Qwen / GLM / Kimi / DeepSeek 等），在本地实时转换为 **OpenAI Chat Completions (`/v1/chat/completions`)**，让 Antigravity (AGY) 与 CC Switch 可以无缝使用；对原生支持 OpenAI 协议的模型自动透传。
 
 ## 核心特性

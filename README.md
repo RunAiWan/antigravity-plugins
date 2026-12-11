@@ -143,6 +143,10 @@ $d="$HOME\.antigravity-plugins"; if(Test-Path "$d\.git"){git -C $d pull}else{git
 
 ## 六、`ai-gateway-bridge` 详细功能指南（AI 协议转换）
 
+<p align="center">
+  <img src="./docs/ai-gateway-bridge-models.png" alt="ai-gateway-bridge 模型列表、批量测可用与行内思考等级切换界面" width="380" />
+</p>
+
 面向企业 / 团队自建 AI 网关（如 NewAPI / OneAPI 类分发网关）的本地协议桥接插件：很多网关上的国产模型（Qwen / GLM / Kimi / DeepSeek 等）只开放 **Anthropic `/v1/messages`** 协议，而 Antigravity（AGY）/ CC Switch 需要 **OpenAI Chat Completions**，直连会报「模型协议不支持 / No available channel」。本插件在本地 `127.0.0.1:18910` 起一个零依赖转换层自动搞定：
 
 - **按模型自动分流**：读取网关 `/v1/models` 的 `supported_endpoint_types`，仅支持 Anthropic 的模型自动双向转换（完整支持流式 SSE、思考链 `reasoning_content`、`tools` / 多轮 `tool_result`、图片输入、`reasoning_effort` 映射、Token 统计）；原生支持 OpenAI 的模型直接透传（同时兼容 `/v1/chat/completions` 与 `/v1/responses`）。
