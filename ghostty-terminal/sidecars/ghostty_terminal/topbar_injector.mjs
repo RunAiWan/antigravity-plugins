@@ -17,7 +17,7 @@ function resolvePortFile() {
 }
 
 const PORT_FILE = resolvePortFile();
-const INJECT_VERSION = '12';
+const INJECT_VERSION = '14';
 
 function connectWS(wsUrl) {
   const u = new URL(wsUrl);
@@ -577,22 +577,58 @@ function buildInjectScript(port, token) {
       }
     }
 
-    function mountTopbarButton() {
-      const btns = Array.from(document.querySelectorAll('button, [role="button"]'));
-      const openIde = btns.find((b) => {
-        const t = b.textContent || '';
-        return t.includes('打开 IDE') || t.includes('Open IDE');
-      });
-      if (!openIde || !openIde.parentElement) return false;
+    const FALLBACK_BTN_CLASS =
+      'agy-button agy-button-sm inline-flex items-center font-medium transition-colors select-none outline-none cursor-pointer justify-center disabled:opacity-50 bg-transparent text-muted-foreground hover:text-foreground hover:bg-secondary focus-visible:text-foreground focus-visible:bg-secondary h-7 text-base rounded-md gap-1.5 px-2 whitespace-nowrap !text-compact !font-normal text-secondary-foreground';
 
-      const parent = openIde.parentElement;
-      if (document.getElementById('gt-topbar-term-btn')) return true;
+    function findAnchor() {
+      const openIde =
+        document.querySelector('button[data-testid="open-editor-single"]') ||
+        Array.from(document.querySelectorAll('button, [role="button"]')).find((b) => {
+          const t = b.textContent || '';
+          return t.includes('打开 IDE') || t.includes('Open IDE');
+        });
+      if (openIde && openIde.parentElement) {
+        return { parent: openIde.parentElement, className: openIde.className };
+      }
+
+      // 「打开 IDE」按钮未渲染时（如面板较窄、无工作区或页面切换过渡期），
+      // 回退到同一对话顶栏工具组中的常驻按钮（更多操作 / 切换概览面板）
+      const toolbarBtn =
+        document.querySelector('button[data-testid="titlebar-more-actions"]') ||
+        document.querySelector('button[data-testid="toggle-overview-panel"]') ||
+        Array.from(document.querySelectorAll('button, [role="button"]')).find((b) => {
+          const a = (b.getAttribute && (b.getAttribute('aria-label') || b.getAttribute('title'))) || '';
+          return (
+            a.includes('更多操作') ||
+            a.includes('More actions') ||
+            a.includes('切换概览面板') ||
+            a.includes('Toggle overview')
+          );
+        });
+      if (toolbarBtn && toolbarBtn.parentElement) {
+        return { parent: toolbarBtn.parentElement, className: FALLBACK_BTN_CLASS };
+      }
+      return null;
+    }
+
+    function mountTopbarButton() {
+      const anchor = findAnchor();
+      if (!anchor) return false;
+      const parent = anchor.parent;
+      const existing = document.getElementById('gt-topbar-term-btn');
+      if (existing) {
+        if (existing.parentElement !== parent) {
+          parent.insertBefore(existing, parent.firstChild);
+        }
+        return true;
+      }
 
       const btn = document.createElement('button');
       btn.id = 'gt-topbar-term-btn';
       btn.type = 'button';
       btn.title = '打开/收起悬浮终端';
-      btn.className = openIde.className;
+      btn.setAttribute('data-no-drag', '');
+      btn.className = anchor.className;
       btn.innerHTML = \`
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0">
           <polyline points="4 17 10 11 4 5"></polyline>
