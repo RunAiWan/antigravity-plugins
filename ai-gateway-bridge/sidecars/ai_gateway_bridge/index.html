@@ -27,6 +27,9 @@
     --agb-amber-text: #fbbf24;
     --agb-red-text: #f87171;
     --agb-pop-bg: color-mix(in srgb, var(--agb-fg) 9%, var(--agb-bg));
+    --agb-pop-hover: color-mix(in srgb, var(--agb-fg) 15%, var(--agb-pop-bg));
+    --agb-pop-sel: color-mix(in srgb, var(--agb-accent) 22%, var(--agb-pop-bg));
+    --agb-pop-sel-hover: color-mix(in srgb, var(--agb-accent) 30%, var(--agb-pop-bg));
     --agb-pop-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
     --agb-radius: 8px;
   }
@@ -37,11 +40,18 @@
     --agb-border: color-mix(in srgb, var(--agb-fg) 13%, var(--agb-bg));
     --agb-border-strong: color-mix(in srgb, var(--agb-fg) 22%, var(--agb-bg));
     --agb-accent: #2563eb;
+    --agb-green: #16a34a;
+    --agb-amber: #d97706;
+    --agb-red: #dc2626;
+    --agb-cyan: #0891b2;
     --agb-green-text: #166534;
     --agb-blue-text: #1d4ed8;
     --agb-amber-text: #92400e;
     --agb-red-text: #991b1b;
     --agb-pop-bg: #ffffff;
+    --agb-pop-hover: color-mix(in srgb, var(--agb-fg) 7.5%, #ffffff);
+    --agb-pop-sel: color-mix(in srgb, var(--agb-accent) 12%, #ffffff);
+    --agb-pop-sel-hover: color-mix(in srgb, var(--agb-accent) 18%, #ffffff);
     --agb-pop-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
   }
 
@@ -131,6 +141,13 @@
   }
   .badge-click { cursor: pointer; }
   .badge-click:hover { border-color: var(--agb-accent); }
+  .badge-xs {
+    padding: 0 5px;
+    font-size: 10.5px;
+    line-height: 16px;
+    border-radius: 4px;
+    font-weight: 500;
+  }
 
   button {
     font: inherit; cursor: pointer;
@@ -163,15 +180,40 @@
   }
 
   .tabs {
+    position: relative;
     display: flex; border-bottom: 1px solid var(--agb-border); gap: 2px; flex-shrink: 0;
   }
   .tab {
-    flex: 1; text-align: center; padding: 8px 6px; font-size: 12.5px; font-weight: 500;
-    color: var(--agb-fg-soft); background: transparent; border: none;
-    border-bottom: 2px solid transparent; border-radius: 0;
+    flex: 1; text-align: center; padding: 8px 6px 9px; font-size: 12.5px; font-weight: 500;
+    color: var(--agb-fg-soft); background: transparent; border: none; border-radius: 0;
+    transition: color .16s ease;
   }
-  .tab:hover { color: var(--agb-fg); background: transparent; border-color: transparent; }
-  .tab.active { color: var(--agb-accent); border-bottom-color: var(--agb-accent); }
+  .tab:hover:not(:disabled),
+  .tab:active:not(:disabled) {
+    color: var(--agb-fg);
+    background: transparent;
+    border-color: transparent;
+  }
+  .tab:focus-visible { outline: none; color: var(--agb-fg); }
+  .tab.active,
+  .tab.active:hover:not(:disabled) {
+    color: var(--agb-accent);
+    background: transparent;
+    border-color: transparent;
+  }
+  .tab-indicator {
+    position: absolute;
+    left: 0; bottom: -1px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--agb-accent);
+    pointer-events: none;
+    will-change: transform, width;
+    transition:
+      transform .22s cubic-bezier(.22, 1, .36, 1),
+      width .22s cubic-bezier(.22, 1, .36, 1);
+  }
+  .tab-indicator.no-anim { transition: none !important; }
 
   .panel { display: none; flex: 1; min-height: 0; flex-direction: column; gap: 10px; }
   .panel.active { display: flex; }
@@ -193,12 +235,27 @@
     border: 1px solid var(--agb-border-strong);
     background: var(--agb-bg); color: var(--agb-fg);
     font: inherit; font-size: 12.5px; outline: none;
+    transition: border-color .14s ease, box-shadow .14s ease, background-color .14s ease;
   }
+  select {
+    appearance: none; -webkit-appearance: none;
+    padding-right: 28px; cursor: pointer;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%239aa0ac' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 9px center;
+  }
+  :root[data-theme="light"] select {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%2364748b' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  }
+  select:hover { border-color: color-mix(in srgb, var(--agb-accent) 65%, var(--agb-border-strong)); }
   select option {
     background: var(--agb-bg);
     color: var(--agb-fg);
   }
-  input:focus, select:focus { border-color: var(--agb-accent); }
+  input:focus, select:focus {
+    border-color: var(--agb-accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--agb-accent) 20%, transparent);
+  }
   label.field-label { display: block; font-size: 12px; color: var(--agb-fg-soft); margin-bottom: 4px; font-weight: 500; }
 
   .model-list {
@@ -213,22 +270,6 @@
     flex-shrink: 0;
   }
   .model-id { font-weight: 600; font-size: 13px; word-break: break-all; }
-  .effort-editor {
-    margin-top: 4px; padding: 8px 9px; border-radius: 6px;
-    background: var(--agb-bg); border: 1px solid var(--agb-border-strong);
-    display: flex; flex-direction: column; gap: 7px;
-  }
-  .effort-chip {
-    padding: 2px 8px; border-radius: 999px; font-size: 11.5px;
-    border: 1px solid var(--agb-border-strong); background: var(--agb-surface);
-    color: var(--agb-fg-soft);
-  }
-  .effort-chip.on {
-    background: color-mix(in srgb, var(--agb-accent) 18%, var(--agb-bg));
-    border-color: var(--agb-accent);
-    color: var(--agb-blue-text);
-    font-weight: 600;
-  }
 
   .banner {
     padding: 9px 11px; border-radius: 7px; font-size: 12px; flex-shrink: 0;
@@ -276,10 +317,174 @@
     border: none; background: transparent; padding: 6px 8px; border-radius: 5px; font-size: 12.5px;
     flex-shrink: 0;
   }
-  .agb-cselect-item:hover, .agb-cselect-item.hi { background: var(--agb-surface-2); }
+  .agb-cselect-item:hover:not(:disabled), .agb-cselect-item.hi {
+    background: var(--agb-pop-hover);
+    border-color: transparent;
+  }
   .agb-cselect-item.sel {
-    background: color-mix(in srgb, var(--agb-accent) 20%, var(--agb-bg));
+    background: var(--agb-pop-sel);
     color: var(--agb-fg); font-weight: 600;
+  }
+  .agb-cselect-item.sel:hover:not(:disabled) {
+    background: var(--agb-pop-sel-hover);
+  }
+
+  /* Inline compact effort dropdown on model card */
+  .agb-effort-trigger {
+    padding: 3px 7px 3px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--agb-border-strong);
+    background: var(--agb-surface-2);
+    color: var(--agb-fg);
+    font-size: 11.5px; font-weight: 500;
+    justify-content: space-between; gap: 6px;
+    transition: border-color .14s ease, background-color .14s ease, box-shadow .14s ease;
+  }
+  .agb-effort-trigger.has-level {
+    background: color-mix(in srgb, var(--agb-accent) 12%, var(--agb-surface-2));
+    border-color: color-mix(in srgb, var(--agb-accent) 38%, var(--agb-border-strong));
+  }
+  .agb-effort-trigger.is-off {
+    background: color-mix(in srgb, var(--agb-amber) 10%, var(--agb-surface-2));
+    border-color: color-mix(in srgb, var(--agb-amber) 34%, var(--agb-border-strong));
+  }
+  .agb-effort-trigger:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--agb-accent) 16%, var(--agb-surface-2));
+    border-color: color-mix(in srgb, var(--agb-accent) 75%, var(--agb-border-strong));
+  }
+  .agb-effort-trigger.open,
+  .agb-effort-trigger:focus-visible {
+    outline: none;
+    background: color-mix(in srgb, var(--agb-accent) 16%, var(--agb-surface-2));
+    border-color: var(--agb-accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--agb-accent) 24%, transparent);
+  }
+  .agb-effort-pop-head {
+    position: relative; z-index: 1;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 3px 8px 5px;
+    margin-bottom: 2px;
+    border-bottom: 1px solid var(--agb-border);
+    font-size: 11px; color: var(--agb-fg-mute);
+  }
+  .agb-effort-pop-tag {
+    color: var(--agb-green-text);
+    font-weight: 500;
+  }
+  .agb-effort-trigger-main {
+    display: inline-flex; align-items: center; gap: 6px; min-width: 0;
+  }
+  .agb-effort-caret {
+    width: 12px; height: 12px; flex-shrink: 0;
+    color: var(--agb-fg-soft);
+    transition: transform .16s ease, color .14s ease;
+  }
+  .agb-effort-trigger.open .agb-effort-caret {
+    transform: rotate(180deg);
+    color: var(--agb-accent);
+  }
+  .agb-effort-dot {
+    width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0;
+    background: var(--agb-fg-mute);
+    transition: transform .14s ease;
+  }
+  .agb-effort-dot[data-tone="cyan"] { background: var(--agb-cyan); }
+  .agb-effort-dot[data-tone="blue"] { background: var(--agb-blue-text); }
+  .agb-effort-dot[data-tone="blue-strong"] { background: var(--agb-accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--agb-accent) 22%, transparent); }
+  .agb-effort-dot[data-tone="amber"] { background: var(--agb-amber); }
+  .agb-effort-dot[data-tone="green"] { background: var(--agb-green); }
+  .agb-effort-dot[data-tone="red"] { background: var(--agb-red); }
+  .agb-effort-hint {
+    font-size: 11px; font-weight: 400; color: var(--agb-fg-mute);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    transition: color .14s ease;
+  }
+  .agb-effort-pop {
+    position: fixed; z-index: 220;
+    min-width: 178px;
+    background: var(--agb-pop-bg);
+    border: 1px solid var(--agb-border-strong);
+    border-radius: 9px;
+    box-shadow: var(--agb-pop-shadow);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    padding: 5px;
+    display: none; flex-direction: column; gap: 2px;
+    isolation: isolate;
+  }
+  .agb-effort-pop.open {
+    display: flex;
+    animation: agbPopIn .12s ease-out;
+  }
+  @keyframes agbPopIn {
+    from { opacity: 0; transform: translateY(-3px) scale(.985); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  .agb-effort-slider {
+    position: absolute;
+    left: 5px; right: 5px; top: 0;
+    border-radius: 6px;
+    background: var(--agb-pop-hover);
+    pointer-events: none;
+    z-index: 0;
+    opacity: 0;
+    will-change: transform, height, opacity;
+    transition:
+      transform .16s cubic-bezier(.22, 1, .36, 1),
+      height .16s cubic-bezier(.22, 1, .36, 1),
+      opacity .12s ease,
+      background-color .14s ease;
+  }
+  .agb-effort-slider.on-sel {
+    background: var(--agb-pop-sel-hover);
+  }
+  .agb-effort-slider.no-anim {
+    transition: none !important;
+  }
+  .agb-effort-opt {
+    position: relative; z-index: 1;
+    width: 100%; border: none; background: transparent;
+    padding: 6px 8px; border-radius: 6px;
+    font-size: 12px; color: var(--agb-fg);
+    justify-content: space-between; text-align: left; gap: 10px;
+    transition: color .12s ease, background-color .12s ease;
+  }
+  .agb-effort-opt:hover:not(:disabled),
+  .agb-effort-opt.hi {
+    background: transparent;
+    border-color: transparent;
+  }
+  .agb-effort-opt:hover:not(:disabled) .agb-effort-dot,
+  .agb-effort-opt.hi .agb-effort-dot {
+    transform: scale(1.22);
+  }
+  .agb-effort-opt:hover:not(:disabled) .agb-effort-hint,
+  .agb-effort-opt.hi .agb-effort-hint {
+    color: var(--agb-fg-soft);
+  }
+  .agb-effort-opt.sel {
+    background: var(--agb-pop-sel);
+    color: var(--agb-fg);
+    font-weight: 600;
+  }
+  .agb-effort-opt.sel:hover:not(:disabled),
+  .agb-effort-opt.sel.hi {
+    background: transparent;
+    border-color: transparent;
+  }
+  .agb-effort-opt.sel .agb-effort-hint {
+    color: var(--agb-fg-soft);
+  }
+  .agb-effort-opt-right {
+    display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
+  }
+  .agb-effort-check {
+    width: 13px; height: 13px; color: var(--agb-accent); flex-shrink: 0;
+  }
+  .agb-effort-divider {
+    position: relative; z-index: 1;
+    height: 1px; margin: 2px 4px;
+    background: var(--agb-border);
   }
 
   .kv { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; background: var(--agb-bg); border: 1px solid var(--agb-border); border-radius: 6px; }
@@ -336,10 +541,11 @@
   </div>
 
   <!-- Tabs -->
-  <div class="tabs">
+  <div class="tabs" id="tabsBar">
     <button class="tab active" data-tab="models" id="tabModels">模型与测可用</button>
     <button class="tab" data-tab="ccswitch" id="tabCcSwitch">接入 AGY</button>
     <button class="tab" data-tab="settings" id="tabSettings">网关配置</button>
+    <div class="tab-indicator" id="tabIndicator" aria-hidden="true"></div>
   </div>
 
   <!-- Tab 1: Models & Testing -->
@@ -501,6 +707,7 @@
   </div>
 </div>
 
+<div id="effortSelectPop" class="agb-effort-pop" role="listbox" aria-label="可选思考等级"></div>
 <div id="toast" class="toast"></div>
 
 <script>
@@ -515,10 +722,181 @@
     batchTesting: false,
     selectedDefaultModel: '',
     cselectHi: -1,
-    expandedEffortModel: '',
-    effortDraft: null, // { modelId, variants: Set<string>, defaultEffort: string }
   };
   const ALL_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+  const EFFORT_OPTIONS = [
+    { value: '', label: '跟随客户端', hint: '自动', tone: 'mute' },
+    { value: 'off', label: '关闭思考', hint: 'off', tone: 'red' },
+    { value: 'low', label: 'low', hint: '2K', tone: 'cyan' },
+    { value: 'medium', label: 'medium', hint: '8K', tone: 'blue' },
+    { value: 'high', label: 'high', hint: '16K', tone: 'blue-strong' },
+    { value: 'xhigh', label: 'xhigh', hint: '24K', tone: 'amber' },
+    { value: 'max', label: 'max', hint: '32K', tone: 'green' },
+  ];
+  let activeEffortTrigger = null;
+  let effortPopHi = -1;
+
+  function getEffortOption(val) {
+    return EFFORT_OPTIONS.find(o => o.value === (val || '')) || EFFORT_OPTIONS[0];
+  }
+  function applyEffortTriggerState(trigger, val) {
+    const opt = getEffortOption(val);
+    const isTier = Boolean(opt.value && opt.value !== 'off');
+    trigger.dataset.value = opt.value;
+    trigger.classList.toggle('has-level', isTier);
+    trigger.classList.toggle('is-off', opt.value === 'off');
+    trigger.title = `思考等级：${opt.label}（点击切换，选择后立即生效）`;
+    trigger.innerHTML = renderEffortTriggerInner(opt.value);
+  }
+  function renderEffortTriggerInner(val) {
+    const opt = getEffortOption(val);
+    const isTier = Boolean(opt.value && opt.value !== 'off');
+    return `
+      <span class="agb-effort-trigger-main">
+        <span class="agb-effort-dot" data-tone="${opt.tone}"></span>
+        <span class="${isTier ? 'mono' : ''}">${esc(opt.label)}</span>
+      </span>
+      <svg class="agb-effort-caret" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+        <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    `;
+  }
+  function closeEffortPop() {
+    const pop = $('effortSelectPop');
+    if (pop) pop.classList.remove('open');
+    if (activeEffortTrigger) {
+      activeEffortTrigger.classList.remove('open');
+      activeEffortTrigger.setAttribute('aria-expanded', 'false');
+      activeEffortTrigger = null;
+    }
+    effortPopHi = -1;
+  }
+  function positionEffortPop(trigger) {
+    const pop = $('effortSelectPop');
+    if (!pop || !trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const popWidth = Math.max(rect.width, 174);
+    const left = Math.max(8, Math.min(rect.right - popWidth, window.innerWidth - popWidth - 8));
+    pop.style.width = popWidth + 'px';
+    pop.style.left = left + 'px';
+    const estHeight = 282;
+    const spaceBelow = window.innerHeight - rect.bottom - 10;
+    const spaceAbove = rect.top - 10;
+    if (spaceBelow >= estHeight || spaceBelow >= spaceAbove) {
+      pop.style.top = (rect.bottom + 5) + 'px';
+      pop.style.bottom = 'auto';
+    } else {
+      pop.style.top = 'auto';
+      pop.style.bottom = (window.innerHeight - rect.top + 5) + 'px';
+    }
+  }
+  function moveEffortSlider(targetBtn, instant = false) {
+    const pop = $('effortSelectPop');
+    const slider = pop?.querySelector('.agb-effort-slider');
+    if (!slider || !targetBtn) return;
+    const isHidden = slider.style.opacity !== '1';
+    if (instant || isHidden) slider.classList.add('no-anim');
+    slider.style.transform = `translateY(${targetBtn.offsetTop}px)`;
+    slider.style.height = targetBtn.offsetHeight + 'px';
+    slider.classList.toggle('on-sel', targetBtn.classList.contains('sel'));
+    if (instant || isHidden) {
+      void slider.offsetHeight;
+      slider.classList.remove('no-anim');
+    }
+    slider.style.opacity = '1';
+  }
+  function hideEffortSlider() {
+    const pop = $('effortSelectPop');
+    const slider = pop?.querySelector('.agb-effort-slider');
+    if (slider) slider.style.opacity = '0';
+    pop?.querySelectorAll('.agb-effort-opt.hi').forEach(el => el.classList.remove('hi'));
+  }
+  async function commitModelEffort(model, trigger, nextVal) {
+    const prevVal = model.defaultEffort || '';
+    if (nextVal === prevVal) return;
+    applyEffortTriggerState(trigger, nextVal);
+    trigger.disabled = true;
+    try {
+      await api('/api/models/config', 'POST', {
+        modelId: model.id,
+        effortVariants: ALL_EFFORTS,
+        defaultEffort: nextVal,
+      });
+      model.effortVariants = [...ALL_EFFORTS];
+      model.defaultEffort = nextVal;
+      const opt = getEffortOption(nextVal);
+      showToast(`已切换 ${model.id} 思考等级：${opt.label}（立即生效）`);
+    } catch (e) {
+      applyEffortTriggerState(trigger, prevVal);
+      showToast(e.message, 'err');
+    } finally {
+      trigger.disabled = false;
+    }
+  }
+  function openEffortPop(trigger, model) {
+    const pop = $('effortSelectPop');
+    if (!pop || !trigger || !model) return;
+    if (activeEffortTrigger === trigger && pop.classList.contains('open')) {
+      closeEffortPop();
+      return;
+    }
+    closeEffortPop();
+    activeEffortTrigger = trigger;
+    const curVal = model.defaultEffort || '';
+    pop.innerHTML = '';
+    const head = document.createElement('div');
+    head.className = 'agb-effort-pop-head';
+    head.innerHTML = '<span>可选思考等级</span><span class="agb-effort-pop-tag">选择即生效</span>';
+    pop.appendChild(head);
+    const slider = document.createElement('div');
+    slider.className = 'agb-effort-slider';
+    slider.setAttribute('aria-hidden', 'true');
+    pop.appendChild(slider);
+    EFFORT_OPTIONS.forEach((opt, idx) => {
+      if (idx === 2) {
+        const div = document.createElement('div');
+        div.className = 'agb-effort-divider';
+        pop.appendChild(div);
+      }
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const isSel = opt.value === curVal;
+      btn.className = 'agb-effort-opt' + (isSel ? ' sel' : '');
+      btn.setAttribute('role', 'option');
+      btn.setAttribute('aria-selected', isSel ? 'true' : 'false');
+      btn.dataset.val = opt.value;
+      btn.innerHTML = `
+        <span class="agb-effort-trigger-main">
+          <span class="agb-effort-dot" data-tone="${opt.tone}"></span>
+          <span class="${opt.value && opt.value !== 'off' ? 'mono' : ''}">${esc(opt.label)}</span>
+        </span>
+        <span class="agb-effort-opt-right">
+          <span class="agb-effort-hint">${esc(opt.hint)}</span>
+          ${isSel
+            ? '<svg class="agb-effort-check" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M3 7.3L5.7 10L11 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+            : '<span style="width:13px;"></span>'}
+        </span>
+      `;
+      btn.addEventListener('pointerenter', () => {
+        effortPopHi = idx;
+        pop.querySelectorAll('.agb-effort-opt.hi').forEach(el => el.classList.remove('hi'));
+        btn.classList.add('hi');
+        moveEffortSlider(btn);
+      });
+      btn.addEventListener('click', () => {
+        closeEffortPop();
+        trigger.focus();
+        commitModelEffort(model, trigger, opt.value);
+      });
+      pop.appendChild(btn);
+    });
+    effortPopHi = EFFORT_OPTIONS.findIndex(o => o.value === curVal);
+    positionEffortPop(trigger);
+    trigger.classList.add('open');
+    trigger.setAttribute('aria-expanded', 'true');
+    pop.classList.add('open');
+  }
+  $('effortSelectPop').addEventListener('pointerleave', hideEffortSlider);
 
   let toastTimer = null;
   function showToast(msg, type = 'ok') {
@@ -593,19 +971,44 @@
   });
   new MutationObserver(() => requestAnimationFrame(syncThemeMode))
     .observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
+  if (window.matchMedia) {
+    const mq = window.matchMedia('(prefers-color-scheme: light)');
+    if (typeof mq.addEventListener === 'function') mq.addEventListener('change', syncThemeMode);
+    else if (typeof mq.addListener === 'function') mq.addListener(syncThemeMode);
+  }
   syncThemeMode();
 
-  // Tab switching
+  // Tab switching + smooth sliding indicator
+  function updateTabIndicator(instant = false) {
+    const ind = $('tabIndicator');
+    const active = document.querySelector('#tabsBar .tab.active');
+    if (!ind || !active) return;
+    if (instant) ind.classList.add('no-anim');
+    ind.style.transform = `translateX(${active.offsetLeft}px)`;
+    ind.style.width = active.offsetWidth + 'px';
+    if (instant) {
+      void ind.offsetWidth;
+      ind.classList.remove('no-anim');
+    }
+  }
   function switchTab(name) {
+    closeEffortPop();
     document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
     $('panelModels').classList.toggle('active', name === 'models');
     $('panelCcSwitch').classList.toggle('active', name === 'ccswitch');
     $('panelSettings').classList.toggle('active', name === 'settings');
+    updateTabIndicator(false);
   }
   document.querySelectorAll('.tab').forEach(btn => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
   $('btnGoSettings').addEventListener('click', () => switchTab('settings'));
+  requestAnimationFrame(() => updateTabIndicator(true));
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(() => updateTabIndicator(true)).observe($('tabsBar'));
+  } else {
+    window.addEventListener('resize', () => updateTabIndicator(true));
+  }
 
   function renderHeader() {
     const ov = state.overview;
@@ -829,6 +1232,7 @@
       box.innerHTML = '<div class="empty">没有匹配的模型</div>';
       return;
     }
+    closeEffortPop();
     box.innerHTML = '';
     for (const m of list) {
       const tr = state.testResults[m.id];
@@ -838,7 +1242,7 @@
         ? `<span class="badge badge-blue" title="上游仅支持 Anthropic，插件自动转为 OpenAI 供 AGY 使用">Anthropic → OpenAI 转换</span>`
         : `<span class="badge" title="上游原生支持 OpenAI，插件直接透传">OpenAI 原生透传</span>`;
       const isDefault = state.selectedDefaultModel === m.id;
-      const defaultTag = isDefault ? `<span class="badge badge-green">默认</span>` : '';
+      const defaultTag = isDefault ? `<span class="badge badge-green badge-xs">默认</span>` : '';
       const efforts = Array.isArray(m.effortVariants) ? m.effortVariants : [];
       const capText = getModelCapText(m);
       const capTitle = [
@@ -848,18 +1252,15 @@
         m.supportsImages ? '支持图片输入' : '纯文本',
       ].filter(Boolean).join(' · ');
       const capBadge = capText ? `<span class="badge" title="${esc(capTitle)}">${esc(capText)}</span>` : '';
-      const effortTitle = efforts.length
-        ? `AGY 可选思考等级：${efforts.join(' / ')}${m.defaultEffort ? '（兜底：' + m.defaultEffort + '）' : ''}，点击配置`
-        : '未配置思考等级，点击配置后同步到 AGY 即可选择';
-      const effortBadge = efforts.length
-        ? `<span class="badge badge-click btn-effort-toggle" title="${esc(effortTitle)}">思考 ${efforts.length} 档${m.defaultEffort ? ' · ' + esc(m.defaultEffort) : ''}</span>`
-        : `<span class="badge badge-amber badge-click btn-effort-toggle" title="${esc(effortTitle)}">无思考档位 · 点此配</span>`;
-      const isOpen = state.expandedEffortModel === m.id;
+      const curEff = m.defaultEffort || '';
       card.innerHTML = `
         <div class="row-between">
-          <span class="model-id mono">${esc(m.id)}</span>
+          <div class="row" style="gap:6px; min-width:0;">
+            <span class="model-id mono">${esc(m.id)}</span>
+            ${defaultTag}
+          </div>
           <div class="row" style="gap:5px;">
-            <button class="btn-sm btn-effort-toggle" title="配置该模型在 AGY 中的思考等级">${isOpen ? '收起' : '思考'}</button>
+            <button type="button" class="agb-effort-trigger" aria-haspopup="listbox" aria-expanded="false"></button>
             <button class="btn-sm btn-copy-id">复制</button>
             <button class="btn-sm btn-green btn-test-one" ${tr?.testing ? 'disabled' : ''}>${tr?.testing ? '测中...' : '⚡ 测可用'}</button>
           </div>
@@ -867,115 +1268,43 @@
         <div class="row" style="gap:5px;">
           ${routeBadge}
           ${capBadge}
-          ${effortBadge}
-          ${defaultTag}
           ${formatTestBadge(tr)}
         </div>
       `;
-      const toggleEditor = () => {
-        if (state.expandedEffortModel === m.id) {
-          state.expandedEffortModel = '';
-          state.effortDraft = null;
-        } else {
-          state.expandedEffortModel = m.id;
-          state.effortDraft = {
-            modelId: m.id,
-            variants: new Set(efforts),
-            defaultEffort: m.defaultEffort || '',
-          };
+      const effTrigger = card.querySelector('.agb-effort-trigger');
+      applyEffortTriggerState(effTrigger, curEff);
+      effTrigger.addEventListener('click', e => {
+        e.stopPropagation();
+        openEffortPop(effTrigger, m);
+      });
+      effTrigger.addEventListener('keydown', e => {
+        const pop = $('effortSelectPop');
+        const isPopOpen = activeEffortTrigger === effTrigger && pop.classList.contains('open');
+        if (e.key === 'Escape') {
+          if (isPopOpen) { e.preventDefault(); closeEffortPop(); }
+          return;
         }
-        renderModels();
-      };
-      card.querySelectorAll('.btn-effort-toggle').forEach(el => el.addEventListener('click', toggleEditor));
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          if (!isPopOpen) { openEffortPop(effTrigger, m); return; }
+          const items = [...pop.querySelectorAll('.agb-effort-opt')];
+          if (!items.length) return;
+          effortPopHi = e.key === 'ArrowDown'
+            ? (effortPopHi + 1) % items.length
+            : (effortPopHi - 1 + items.length) % items.length;
+          items.forEach((el, i) => el.classList.toggle('hi', i === effortPopHi));
+          if (items[effortPopHi]) moveEffortSlider(items[effortPopHi]);
+          return;
+        }
+        if ((e.key === 'Enter' || e.key === ' ') && isPopOpen) {
+          e.preventDefault();
+          const items = [...pop.querySelectorAll('.agb-effort-opt')];
+          const target = items[effortPopHi >= 0 ? effortPopHi : 0];
+          if (target) target.click();
+        }
+      });
       card.querySelector('.btn-copy-id').addEventListener('click', () => copyText(m.id, '已复制模型名'));
       card.querySelector('.btn-test-one').addEventListener('click', () => runSingleTest(m.id));
-
-      if (isOpen && state.effortDraft?.modelId === m.id) {
-        const ed = document.createElement('div');
-        ed.className = 'effort-editor';
-        const chipsHtml = ALL_EFFORTS.map(lv =>
-          `<button type="button" class="effort-chip${state.effortDraft.variants.has(lv) ? ' on' : ''}" data-lv="${lv}">${lv}</button>`
-        ).join('');
-        const optsHtml = ['<option value="">跟随客户端</option>', ...ALL_EFFORTS.map(lv =>
-          `<option value="${lv}"${state.effortDraft.defaultEffort === lv ? ' selected' : ''}>${lv}</option>`
-        )].join('');
-        ed.innerHTML = `
-          <div class="row-between">
-            <span class="sub">AGY 可选思考等级（勾选后同步生效）</span>
-            <div class="row" style="gap:4px;">
-              <button type="button" class="btn-sm btn-eff-all">全选</button>
-              <button type="button" class="btn-sm btn-eff-clear">清空</button>
-            </div>
-          </div>
-          <div class="row" style="gap:5px;">${chipsHtml}</div>
-          <div class="row-between" style="gap:8px;">
-            <span class="sub" style="white-space:nowrap;">未传档位时兜底</span>
-            <select class="sel-def-effort" style="width:auto; min-width:120px; padding:3px 7px; font-size:12px;">${optsHtml}</select>
-          </div>
-          <div class="row-between" style="margin-top:2px;">
-            <span class="sub">同步后重启 CC Switch 生效</span>
-            <div class="row" style="gap:5px;">
-              <button type="button" class="btn-sm btn-eff-save">保存</button>
-              <button type="button" class="btn-sm btn-primary btn-eff-sync">保存并同步 AGY</button>
-            </div>
-          </div>
-        `;
-        ed.querySelectorAll('.effort-chip').forEach(chip => {
-          chip.addEventListener('click', () => {
-            const lv = chip.dataset.lv;
-            if (state.effortDraft.variants.has(lv)) state.effortDraft.variants.delete(lv);
-            else state.effortDraft.variants.add(lv);
-            renderModels();
-          });
-        });
-        ed.querySelector('.btn-eff-all').addEventListener('click', () => {
-          state.effortDraft.variants = new Set(ALL_EFFORTS);
-          renderModels();
-        });
-        ed.querySelector('.btn-eff-clear').addEventListener('click', () => {
-          state.effortDraft.variants = new Set();
-          renderModels();
-        });
-        ed.querySelector('.sel-def-effort').addEventListener('change', e => {
-          state.effortDraft.defaultEffort = e.target.value;
-        });
-        const saveEffort = async (andSync) => {
-          const variants = ALL_EFFORTS.filter(lv => state.effortDraft.variants.has(lv));
-          const defEff = state.effortDraft.defaultEffort;
-          try {
-            await api('/api/models/config', 'POST', {
-              modelId: m.id,
-              effortVariants: variants,
-              defaultEffort: defEff,
-            });
-            m.effortVariants = variants;
-            m.defaultEffort = defEff;
-            if (andSync) {
-              const res = await api('/api/ccswitch/sync', 'POST', {
-                targetProviderId: $('ccTargetSelect').value || state.overview?.config?.targetAgyProviderId || '',
-                providerName: $('ccProviderName').value.trim() || state.overview?.config?.targetAgyProviderName || '',
-                defaultModel: state.selectedDefaultModel,
-              });
-              if (res.defaultModel) {
-                state.selectedDefaultModel = res.defaultModel;
-                updateDefaultModelLabel();
-              }
-              showToast(`已保存 ${m.id} 思考档位并同步到「${res.name}」，重启 CC Switch 后重切渠道即可生效`);
-            } else {
-              showToast(`已保存 ${m.id} 思考档位（${variants.length ? variants.join('/') : '无'}）`);
-            }
-            state.expandedEffortModel = '';
-            state.effortDraft = null;
-            renderModels();
-            renderDefaultModelOptions();
-          } catch (e) {
-            showToast(e.message, 'err');
-          }
-        };
-        ed.querySelector('.btn-eff-save').addEventListener('click', () => saveEffort(false));
-        ed.querySelector('.btn-eff-sync').addEventListener('click', () => saveEffort(true));
-        card.appendChild(ed);
-      }
 
       box.appendChild(card);
     }
@@ -1109,9 +1438,13 @@
   }
   window.addEventListener('resize', () => {
     if ($('defaultModelPop').classList.contains('open')) positionDefaultModelPop();
+    if ($('effortSelectPop').classList.contains('open') && activeEffortTrigger) positionEffortPop(activeEffortTrigger);
   });
   $('panelCcSwitch').addEventListener('scroll', () => {
     if ($('defaultModelPop').classList.contains('open')) closeDefaultModelPop();
+  });
+  $('modelList').addEventListener('scroll', () => {
+    if ($('effortSelectPop').classList.contains('open')) closeEffortPop();
   });
   $('defaultModelBtn').addEventListener('click', () => {
     if ($('defaultModelPop').classList.contains('open')) closeDefaultModelPop();
@@ -1139,6 +1472,9 @@
   });
   document.addEventListener('click', e => {
     if (!$('defaultModelSelect').contains(e.target)) closeDefaultModelPop();
+    if ($('effortSelectPop').classList.contains('open') && !$('effortSelectPop').contains(e.target) && (!activeEffortTrigger || !activeEffortTrigger.contains(e.target))) {
+      closeEffortPop();
+    }
   });
 
   // Event bindings

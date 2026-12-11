@@ -250,16 +250,26 @@ export function openaiToAnthropicRequest(body, modelConfig = null) {
     out.system = systemParts.join('\n\n')
   }
 
-  // Resolve reasoning effort from OpenAI `reasoning_effort`, nested `reasoning.effort`, or plugin fallback `defaultEffort`
-  const rawEffort = typeof body.reasoning_effort === 'string'
-    ? body.reasoning_effort
-    : (typeof body.reasoning?.effort === 'string'
-        ? body.reasoning.effort
-        : (typeof modelConfig?.defaultEffort === 'string' ? modelConfig.defaultEffort : ''))
-  const effort = rawEffort.trim().toLowerCase()
+  // Resolve reasoning effort:
+  // 1) Explicit plugin model setting (`defaultEffort`) takes effect immediately and overrides client input
+  //    - 'off' / 'none': force disable thinking
+  //    - 'low'..'max': force enable thinking with mapped budget
+  // 2) Empty (`''`, 跟随客户端): follow client's `thinking` / `reasoning_effort` / `reasoning.effort`
   const effortBudgets = { minimal: 1024, low: 2048, medium: 8192, high: 16384, xhigh: 24576, max: 32768 }
+  const configuredEffort = typeof modelConfig?.defaultEffort === 'string'
+    ? modelConfig.defaultEffort.trim().toLowerCase()
+    : ''
   let thinkingEnabled = false
-  if (body.thinking && typeof body.thinking === 'object' && body.thinking.type === 'enabled') {
+  if (configuredEffort === 'off' || configuredEffort === 'none') {
+    thinkingEnabled = false
+  } else if (configuredEffort && effortBudgets[configuredEffort] && maxTokens > 1024) {
+    let budget = effortBudgets[configuredEffort]
+    if (budget >= maxTokens) budget = Math.max(1024, Math.floor(maxTokens * 0.6))
+    if (budget < maxTokens && budget >= 1024) {
+      out.thinking = { type: 'enabled', budget_tokens: budget }
+      thinkingEnabled = true
+    }
+  } else if (body.thinking && typeof body.thinking === 'object' && body.thinking.type === 'enabled') {
     let budget = Number(body.thinking.budget_tokens || 8192)
     if (!Number.isFinite(budget) || budget < 1024) budget = 2048
     if (budget >= maxTokens) budget = Math.max(1024, Math.floor(maxTokens * 0.6))
@@ -267,12 +277,17 @@ export function openaiToAnthropicRequest(body, modelConfig = null) {
       out.thinking = { type: 'enabled', budget_tokens: Math.trunc(budget) }
       thinkingEnabled = true
     }
-  } else if (effort && effort !== 'none' && effort !== 'off' && effortBudgets[effort] && maxTokens > 1024) {
-    let budget = effortBudgets[effort]
-    if (budget >= maxTokens) budget = Math.max(1024, Math.floor(maxTokens * 0.6))
-    if (budget < maxTokens && budget >= 1024) {
-      out.thinking = { type: 'enabled', budget_tokens: budget }
-      thinkingEnabled = true
+  } else {
+    const clientEffort = ((typeof body.reasoning_effort === 'string' && body.reasoning_effort.trim())
+      || (typeof body.reasoning?.effort === 'string' && body.reasoning.effort.trim())
+      || '').toLowerCase()
+    if (clientEffort && clientEffort !== 'none' && clientEffort !== 'off' && effortBudgets[clientEffort] && maxTokens > 1024) {
+      let budget = effortBudgets[clientEffort]
+      if (budget >= maxTokens) budget = Math.max(1024, Math.floor(maxTokens * 0.6))
+      if (budget < maxTokens && budget >= 1024) {
+        out.thinking = { type: 'enabled', budget_tokens: budget }
+        thinkingEnabled = true
+      }
     }
   }
 
@@ -800,13 +815,29 @@ export function createBridgeManager({ getConfig, onLog = () => {}, mode = 'sidec
     }
 
     stats.openaiPassthrough += 1
+    let forwardBody = rawBody
+    const modelCfg = getConfig()?.modelConfigs?.[modelId] || null
+    const configuredEffort = typeof modelCfg?.defaultEffort === 'string'
+      ? modelCfg.defaultEffort.trim().toLowerCase()
+      : ''
+    if (configuredEffort) {
+      const patched = { ...reqBody }
+      if (configuredEffort === 'off' || configuredEffort === 'none') {
+        delete patched.reasoning_effort
+        delete patched.reasoning
+        delete patched.thinking
+      } else if (['minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(configuredEffort)) {
+        patched.reasoning_effort = configuredEffort
+      }
+      forwardBody = Buffer.from(JSON.stringify(patched), 'utf8')
+    }
     const upstreamResp = await fetch(`${upstream}/v1/chat/completions`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
         ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
       },
-      body: rawBody,
+      body: forwardBody,
       signal,
     })
 
@@ -889,6 +920,28 @@ export function createBridgeManager({ getConfig, onLog = () => {}, mode = 'sidec
       if (req.method === 'POST' && (urlPath === '/v1/chat/completions' || urlPath === '/chat/completions')) {
         const rawBody = await readBody(req)
         await handleChatCompletions(upstream, req, rawBody, res, controller.signal)
+        return
+      }
+
+      if (req.method === 'POST' && (urlPath === '/v1/responses' || urlPath === '/responses')) {
+        let rawBody = await readBody(req)
+        try {
+          const parsed = JSON.parse(rawBody.toString('utf8'))
+          const modelCfg = parsed?.model ? getConfig()?.modelConfigs?.[String(parsed.model)] : null
+          const configuredEffort = typeof modelCfg?.defaultEffort === 'string'
+            ? modelCfg.defaultEffort.trim().toLowerCase()
+            : ''
+          if (configuredEffort) {
+            if (configuredEffort === 'off' || configuredEffort === 'none') {
+              delete parsed.reasoning
+            } else if (['minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(configuredEffort)) {
+              const prevReasoning = parsed.reasoning && typeof parsed.reasoning === 'object' ? parsed.reasoning : {}
+              parsed.reasoning = { ...prevReasoning, effort: configuredEffort }
+            }
+            rawBody = Buffer.from(JSON.stringify(parsed), 'utf8')
+          }
+        } catch {}
+        await handlePassthrough(upstream, req, rawBody, res, controller.signal)
         return
       }
 

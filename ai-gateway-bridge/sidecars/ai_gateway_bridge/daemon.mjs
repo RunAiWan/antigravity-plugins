@@ -35,9 +35,12 @@ function appendLog(...args) {
   } catch {}
 }
 
+let lastConfigMtime = 0
 function loadConfig() {
   try {
     if (fs.existsSync(CONFIG_FILE)) {
+      const stat = fs.statSync(CONFIG_FILE)
+      lastConfigMtime = stat.mtimeMs
       const raw = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'))
       return {
         ...DEFAULT_CONFIG,
@@ -55,6 +58,18 @@ function loadConfig() {
 
 const controlToken = crypto.randomBytes(24).toString('hex')
 let config = loadConfig()
+
+function getLiveConfig() {
+  try {
+    if (fs.existsSync(CONFIG_FILE)) {
+      const mtime = fs.statSync(CONFIG_FILE).mtimeMs
+      if (mtime !== lastConfigMtime) {
+        config = loadConfig()
+      }
+    }
+  } catch {}
+  return config
+}
 
 function writePidFile() {
   fs.mkdirSync(CONFIG_DIR, { recursive: true })
@@ -77,7 +92,7 @@ function removePidFile() {
 }
 
 const bridge = createBridgeManager({
-  getConfig: () => config,
+  getConfig: getLiveConfig,
   onLog: appendLog,
   mode: 'daemon',
   controlToken,

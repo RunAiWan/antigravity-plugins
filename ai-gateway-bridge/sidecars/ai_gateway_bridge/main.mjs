@@ -289,7 +289,7 @@ app.api('/api/models/config', async data => {
     }
     if (item.defaultEffort !== undefined) {
       const eff = String(item.defaultEffort || '').trim().toLowerCase()
-      updated.defaultEffort = ALLOWED_EFFORTS.includes(eff) ? eff : ''
+      updated.defaultEffort = (eff === 'off' || ALLOWED_EFFORTS.includes(eff)) ? eff : ''
     }
     if (item.maxTokens !== undefined && Number.isFinite(Number(item.maxTokens))) {
       updated.maxTokens = Math.max(16384, Math.trunc(Number(item.maxTokens)))

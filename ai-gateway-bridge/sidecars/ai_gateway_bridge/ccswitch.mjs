@@ -8,7 +8,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { normalizeUpstreamBase } from './bridge.mjs'
 
@@ -32,21 +32,39 @@ async function tryLoadNodeSqlite() {
 
 async function runPythonSqlite(script, payload) {
   const candidates = process.platform === 'win32' ? ['python', 'python3', 'py'] : ['python3', 'python']
+  const payloadJson = JSON.stringify(payload)
   let lastErr = null
   for (const bin of candidates) {
     try {
       const args = bin === 'py' ? ['-3', '-c', script] : ['-c', script]
-      const { stdout } = await execFileAsync(bin, args, {
-        env: {
-          ...process.env,
-          PYTHONUTF8: '1',
-          PYTHONIOENCODING: 'utf-8',
-          AGB_PAYLOAD: JSON.stringify(payload),
-        },
-        encoding: 'utf8',
-        windowsHide: true,
-        timeout: 15000,
-        maxBuffer: 10 * 1024 * 1024,
+      const stdout = await new Promise((resolve, reject) => {
+        const child = spawn(bin, args, {
+          env: {
+            ...process.env,
+            PYTHONUTF8: '1',
+            PYTHONIOENCODING: 'utf-8',
+          },
+          windowsHide: true,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        })
+        let out = ''
+        let err = ''
+        const timer = setTimeout(() => {
+          try { child.kill() } catch {}
+          reject(new Error('python sqlite 执行超时'))
+        }, 15000)
+        child.stdout.setEncoding('utf8')
+        child.stderr.setEncoding('utf8')
+        child.stdout.on('data', chunk => { out += chunk })
+        child.stderr.on('data', chunk => { err += chunk })
+        child.on('error', e => { clearTimeout(timer); reject(e) })
+        child.on('close', code => {
+          clearTimeout(timer)
+          if (code === 0) resolve(out)
+          else reject(new Error(err.trim() || `exit code ${code}`))
+        })
+        child.stdin.on('error', () => {})
+        child.stdin.end(payloadJson, 'utf8')
       })
       return JSON.parse(stdout.trim())
     } catch (e) {
@@ -143,17 +161,8 @@ export function defaultModelOption(modelId, codexCatalogMap = new Map()) {
       opt.effortVariants = levels
       opt.defaultEffort = levels.includes('medium') ? 'medium' : levels[Math.floor(levels.length / 2)]
     }
-  } else if (/gpt-6|gpt-5/i.test(low)) {
-    opt.effortVariants = ['low', 'medium', 'high', 'xhigh', 'max']
-    opt.defaultEffort = 'medium'
-  } else if (/qwen(3\.8|4)/i.test(low)) {
-    opt.effortVariants = ['low', 'medium', 'high', 'xhigh']
-    opt.defaultEffort = 'medium'
-  } else if (/glm-5/i.test(low)) {
-    opt.effortVariants = ['low', 'medium', 'high', 'max']
-    opt.defaultEffort = 'medium'
-  } else if (/qwen|kimi|deepseek|claude|gemini|reason|think|r1|o1|o3|o4/i.test(low)) {
-    opt.effortVariants = ['low', 'medium', 'high']
+  } else if (/gpt-6|gpt-5|qwen|glm|kimi|deepseek|claude|gemini|reason|think|r1|o1|o3|o4/i.test(low)) {
+    opt.effortVariants = [...ALLOWED_EFFORTS]
     opt.defaultEffort = 'medium'
   }
   return opt
@@ -170,8 +179,8 @@ async function queryAllProviders(dbPath) {
     }
   }
   const py = `
-import os, json, sqlite3
-p = json.loads(os.environ['AGB_PAYLOAD'])
+import sys, json, sqlite3
+p = json.loads(sys.stdin.read())
 conn = sqlite3.connect(p['dbPath'])
 cur = conn.cursor()
 cur.execute("SELECT id, app_type, name, is_current, settings_config FROM providers")
@@ -384,8 +393,8 @@ export async function syncToCcSwitchAgy({ targetProviderId, providerName, listen
     }
   } else {
     const py = `
-import os, json, sqlite3, time
-p = json.loads(os.environ['AGB_PAYLOAD'])
+import sys, json, sqlite3, time
+p = json.loads(sys.stdin.read())
 conn = sqlite3.connect(p['dbPath'])
 cur = conn.cursor()
 if p['isUpdate']:

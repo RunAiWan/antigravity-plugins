@@ -273,11 +273,17 @@ export async function restartDaemon({ host = '127.0.0.1', port = 18910 }) {
     return await installAndStartDaemon({ host, port })
   }
   const meta = readPidMeta()
-  await sendDaemonControl('stop', host, meta?.port || port)
+  const stopPort = meta?.port || port
+  await sendDaemonControl('stop', host, stopPort)
   if (meta?.pid) {
     try { process.kill(meta.pid, 'SIGTERM') } catch {}
   }
-  await new Promise(r => setTimeout(r, 400))
+  const end = Date.now() + 3500
+  while (Date.now() < end) {
+    const h = await probeRunningBridge(host, stopPort)
+    if (!h) break
+    await new Promise(r => setTimeout(r, 150))
+  }
   return await installAndStartDaemon({ host, port })
 }
 
