@@ -71,10 +71,17 @@ async function resolveSelection() {
     const i = argv.indexOf(flag);
     return i >= 0 ? argv[i + 1] || '' : '';
   };
-  const norm = (raw) => String(raw || '').split(/[,\s+]+/).map(s => s.trim().toLowerCase()).filter(Boolean);
+  const normalizeInput = (raw) => String(raw || '')
+    // 兼容中文输入法全角数字（０-９）及常见全角/中文分隔符（，、；）
+    .replace(/[\uFF10-\uFF19]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+    .trim()
+    .toLowerCase();
+  const SPLIT_RE = /[,\uFF0C\u3001;\uFF1B/\s+|]+/;
+  const norm = (raw) => normalizeInput(raw).split(SPLIT_RE).filter(Boolean);
+  const aliasToDir = (s) => (s === 'gb' ? 'git-branches' : s === 'gt' ? 'ghostty-terminal' : (s === 'agb' || s === 'bridge') ? 'ai-gateway-bridge' : s);
   const known = new Set(PLUGINS.map(p => p.dir));
   const pick = (list) => {
-    const hit = new Set(norm(list).map(s => (s === 'gb' ? 'git-branches' : s === 'gt' ? 'ghostty-terminal' : s === 'agb' || s === 'bridge' ? 'ai-gateway-bridge' : s)));
+    const hit = new Set(norm(list).map(aliasToDir));
     const dirs = PLUGINS.filter(p => hit.has(p.dir) || hit.has(p.dir.replace(/-/g, '_'))).map(p => p.dir);
     return dirs.length ? dirs : null;
   };
@@ -103,7 +110,7 @@ async function resolveSelection() {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   let answer = '';
   try {
-    answer = (await rl.question(`输入编号（多选用逗号，如 1,3；回车或 a=全部；n=取消）: `)).trim().toLowerCase();
+    answer = normalizeInput(await rl.question(`输入编号（支持 1,2,3 / 1，2，3 / 1 3 / 13；回车或 a=全部；n=取消）: `));
   } finally {
     rl.close();
   }
@@ -112,9 +119,19 @@ async function resolveSelection() {
     process.exit(0);
   }
   if (!answer || answer === 'a' || answer === 'all') return PLUGINS.map(p => p.dir);
-  const dirs = answer.split(/[,\s+]+/).filter(Boolean).map(s => {
+  const tokens = answer.split(SPLIT_RE).filter(Boolean).flatMap((tok) => {
+    // 兼容连写数字（如 13 / 123）
+    if (/^\d{2,}$/.test(tok) && !PLUGINS[Number(tok) - 1]) {
+      return tok.split('');
+    }
+    return [tok];
+  });
+  const dirs = tokens.map((s) => {
     const byIdx = /^\d+$/.test(s) ? PLUGINS[Number(s) - 1]?.dir : '';
-    const byName = known.has(s) ? s : '';
+    const mapped = aliasToDir(s);
+    const byName = known.has(mapped)
+      ? mapped
+      : (PLUGINS.find(p => p.dir.replace(/-/g, '_') === mapped)?.dir || '');
     return byIdx || byName || '';
   }).filter(Boolean);
   const uniq = [...new Set(dirs)];
