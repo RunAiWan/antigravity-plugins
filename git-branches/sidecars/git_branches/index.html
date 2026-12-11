@@ -1836,6 +1836,7 @@
       gap: 6px;
       min-width: 0;
       flex: 1;
+      overflow: hidden;
     }
     .ext-pill {
       display: inline-flex;
@@ -1861,7 +1862,10 @@
       font-weight: 500;
       font-size: 12.5px;
       white-space: nowrap;
-      flex-shrink: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+      flex: 0 1 auto;
     }
     .file-dir {
       font-size: 11px;
@@ -1870,12 +1874,14 @@
       overflow: hidden;
       text-overflow: ellipsis;
       min-width: 0;
+      flex: 0 6 auto;
     }
     .file-right {
       display: flex;
       align-items: center;
       gap: 4px;
       flex-shrink: 0;
+      margin-left: auto;
     }
     .status-letter {
       font-family: var(--gb-font-mono);
@@ -3934,7 +3940,6 @@
             ${extBadge(f.name)}
             <span class="file-fname">${escapeHtml(f.name)}</span>
             ${resolvedTag}
-            ${f.dir ? `<span class="file-dir">${escapeHtml(f.dir)}</span>` : ''}
           </div>
           <div class="file-right">
             ${rightBtns}

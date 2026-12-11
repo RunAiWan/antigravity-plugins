@@ -2,6 +2,6 @@
   "name": "ai-gateway-bridge",
   "displayName": "AI 协议转换",
   "description": "本地 OpenAI ↔ Anthropic 协议转换桥接插件：自动识别上游网关各模型支持的协议，将仅支持 Anthropic (/v1/messages) 的模型无缝转为 OpenAI Chat Completions 接入 Antigravity (AGY) 与 CC Switch，支持批量测可用与一键同步。",
-  "version": "1.5.6",
+  "version": "1.5.7",
   "logo": "assets/logo.svg"
 }
