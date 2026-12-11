@@ -71,6 +71,8 @@ function releaseGitSlot() {
   }
 }
 
+const NO_HOOKS_ARGS = ['-c', `core.hooksPath=${process.platform === 'win32' ? 'NUL' : '/dev/null'}`];
+
 async function runGitOnce(cwd, args, timeoutMs = 30000) {
   await acquireGitSlot();
   try {
@@ -79,6 +81,7 @@ async function runGitOnce(cwd, args, timeoutMs = 30000) {
         ...process.env,
         GIT_TERMINAL_PROMPT: '0',
         GIT_OPTIONAL_LOCKS: '0',
+        GCM_INTERACTIVE: 'never',
         LANG: 'C.UTF-8',
       };
       if (process.platform !== 'win32') {
@@ -1934,14 +1937,7 @@ async function initWorktreeSubmodules(mainRepoRoot, wtPath) {
     const hasMainSubGit = existsSync(join(mainSub, '.git'));
     if (hasMainSubGit) {
       const mainSubFileUrl = pathToFileURL(resolve(mainSub)).href;
-      // 1. 优先尝试标准 git submodule update（使用标准 file:/// URL + protocol.file.allow=always，避免 Windows 盘符冒号被误判）
-      try {
-        await runGit(wtPath, ['-c', 'protocol.file.allow=always', '-c', 'checkout.workers=0', '-c', `submodule.${subName}.url=${mainSubFileUrl}`, 'submodule', 'update', '--init', '--', subPath], 60000);
-        if (isDirNonEmpty(wtSub)) continue;
-      } catch {}
-
-      // 2. 离线直克隆兜底：直接从本地主仓库子模块 clone（彻底绕过 Windows git submodule 协议限制与 HTTP 鉴权弹窗），再切到工作树 HEAD 记录的精确提交并还原 origin URL
-      try {
+      const tryOfflineClone = async () => {
         let targetSha = '';
         const lsRes = await runGit(wtPath, ['ls-tree', 'HEAD', '--', subPath]).catch(() => ({ stdout: '' }));
         const mSha = String(lsRes.stdout || '').match(/^\d+\s+commit\s+([0-9a-f]{40})\b/m);
@@ -1951,30 +1947,50 @@ async function initWorktreeSubmodules(mainRepoRoot, wtPath) {
           await removeDirFast(wtSub);
         }
         if (!existsSync(wtSub)) {
-          await runGit(wtPath, ['-c', 'protocol.file.allow=always', '-c', 'checkout.workers=0', 'clone', '--no-hardlinks', '--no-checkout', mainSub, wtSub], 60000);
+          await runGit(wtPath, [...NO_HOOKS_ARGS, '-c', 'protocol.file.allow=always', '-c', 'checkout.workers=0', 'clone', '--no-hardlinks', '--no-checkout', mainSub, wtSub], 60000);
           if (targetSha) {
-            await runGit(wtSub, ['-c', 'checkout.workers=0', 'checkout', '--detach', targetSha], 60000).catch(async () => {
-              await runGit(wtSub, ['-c', 'checkout.workers=0', 'checkout', '--detach', 'HEAD'], 60000);
+            await runGit(wtSub, [...NO_HOOKS_ARGS, '-c', 'checkout.workers=0', 'checkout', '--detach', targetSha], 60000).catch(async () => {
+              await runGit(wtSub, [...NO_HOOKS_ARGS, '-c', 'checkout.workers=0', 'checkout', '--detach', 'HEAD'], 60000);
             });
           } else {
-            await runGit(wtSub, ['-c', 'checkout.workers=0', 'checkout', '--detach', 'HEAD'], 60000);
+            await runGit(wtSub, [...NO_HOOKS_ARGS, '-c', 'checkout.workers=0', 'checkout', '--detach', 'HEAD'], 60000);
           }
           const origUrlRes = await runGit(mainSub, ['remote', 'get-url', 'origin']).catch(() => ({ stdout: '' }));
           const origUrl = origUrlRes.stdout.trim();
           if (origUrl) {
             await runGit(wtSub, ['remote', 'set-url', 'origin', origUrl]).catch(() => {});
           }
-          if (isDirNonEmpty(wtSub)) continue;
         }
+        return isDirNonEmpty(wtSub);
+      };
+
+      // Windows 优先走离线直克隆：彻底跳过 git submodule 内部拉起 sh.exe/conhost 闪黑框，同时绕过协议限制
+      if (process.platform === 'win32') {
+        try {
+          if (await tryOfflineClone()) continue;
+        } catch {}
+      }
+
+      // 1. 尝试标准 git submodule update（使用标准 file:/// URL + protocol.file.allow=always，禁用 hooks）
+      try {
+        await runGit(wtPath, [...NO_HOOKS_ARGS, '-c', 'protocol.file.allow=always', '-c', 'checkout.workers=0', '-c', `submodule.${subName}.url=${mainSubFileUrl}`, 'submodule', 'update', '--init', '--', subPath], 60000);
+        if (isDirNonEmpty(wtSub)) continue;
       } catch {}
 
+      // 2. 非 Windows 离线直克隆兜底
+      if (process.platform !== 'win32') {
+        try {
+          if (await tryOfflineClone()) continue;
+        } catch {}
+      }
+
       try {
-        await runGit(wtPath, ['-c', 'protocol.file.allow=always', '-c', 'checkout.workers=0', 'submodule', 'update', '--init', '--reference', mainSubFileUrl, '--', subPath], 60000);
+        await runGit(wtPath, [...NO_HOOKS_ARGS, '-c', 'protocol.file.allow=always', '-c', 'checkout.workers=0', 'submodule', 'update', '--init', '--reference', mainSubFileUrl, '--', subPath], 60000);
         if (isDirNonEmpty(wtSub)) continue;
       } catch {}
     }
 
-    await runGit(wtPath, ['-c', 'protocol.file.allow=always', '-c', 'checkout.workers=0', 'submodule', 'update', '--init', '--', subPath], 60000).catch(() => {});
+    await runGit(wtPath, [...NO_HOOKS_ARGS, '-c', 'protocol.file.allow=always', '-c', 'checkout.workers=0', 'submodule', 'update', '--init', '--', subPath], 60000).catch(() => {});
 
     // 3. 最终兜底：若上述所有 git 命令仍导致子模块为空目录而主仓库子模块有效，直接过滤复制源码文件，确保项目可正常启动
     if (!isDirNonEmpty(wtSub) && isDirNonEmpty(mainSub)) {
@@ -4582,26 +4598,33 @@ function readGlabHostAuth(targetHost) {
       const raw = readFileSync(cfgPath, 'utf-8');
       const lines = raw.split(/\r?\n/);
       let inHosts = false;
+      let hostIndent = -1;
       let curHost = '';
       let matched = null;
       let firstEntry = null;
       const entries = {};
       for (const line of lines) {
-        if (/^hosts:\s*$/.test(line)) { inHosts = true; continue; }
-        if (inHosts && /^\S/.test(line)) { inHosts = false; curHost = ''; continue; }
+        if (/^hosts:\s*(?:#.*)?$/.test(line)) { inHosts = true; hostIndent = -1; continue; }
         if (!inHosts) continue;
-        const hm = line.match(/^\s{2}([^:\s][^:]*?(?::\d+)?):\s*$/);
-        if (hm) {
-          curHost = hm[1].trim().replace(/^['"]|['"]$/g, '');
-          entries[curHost] = entries[curHost] || { host: curHost, token: '', apiProtocol: '', apiHost: '' };
-          if (!firstEntry) firstEntry = entries[curHost];
+        if (!line.trim() || /^\s*#/.test(line)) continue;
+        const indentMatch = line.match(/^([ \t]+)/);
+        if (!indentMatch) { inHosts = false; curHost = ''; continue; }
+        const indentLen = indentMatch[1].replace(/\t/g, '  ').length;
+        if (hostIndent < 0) hostIndent = indentLen;
+        if (indentLen <= hostIndent) {
+          const hm = line.trim().match(/^([^:\s][^]*?):\s*(?:#.*)?$/);
+          if (hm) {
+            curHost = hm[1].trim().replace(/^['"]|['"]$/g, '');
+            entries[curHost] = entries[curHost] || { host: curHost, token: '', apiProtocol: '', apiHost: '' };
+            if (!firstEntry) firstEntry = entries[curHost];
+          }
           continue;
         }
         if (!curHost) continue;
-        const kv = line.match(/^\s{4,}([a-zA-Z0-9_]+):\s*(.*)$/);
+        const kv = line.trim().match(/^([a-zA-Z0-9_]+):\s*(.*)$/);
         if (!kv) continue;
         const k = kv[1];
-        const v = kv[2].trim().replace(/^['"]|['"]$/g, '');
+        const v = kv[2].replace(/\s+#.*$/, '').trim().replace(/^['"]|['"]$/g, '');
         if (k === 'token' && v) entries[curHost].token = v;
         else if (k === 'api_protocol' && v) entries[curHost].apiProtocol = v;
         else if (k === 'api_host' && v) entries[curHost].apiHost = v;
@@ -4613,12 +4636,15 @@ function readGlabHostAuth(targetHost) {
           break;
         }
       }
-      const picked = matched || (Object.keys(entries).length === 1 ? firstEntry : null);
+      const nonEmptyEntries = Object.values(entries).filter((e) => e.token);
+      const picked = (matched && (matched.token || envToken))
+        ? matched
+        : (nonEmptyEntries.length === 1 ? nonEmptyEntries[0] : (Object.keys(entries).length === 1 ? firstEntry : null));
       if (picked && (picked.token || envToken)) {
         return {
           token: envToken || picked.token,
           apiProtocol: picked.apiProtocol || '',
-          apiHost: picked.apiHost || '',
+          apiHost: picked.apiHost || picked.host || '',
         };
       }
     } catch {}
@@ -4631,9 +4657,9 @@ async function tryAutoCreateAndMergeGitLabApi(wtPath, tempBranch, targetEnv, tit
   try {
     const { stdout: remoteOut } = await runGit(wtPath, ['remote', 'get-url', 'origin']);
     const remote = parseGitLabRemoteInfo(remoteOut);
-    if (!remote) return { created: false, merged: false, mrUrl: '', mrIid: '', error: '' };
+    if (!remote) return { created: false, merged: false, mrUrl: '', mrIid: '', error: '', noToken: true };
     const auth = readGlabHostAuth(remote.host);
-    if (!auth?.token) return { created: false, merged: false, mrUrl: '', mrIid: '', error: '' };
+    if (!auth?.token) return { created: false, merged: false, mrUrl: '', mrIid: '', error: '', noToken: true };
 
     const apiProto = auth.apiProtocol || remote.protocol || 'https';
     const apiHost = auth.apiHost || remote.host;
@@ -4670,10 +4696,14 @@ async function tryAutoCreateAndMergeGitLabApi(wtPath, tempBranch, targetEnv, tit
       }),
     });
 
+    const createErrStr = Array.isArray(createRes.json?.message)
+      ? createRes.json.message.join('; ')
+      : String(createRes.json?.message || createRes.json?.error || '');
+
     if (createRes.ok && createRes.json?.iid) {
       mrIid = String(createRes.json.iid);
       mrUrl = String(createRes.json.web_url || '');
-    } else if (createRes.status === 409) {
+    } else if (createRes.status === 409 || /already exists/i.test(createErrStr)) {
       const listRes = await reqJson(
         `${apiBase}/merge_requests?state=opened&source_branch=${encodeURIComponent(tempBranch)}&target_branch=${encodeURIComponent(targetEnv)}`
       );
@@ -4684,16 +4714,41 @@ async function tryAutoCreateAndMergeGitLabApi(wtPath, tempBranch, targetEnv, tit
     }
 
     if (!mrIid) {
-      const errMsg = Array.isArray(createRes.json?.message)
-        ? createRes.json.message.join('; ')
-        : String(createRes.json?.message || createRes.json?.error || `HTTP ${createRes.status}`);
-      return { created: false, merged: false, mrUrl: '', mrIid: '', error: errMsg };
+      const isForbidden = createRes.status === 401 || createRes.status === 403;
+      return {
+        created: false,
+        merged: false,
+        mrUrl: '',
+        mrIid: '',
+        isForbidden,
+        error: createErrStr || `HTTP ${createRes.status}`,
+      };
     }
 
-    const delays = [0, 1500, 2500, 4000];
+    // 对齐 create-mr-batch.js：先等待 1.5s 给 GitLab 异步算 Diff，再最多 7 轮指数退避 + 真理源核验
+    const initialDelayMs = 1500;
+    const maxRetries = 7;
     let lastMergeErr = '';
-    for (let i = 0; i < delays.length; i += 1) {
-      if (delays[i] > 0) await new Promise((r) => setTimeout(r, delays[i]));
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      const delay = attempt === 0
+        ? initialDelayMs
+        : Math.min(Math.round(initialDelayMs * Math.pow(1.6, attempt)), 8000);
+      await new Promise((r) => setTimeout(r, delay));
+
+      if (attempt > 0) {
+        const detailRes = await reqJson(`${apiBase}/merge_requests/${mrIid}`);
+        if (detailRes.ok && detailRes.json) {
+          const info = detailRes.json;
+          if (!mrUrl && info.web_url) mrUrl = String(info.web_url);
+          if (info.state === 'merged') {
+            return { created: true, merged: true, mrUrl, mrIid, error: '' };
+          }
+          if (info.has_conflicts === true || info.merge_status === 'cannot_be_merged' || info.detailed_merge_status === 'conflict') {
+            return { created: true, merged: false, mrUrl, mrIid, isConflict: true, error: 'GitLab 检测到分支存在新冲突' };
+          }
+        }
+      }
+
       const mergeRes = await reqJson(`${apiBase}/merge_requests/${mrIid}/merge`, {
         method: 'PUT',
         body: JSON.stringify({ should_remove_source_branch: true }),
@@ -4702,17 +4757,18 @@ async function tryAutoCreateAndMergeGitLabApi(wtPath, tempBranch, targetEnv, tit
         return { created: true, merged: true, mrUrl: mergeRes.json?.web_url || mrUrl, mrIid, error: '' };
       }
       lastMergeErr = String(mergeRes.json?.message || mergeRes.json?.error || `HTTP ${mergeRes.status}`);
-      const detailRes = await reqJson(`${apiBase}/merge_requests/${mrIid}`);
-      if (detailRes.ok && detailRes.json) {
-        if (detailRes.json.state === 'merged') {
-          return { created: true, merged: true, mrUrl: detailRes.json.web_url || mrUrl, mrIid, error: '' };
-        }
-        if (detailRes.json.has_conflicts) {
-          return { created: true, merged: false, mrUrl: detailRes.json.web_url || mrUrl, mrIid, error: 'MR 存在冲突' };
-        }
-        if (!mrUrl && detailRes.json.web_url) mrUrl = detailRes.json.web_url;
+      if (mergeRes.status === 401 || mergeRes.status === 403) {
+        return { created: true, merged: false, mrUrl, mrIid, isForbidden: true, error: `无权合并受保护分支（${lastMergeErr}）` };
       }
-      if (![405, 406, 409, 422].includes(mergeRes.status)) break;
+      const isChecking = [405, 406, 409, 422].includes(mergeRes.status)
+        || /cannot be merged|checking|unchecked|preparing|not mergeable/i.test(lastMergeErr);
+      if (!isChecking) break;
+    }
+
+    // 终局核验一次 MR 状态（防超时边缘实际已合入）
+    const finalRes = await reqJson(`${apiBase}/merge_requests/${mrIid}`);
+    if (finalRes.ok && finalRes.json?.state === 'merged') {
+      return { created: true, merged: true, mrUrl: finalRes.json.web_url || mrUrl, mrIid, error: '' };
     }
     return { created: true, merged: false, mrUrl, mrIid, error: lastMergeErr };
   } catch (err) {
@@ -4750,75 +4806,121 @@ async function runGlab(cwd, args, timeoutMs = 30000) {
 }
 
 async function tryAutoCreateAndMergeGlabMr(wtPath, tempBranch, targetEnv, title) {
-  const createArgs = [
-    'mr', 'create',
-    '--source-branch', tempBranch,
-    '--target-branch', targetEnv,
-    '--title', title,
-    '--remove-source-branch',
-    '--yes',
-  ];
-  let createRes = await runGlab(wtPath, createArgs, 30000);
-  let mrUrl = '';
-  let mrIid = '';
+  // 1. 优先走纯 Node GitLab REST API v4：零子进程、零黑框、不受 detached HEAD 与 Windows 参数拆散影响
+  const apiRes = await tryAutoCreateAndMergeGitLabApi(wtPath, tempBranch, targetEnv, title).catch((e) => ({
+    created: false,
+    merged: false,
+    mrUrl: '',
+    mrIid: '',
+    error: String(e?.message || ''),
+  }));
+  if (apiRes.merged || apiRes.isConflict || apiRes.isForbidden) {
+    return apiRes;
+  }
 
-  if (createRes.ok) {
-    const urlMatch = createRes.output.match(/https?:\/\/[^\s]+/);
-    const iidMatch = createRes.output.match(/\/merge_requests\/(\d+)/);
-    mrUrl = urlMatch ? urlMatch[0] : '';
-    mrIid = iidMatch ? iidMatch[1] : '';
-  } else if (/(?:Another open[\s\S]*merge request already exists|already exists for this source branch)/i.test(createRes.output)) {
-    const iidMatch = createRes.output.match(/!(\d+)/);
-    mrIid = iidMatch ? iidMatch[1] : '';
-    const urlMatch = createRes.output.match(/https?:\/\/[^\s]+/);
-    mrUrl = urlMatch ? urlMatch[0] : '';
-  } else {
-    // glab 不可用或执行失败时，自动降级用 Node 原生 fetch 调 GitLab REST API v4（跨平台零子进程、零黑框）
-    const apiFallback = await tryAutoCreateAndMergeGitLabApi(wtPath, tempBranch, targetEnv, title);
-    if (apiFallback.created || apiFallback.merged) return apiFallback;
-    return { created: false, merged: false, mrUrl: '', mrIid: '', error: apiFallback.error || createRes.output || '' };
+  // 2. 无明文 token（如系统 keyring）或 API 不可达时，降级到 glab CLI（在主仓库目录执行，避开 detached HEAD 怪癖）
+  const worktrees = await getWorktreesState(wtPath).catch(() => []);
+  const glabCwd = (worktrees[0]?.path && existsSync(worktrees[0].path))
+    ? worktrees[0].path
+    : (inferMainRepoFromWorktreePath(wtPath) || wtPath);
+
+  let mrUrl = apiRes.mrUrl || '';
+  let mrIid = apiRes.mrIid || '';
+  if (!mrIid) {
+    const createArgs = [
+      'mr', 'create',
+      '--source-branch', tempBranch,
+      '--target-branch', targetEnv,
+      '--title', title,
+      '--yes',
+    ];
+    const createRes = await runGlab(glabCwd, createArgs, 30000);
+    if (createRes.ok) {
+      const urlMatch = createRes.output.match(/https?:\/\/[^\s]+/);
+      const iidMatch = createRes.output.match(/\/merge_requests\/(\d+)/) || createRes.output.match(/!(\d+)/);
+      mrUrl = urlMatch ? urlMatch[0] : mrUrl;
+      mrIid = iidMatch ? iidMatch[1] : mrIid;
+    } else if (/(?:Another open[\s\S]*merge request already exists|already exists for this source branch|已存在)/i.test(createRes.output)) {
+      const iidMatch = createRes.output.match(/!(\d+)/) || createRes.output.match(/\/merge_requests\/(\d+)/);
+      mrIid = iidMatch ? iidMatch[1] : mrIid;
+      const urlMatch = createRes.output.match(/https?:\/\/[^\s]+/);
+      mrUrl = urlMatch ? urlMatch[0] : mrUrl;
+    } else {
+      return {
+        created: Boolean(apiRes.created),
+        merged: false,
+        mrUrl,
+        mrIid,
+        error: apiRes.error || createRes.output || 'glab 执行失败',
+      };
+    }
+  }
+
+  if (!mrIid) {
+    const qUrl = `projects/:id/merge_requests?state=opened&source_branch=${encodeURIComponent(tempBranch)}&target_branch=${encodeURIComponent(targetEnv)}`;
+    const listRes = await runGlab(glabCwd, ['api', qUrl], 15000);
+    if (listRes.ok) {
+      try {
+        const arr = JSON.parse(listRes.stdout);
+        if (Array.isArray(arr) && arr[0]?.iid) {
+          mrIid = String(arr[0].iid);
+          if (!mrUrl && arr[0].web_url) mrUrl = String(arr[0].web_url);
+        }
+      } catch {}
+    }
   }
 
   const mergeTarget = mrIid || tempBranch;
-  const delays = [0, 1500, 2500, 4000];
+  const initialDelayMs = 1500;
+  const maxRetries = 7;
   let lastErr = '';
-  for (let i = 0; i < delays.length; i++) {
-    if (delays[i] > 0) {
-      await new Promise((r) => setTimeout(r, delays[i]));
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    const delay = attempt === 0
+      ? initialDelayMs
+      : Math.min(Math.round(initialDelayMs * Math.pow(1.6, attempt)), 8000);
+    await new Promise((r) => setTimeout(r, delay));
+
+    if (attempt > 0 && mrIid) {
+      const detailRes = await runGlab(glabCwd, ['api', `projects/:id/merge_requests/${mrIid}`], 15000);
+      if (detailRes.ok) {
+        try {
+          const info = JSON.parse(detailRes.stdout);
+          if (!mrUrl && info.web_url) mrUrl = info.web_url;
+          if (info.state === 'merged') {
+            return { created: true, merged: true, mrUrl, mrIid, error: '' };
+          }
+          if (info.has_conflicts === true || info.merge_status === 'cannot_be_merged' || info.detailed_merge_status === 'conflict') {
+            return { created: true, merged: false, mrUrl, mrIid, isConflict: true, error: 'GitLab 检测到分支存在新冲突' };
+          }
+        } catch {}
+      }
     }
-    let mergeRes = await runGlab(wtPath, ['mr', 'merge', mergeTarget, '--yes', '--auto-merge=false', '--remove-source-branch'], 30000);
+
+    let mergeRes = await runGlab(glabCwd, ['mr', 'merge', mergeTarget, '--yes', '--auto-merge=false'], 30000);
     if (!mergeRes.ok && /unknown flag|bad flag/i.test(mergeRes.output)) {
-      mergeRes = await runGlab(wtPath, ['mr', 'merge', mergeTarget, '--yes', '--remove-source-branch'], 30000);
+      mergeRes = await runGlab(glabCwd, ['mr', 'merge', mergeTarget, '--yes'], 30000);
     }
     if (mergeRes.ok) {
       return { created: true, merged: true, mrUrl, mrIid, error: '' };
     }
     lastErr = mergeRes.output || '';
-    if (mrIid) {
-      const detailRes = await runGlab(wtPath, ['api', `projects/:id/merge_requests/${mrIid}`], 15000);
-      if (detailRes.ok) {
-        try {
-          const info = JSON.parse(detailRes.stdout);
-          if (info.state === 'merged') {
-            return { created: true, merged: true, mrUrl: info.web_url || mrUrl, mrIid, error: '' };
-          }
-          if (info.has_conflicts) {
-            return { created: true, merged: false, mrUrl: info.web_url || mrUrl, mrIid, error: 'MR 存在冲突' };
-          }
-          if (!mrUrl && info.web_url) mrUrl = info.web_url;
-        } catch {}
-      }
-    }
-    if (!/cannot be merged|checking|422/i.test(mergeRes.output)) {
+    const isAsyncChecking = /\b(422|405|406|409)\b|cannot be merged|checking|unchecked|preparing|not mergeable yet/i.test(mergeRes.output);
+    if (!isAsyncChecking) {
       break;
     }
   }
-  // glab 建好了 MR 但 merge 子命令在 Windows 下失败时，再用纯 Node GitLab API 兜底合入一次
-  const apiMergeFallback = await tryAutoCreateAndMergeGitLabApi(wtPath, tempBranch, targetEnv, title).catch(() => null);
-  if (apiMergeFallback?.merged) {
-    return apiMergeFallback;
+  if (mrIid) {
+    const finalRes = await runGlab(glabCwd, ['api', `projects/:id/merge_requests/${mrIid}`], 15000);
+    if (finalRes.ok) {
+      try {
+        const info = JSON.parse(finalRes.stdout);
+        if (info.state === 'merged') {
+          return { created: true, merged: true, mrUrl: info.web_url || mrUrl, mrIid, error: '' };
+        }
+      } catch {}
+    }
   }
-  return { created: true, merged: false, mrUrl, mrIid, error: apiMergeFallback?.error || lastErr };
+  return { created: true, merged: false, mrUrl, mrIid, error: lastErr || apiRes.error };
 }
 
 async function pushConflictWorktreeWithMrFallback(wtPath, targetEnv) {
@@ -5790,7 +5892,7 @@ app.api('/api/worktree/create', async (data) => {
     }
 
     try {
-      await runGit(mainRepoRoot, ['-c', 'checkout.workers=0', ...args], 60000);
+      await runGit(mainRepoRoot, [...NO_HOOKS_ARGS, '-c', 'checkout.workers=0', ...args], 60000);
     } catch (createErr) {
       abortParallelClone();
       if (stashedCarry) {
@@ -6354,7 +6456,7 @@ app.api('/api/worktree/conflict-resolve', async (data) => {
     };
 
     try {
-      await runGit(mainRepoRoot, ['-c', 'checkout.workers=0', 'worktree', 'add', '--detach', wtPath, `origin/${targetEnv}`], 60000);
+      await runGit(mainRepoRoot, [...NO_HOOKS_ARGS, '-c', 'checkout.workers=0', 'worktree', 'add', '--detach', wtPath, `origin/${targetEnv}`], 60000);
     } catch (addErr) {
       abortParallelClone();
       throw addErr;
@@ -6428,7 +6530,7 @@ app.api('/api/worktree/conflict-resolve', async (data) => {
 
     let hasConflicts = false;
     try {
-      await runGit(wtPath, ['merge', '--no-edit', '-m', `Merge branch '${sourceBranch}' into ${targetEnv}`, sourceBranch], 60000);
+      await runGit(wtPath, [...NO_HOOKS_ARGS, 'merge', '--no-edit', '-m', `Merge branch '${sourceBranch}' into ${targetEnv}`, sourceBranch], 60000);
     } catch {
       const gd = await resolveWorktreeGitDir(wtPath);
       if (gd && existsSync(join(gd, 'MERGE_HEAD'))) {

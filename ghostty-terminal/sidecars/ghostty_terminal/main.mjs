@@ -444,7 +444,7 @@ app.api('/api/term/poll', async (data) => {
 
 function execLines(cmd, args) {
   return new Promise((resolve) => {
-    execFile(cmd, args, { timeout: 1500 }, (err, stdout) => {
+    execFile(cmd, args, { timeout: 1500, windowsHide: true }, (err, stdout) => {
       if (err) return resolve([]);
       resolve(String(stdout || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
     });
@@ -660,7 +660,7 @@ app.api('/api/term/open-url', async (data) => {
       else resolve({ ok: true, url });
     };
     if (process.platform === 'win32') {
-      execFile('cmd.exe', ['/c', 'start', '', url], cb);
+      execFile('rundll32.exe', ['url.dll,FileProtocolHandler', url], { windowsHide: true }, cb);
     } else if (process.platform === 'linux') {
       execFile('xdg-open', [url], cb);
     } else {

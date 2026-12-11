@@ -1,5 +1,10 @@
 # 更新日志 (Changelog)
 
+## v1.6.2 (2026-12-11)
+- `git-branches`：受保护分支解冲突后改为优先走纯 Node GitLab REST API v4 自动创建并合并 MR（修复 `glab-cli/config.yml` 4 空格缩进解析与端口丢失，补齐 1.5s 初始等待 + 7 轮指数退避重试与真源状态轮询；失败回退 `glab` CLI 也在主仓库上下文执行）
+- `git-branches`：工作树解冲突与自动合并完成后，即时同步更新「建 MR」面板步骤条、胶囊链接与顶部汇总为绿色完成态，并安全停止卡在冲突询问处的旧 MR 任务轮询、恢复运行按钮，支持窗口重获焦点时自动校准状态
+- `git-branches` / `ghostty-terminal`：彻底消除 Windows 下拉起解冲突工作树或打开链接时短暂闪出 CMD 黑框（`worktree add` / `merge` / 子模块初始化统一注入 `core.hooksPath=NUL` 与 `GCM_INTERACTIVE=never`，Windows 优先免 shell 离线克隆初始化子模块，链接打开改用 `rundll32.exe` + `windowsHide: true`）
+
 ## v1.6.1 (2026-12-11)
 - 修复Windows受保护分支自动MR合并拆参与黑框、新增GitLab API兜底与临时分支彻底清理，并兼容中文逗号等安装选项格式
 

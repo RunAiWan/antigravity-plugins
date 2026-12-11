@@ -5266,20 +5266,26 @@
     });
 
     function handleWorkspaceSwitchedAfterClean(res) {
-      if (!res?.switchedTo) return;
-      const fallbackRoot = res.switchedTo || res.mainRepoRoot;
+      const fallbackRoot = res?.switchedTo || res?.mainRepoRoot;
       if (fallbackRoot && normalizeWsPath(fallbackRoot) !== normalizeWsPath(state.activeWorkspace)) {
         state.activeWorkspace = fallbackRoot;
         state.diffCache = {};
         state.expandedDiffKey = null;
       }
-      if (res.state) {
+      if (res?.state) {
         state.repo = res.state;
         state.etag = res.state.etag || '';
         render();
       }
-      if (fallbackRoot) {
+      if (fallbackRoot && res?.switchedTo) {
         openWorktreeSession(fallbackRoot, '', false);
+      }
+      // 若刚刚完成了某环境分支的解冲突合并，主动把该环境并入待刷新集合并同步刷新建 MR 面板状态
+      if (res?.targetEnv && (!res.usedMrFallback || res.mrMerged)) {
+        if (!Array.isArray(state.mrConflictEnvs)) state.mrConflictEnvs = [];
+        if (!$('mrResult')?.classList.contains('hidden') && !state.mrConflictEnvs.includes(res.targetEnv)) {
+          state.mrConflictEnvs.push(res.targetEnv);
+        }
       }
       if (state.mrConflictEnvs?.length) {
         checkMrConflictStatus(true);
@@ -5463,15 +5469,18 @@
     });
 
     let lastMrAutoCheckAt = 0;
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && state.mrConflictEnvs?.length) {
-        const now = Date.now();
-        if (now - lastMrAutoCheckAt > 5000) {
-          lastMrAutoCheckAt = now;
-          checkMrConflictStatus(true);
-        }
+    function triggerAutoMrStatusCheck() {
+      if (!state.mrConflictEnvs?.length) return;
+      const now = Date.now();
+      if (now - lastMrAutoCheckAt > 2000) {
+        lastMrAutoCheckAt = now;
+        checkMrConflictStatus(true);
       }
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') triggerAutoMrStatusCheck();
     });
+    window.addEventListener('focus', triggerAutoMrStatusCheck);
 
     $('btnPull').addEventListener('click', async () => {
       setBusy(true, $('btnPull'));
@@ -5502,6 +5511,70 @@
         resetMrResultPanel();
       }
     });
+
+    function applyMrResolvedStatusToPanel(mergedEnvs, cleanEnvs, remaining) {
+      const mergedSet = new Set(mergedEnvs || []);
+      const cleanSet = new Set(cleanEnvs || []);
+
+      // 1. 同步更新步骤清单中对应环境的红叉为绿勾
+      const stepEls = document.querySelectorAll('#mrSteps .mr-step[data-mr-env]');
+      stepEls.forEach((el) => {
+        const env = el.dataset.mrEnv || '';
+        if (!env) return;
+        if (mergedSet.has(env) || cleanSet.has(env)) {
+          el.classList.remove('is-error', 'is-warn', 'is-active', 'is-pending');
+          el.classList.add('is-done');
+          const iconEl = el.querySelector('.mr-step-icon');
+          if (iconEl) iconEl.innerHTML = MR_STEP_ICONS.done;
+          const textEl = el.querySelector('.mr-step-text');
+          if (textEl) {
+            textEl.innerHTML = mergedSet.has(env)
+              ? `<span class="mr-env-pill">${escapeHtml(env)}</span> 冲突已解决并已合入 origin/${escapeHtml(env)}`
+              : `<span class="mr-env-pill">${escapeHtml(env)}</span> 冲突已消除，可直接重新建 MR`;
+          }
+          el.querySelectorAll('.mr-step-link').forEach((a) => {
+            a.classList.remove('is-err', 'is-warn');
+            a.classList.add('is-ok');
+          });
+        }
+      });
+
+      // 2. 同步更新顶部 MR 链接胶囊颜色
+      document.querySelectorAll('#mrLinks .mr-link[data-mr-env]').forEach((a) => {
+        const env = a.dataset.mrEnv || '';
+        if (mergedSet.has(env) || cleanSet.has(env)) {
+          a.classList.remove('is-err', 'is-warn');
+          a.classList.add('is-ok');
+        }
+      });
+
+      // 3. 若所有冲突环境均已解决：清理过时红框告警 + 自动收尾卡在等待关闭交互的旧 MR 进程
+      if (!remaining.length && (mergedSet.size || cleanSet.size)) {
+        const summaryEl = $('mrSummary');
+        if (summaryEl && !summaryEl.classList.contains('hidden')) {
+          summaryEl.innerHTML = `<div class="mr-summary-item is-ok">✅ ${mergedSet.size ? `所有冲突已解决并合入 origin/${[...mergedSet].join(', ')}` : `所有冲突已消除，可直接点「开始建 MR」`}</div>`;
+        }
+        if (activeMrJobId && !$('mrPromptBar')?.classList.contains('hidden')) {
+          const stopJobId = activeMrJobId;
+          // 先停止前端轮询并恢复表单按钮，防止 cancel 回调触发 pollOnce 用旧冲突日志覆盖刚同步的绿状态
+          if (mrPollTimer) {
+            clearInterval(mrPollTimer);
+            mrPollTimer = null;
+          }
+          activeMrJobId = null;
+          const runBtn = $('btnRunMr');
+          if (runBtn) {
+            runBtn.textContent = '开始建 MR';
+            runBtn.disabled = false;
+            runBtn.classList.remove('is-loading');
+          }
+          setMrFormDisabled(false);
+          $('btnStopMr')?.classList.add('hidden');
+          $('mrPromptBar')?.classList.add('hidden');
+          apiPost('/api/create-mr/cancel', { jobId: stopJobId }).catch(() => {});
+        }
+      }
+    }
 
     async function checkMrConflictStatus(silent = false) {
       const targets = Array.isArray(state.mrConflictEnvs) ? [...state.mrConflictEnvs] : [];
@@ -5536,6 +5609,9 @@
           $('mrResolveBar').classList.add('hidden');
           $('mrResolveBtns').innerHTML = '';
           $('mrPromptBar').classList.add('hidden');
+        }
+        if (mergedEnvs.length || cleanEnvs.length) {
+          applyMrResolvedStatusToPanel(mergedEnvs, cleanEnvs, remaining);
         }
         const mergedBanner = $('mrMergedBanner');
         if (mergedEnvs.length || cleanEnvs.length) {
@@ -5911,7 +5987,7 @@
             ? `<a class="mr-step-link${linkCls}" href="${escapeHtml(s.mrUrl)}" target="_blank" rel="noopener">${escapeHtml(s.mrIid || 'MR')} ↗</a>`
             : '';
           const extra = (subHtml || linkHtml) ? `<span class="mr-step-extra">${subHtml}${linkHtml}</span>` : '';
-          return `<div class="mr-step is-${s.status}"><span class="mr-step-icon">${icon}</span><span class="mr-step-text">${labelHtml}</span>${extra}</div>`;
+          return `<div class="mr-step is-${s.status}" data-mr-env="${escapeHtml(s.env || '')}"><span class="mr-step-icon">${icon}</span><span class="mr-step-text">${labelHtml}</span>${extra}</div>`;
         }).join('');
         return header + rows;
       }).join('');
@@ -6148,7 +6224,7 @@
               const meta = urlMeta.get(u);
               const cls = meta?.status === 'done' ? ' is-ok' : (meta?.status === 'error' ? ' is-err' : (meta?.status === 'warn' ? ' is-warn' : ''));
               const label = meta?.env ? meta.env : `MR ${idx + 1}`;
-              return `<a class="mr-link${cls}" href="${escapeHtml(u)}" target="_blank" rel="noopener">${escapeHtml(label)} ↗</a>`;
+              return `<a class="mr-link${cls}" data-mr-env="${escapeHtml(meta?.env || '')}" href="${escapeHtml(u)}" target="_blank" rel="noopener">${escapeHtml(label)} ↗</a>`;
             }).join('')
             : '';
           const promptText = st.pendingPrompt || (st.waitingConflictChoice ? '⚠️ 检测到存在代码冲突的 MR，是否需要关闭这些冲突 MR？' : '');
@@ -9743,13 +9819,7 @@
             });
             if (res?.ok) {
               showMrFallbackBanner(res);
-              const fallbackRoot = res.mainRepoRoot || res.switchedTo || state.activeWorkspace;
-              if (fallbackRoot && fallbackRoot !== state.activeWorkspace) {
-                state.activeWorkspace = fallbackRoot;
-              }
-              if (fallbackRoot) {
-                openWorktreeSession(fallbackRoot, '', false);
-              }
+              handleWorkspaceSwitchedAfterClean(res);
             }
           }
           if (res?.state) {
