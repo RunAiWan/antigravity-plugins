@@ -152,7 +152,7 @@ export function defaultModelOption(modelId, codexCatalogMap = new Map()) {
 
   const supportsImages = fromCodex?.inputModalities
     ? fromCodex.inputModalities.includes('image')
-    : !/deepseek|glm/i.test(low)
+    : !/deepseek|(?:^|[-_/])glm(?![\d.]*v\b)/i.test(low)
 
   const opt = { maxTokens, maxOutputTokens, supportsImages }
   if (Array.isArray(fromCodex?.reasoningLevels) && fromCodex.reasoningLevels.length > 0) {
@@ -190,6 +190,51 @@ print(json.dumps(rows))
   return await runPythonSqlite(py, { dbPath })
 }
 
+function normalizeBridgeBase(raw) {
+  return String(raw || '').trim().replace(/\/+$/, '').replace(/\/v1$/i, '')
+}
+
+function getGeminiConfigPath() {
+  return path.join(os.homedir(), '.gemini', 'config', 'config.json')
+}
+
+export function syncActiveGeminiConfig({ listenUrl, apiKey, modelIds, defaultModel, modelOptions }) {
+  const cfgPath = getGeminiConfigPath()
+  if (!fs.existsSync(cfgPath)) return false
+  try {
+    const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8'))
+    const gw = raw?.gateway
+    if (!gw || !gw.enabled) return false
+    const targetBase = normalizeBridgeBase(listenUrl)
+    const curBase = normalizeBridgeBase(gw.url)
+    if (!targetBase || curBase !== targetBase) return false
+
+    raw.gateway = {
+      ...gw,
+      url: targetBase,
+      apiKey: apiKey || gw.apiKey || '',
+      wireProtocol: 'genai',
+    }
+    raw.models = {
+      defaultModelId: defaultModel,
+      list: modelIds.map(id => {
+        const opt = modelOptions?.[id] || {}
+        const entry = {
+          modelId: id,
+          maxTokens: Number(opt.maxTokens) || 200000,
+          maxOutputTokens: Number(opt.maxOutputTokens) || 65536,
+        }
+        if (opt.supportsImages === true) entry.supportsImages = true
+        return entry
+      }),
+    }
+    fs.writeFileSync(cfgPath, JSON.stringify(raw, null, 2), 'utf8')
+    return true
+  } catch {
+    return false
+  }
+}
+
 export async function inspectCcSwitch(listenUrl, upstreamBase) {
   const dbPath = getCcSwitchDbPath()
   if (!fs.existsSync(dbPath)) {
@@ -217,7 +262,7 @@ export async function inspectCcSwitch(listenUrl, upstreamBase) {
         wireProtocol: gw.wireProtocol || '',
         defaultModel: gw.defaultModel || cfg.env?.GEMINI_MODEL || '',
         modelCount: Array.isArray(gw.models) ? gw.models.length : 0,
-        isBridged: Boolean(url && listenUrl && url.replace(/\/+$/, '') === listenUrl.replace(/\/+$/, '')),
+        isBridged: Boolean(url && listenUrl && normalizeBridgeBase(url) === normalizeBridgeBase(listenUrl)),
         hasKey: Boolean(cfg.env?.GEMINI_API_KEY),
         keyMask: maskKey(cfg.env?.GEMINI_API_KEY || ''),
         modelOptions: (gw.modelOptions && typeof gw.modelOptions === 'object') ? gw.modelOptions : {},
@@ -345,11 +390,12 @@ export async function syncToCcSwitchAgy({ targetProviderId, providerName, listen
     modelOptions[id] = merged
   }
 
+  const bridgeBaseUrl = normalizeBridgeBase(listenUrl)
   const nextCfg = {
     ...existingCfg,
     env: {
       ...(existingCfg.env || {}),
-      GOOGLE_GEMINI_BASE_URL: listenUrl,
+      GOOGLE_GEMINI_BASE_URL: bridgeBaseUrl,
       GEMINI_API_KEY: apiKey,
       GEMINI_MODEL: chosenDefault,
     },
@@ -359,7 +405,7 @@ export async function syncToCcSwitchAgy({ targetProviderId, providerName, listen
     },
     gateway: {
       ...(existingCfg.gateway || {}),
-      wireProtocol: 'openai',
+      wireProtocol: 'genai',
       models: modelIds,
       defaultModel: chosenDefault,
       modelOptions,
@@ -414,6 +460,14 @@ print(json.dumps({"ok": True}))
     await runPythonSqlite(py, { dbPath, isUpdate: Boolean(existingRow), id: finalId, name: finalName, cfg: serialized })
   }
 
+  const geminiConfigSynced = syncActiveGeminiConfig({
+    listenUrl: bridgeBaseUrl,
+    apiKey,
+    modelIds,
+    defaultModel: chosenDefault,
+    modelOptions,
+  })
+
   return {
     ok: true,
     id: finalId,
@@ -421,7 +475,9 @@ print(json.dumps({"ok": True}))
     updated: Boolean(existingRow),
     defaultModel: chosenDefault,
     modelCount: modelIds.length,
-    listenUrl,
+    listenUrl: bridgeBaseUrl,
+    wireProtocol: 'genai',
+    geminiConfigSynced,
     backupPath,
   }
 }

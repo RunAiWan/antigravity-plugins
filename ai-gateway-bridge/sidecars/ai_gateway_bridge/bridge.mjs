@@ -5,6 +5,15 @@
 
 import http from 'node:http'
 import crypto from 'node:crypto'
+import {
+  genaiToOpenaiRequest,
+  flattenToolImagesForOpenai,
+  convertErrorToGenai,
+  anthropicToGenaiResponse,
+  pipeAnthropicStreamToGenai,
+  openaiToGenaiResponse,
+  pipeOpenaiStreamToGenai,
+} from './genai_bridge.mjs'
 
 const MODELS_TTL_MS = 5 * 60 * 1000
 const MAX_BODY_BYTES = 64 * 1024 * 1024 // 64 MB
@@ -22,10 +31,14 @@ function extractApiKey(req, fallbackKey = '') {
     const key = (m ? m[1] : auth).trim()
     if (key && key !== 'sk-bridge') return key
   }
-  const xKey = req.headers['x-api-key']
+  const xKey = req.headers['x-api-key'] || req.headers['x-goog-api-key']
   if (typeof xKey === 'string' && xKey.trim() && xKey.trim() !== 'sk-bridge') {
     return xKey.trim()
   }
+  try {
+    const qKey = new URL(req.url || '/', 'http://localhost').searchParams.get('key')
+    if (qKey && qKey.trim() && qKey.trim() !== 'sk-bridge') return qKey.trim()
+  } catch {}
   return String(fallbackKey || '').trim()
 }
 
@@ -877,6 +890,145 @@ export function createBridgeManager({ getConfig, onLog = () => {}, mode = 'sidec
     }
   }
 
+  async function handleGenaiToAnthropic(upstream, openaiBody, modelId, isStream, useSse, apiKey, res, signal) {
+    stats.anthropicBridged += 1
+    const modelCfg = getConfig()?.modelConfigs?.[modelId] || null
+    const anthReq = openaiToAnthropicRequest(openaiBody, modelCfg)
+
+    const upstreamResp = await fetch(`${upstream}/v1/messages`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'anthropic-version': '2023-06-01',
+        ...(apiKey ? { 'x-api-key': apiKey, authorization: `Bearer ${apiKey}` } : {}),
+      },
+      body: JSON.stringify(anthReq),
+      signal,
+    })
+
+    if (!upstreamResp.ok) {
+      stats.errors += 1
+      const errText = await upstreamResp.text()
+      sendJson(res, upstreamResp.status, convertErrorToGenai(upstreamResp.status, errText))
+      return
+    }
+
+    const ct = (upstreamResp.headers.get('content-type') || '').toLowerCase()
+    if (isStream && ct.includes('text/event-stream')) {
+      await pipeAnthropicStreamToGenai(upstreamResp, res, modelId, useSse)
+      return
+    }
+
+    const raw = await upstreamResp.json()
+    const genaiObj = anthropicToGenaiResponse(raw, modelId)
+    if (isStream) {
+      if (useSse) {
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform' })
+        res.write(`data: ${JSON.stringify(genaiObj)}\n\n`)
+        res.end()
+      } else {
+        sendJson(res, 200, [genaiObj])
+      }
+      return
+    }
+    sendJson(res, 200, genaiObj)
+  }
+
+  async function handleGenaiGenerateContent(upstream, req, rawBody, modelId, isStream, useSse, res, signal) {
+    stats.total += 1
+    let genaiBody
+    try {
+      genaiBody = JSON.parse(rawBody.toString('utf8'))
+    } catch {
+      stats.errors += 1
+      sendJson(res, 400, convertErrorToGenai(400, 'Invalid JSON request body'))
+      return
+    }
+
+    const apiKey = extractApiKey(req, getConfig().apiKey)
+    const openaiBody = genaiToOpenaiRequest(modelId, genaiBody, isStream)
+    const endpoints = modelId ? await getModelEndpoints(upstream, apiKey, modelId) : null
+
+    if (shouldUseAnthropic(modelId, endpoints)) {
+      await handleGenaiToAnthropic(upstream, openaiBody, modelId, isStream, useSse, apiKey, res, signal)
+      return
+    }
+
+    stats.openaiPassthrough += 1
+    const patched = {
+      ...openaiBody,
+      messages: flattenToolImagesForOpenai(openaiBody.messages || []),
+    }
+    if (isStream) {
+      patched.stream_options = { include_usage: true }
+    }
+    const modelCfg = getConfig()?.modelConfigs?.[modelId] || null
+    const configuredEffort = typeof modelCfg?.defaultEffort === 'string'
+      ? modelCfg.defaultEffort.trim().toLowerCase()
+      : ''
+    if (configuredEffort) {
+      if (configuredEffort === 'off' || configuredEffort === 'none') {
+        delete patched.reasoning_effort
+        delete patched.reasoning
+        delete patched.thinking
+      } else if (['minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(configuredEffort)) {
+        patched.reasoning_effort = configuredEffort
+      }
+    }
+    delete patched.thinking
+
+    const upstreamResp = await fetch(`${upstream}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+      },
+      body: JSON.stringify(patched),
+      signal,
+    })
+
+    if ((upstreamResp.status === 503 || upstreamResp.status === 404) && modelId) {
+      const errText = await upstreamResp.text()
+      if (/No available channel|model_not_found|not supported/i.test(errText)) {
+        onLog(`模型 ${modelId} 不支持 OpenAI 端点，自动切换为 Anthropic 转换 (GenAI)`)
+        forcedAnthropicModels.add(modelId)
+        stats.openaiPassthrough = Math.max(0, stats.openaiPassthrough - 1)
+        await handleGenaiToAnthropic(upstream, openaiBody, modelId, isStream, useSse, apiKey, res, signal)
+        return
+      }
+      stats.errors += 1
+      sendJson(res, upstreamResp.status, convertErrorToGenai(upstreamResp.status, errText))
+      return
+    }
+
+    if (!upstreamResp.ok) {
+      stats.errors += 1
+      const errText = await upstreamResp.text()
+      sendJson(res, upstreamResp.status, convertErrorToGenai(upstreamResp.status, errText))
+      return
+    }
+
+    const ct = (upstreamResp.headers.get('content-type') || '').toLowerCase()
+    if (isStream && ct.includes('text/event-stream')) {
+      await pipeOpenaiStreamToGenai(upstreamResp, res, modelId, useSse)
+      return
+    }
+
+    const raw = await upstreamResp.json()
+    const genaiObj = openaiToGenaiResponse(raw, modelId)
+    if (isStream) {
+      if (useSse) {
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform' })
+        res.write(`data: ${JSON.stringify(genaiObj)}\n\n`)
+        res.end()
+      } else {
+        sendJson(res, 200, [genaiObj])
+      }
+      return
+    }
+    sendJson(res, 200, genaiObj)
+  }
+
   async function handleRequest(req, res) {
     const controller = new AbortController()
     res.on('close', () => {
@@ -914,6 +1066,17 @@ export function createBridgeManager({ getConfig, onLog = () => {}, mode = 'sidec
         const apiKey = extractApiKey(req, getConfig().apiKey)
         if (!req.headers['authorization'] && apiKey) req.headers['authorization'] = `Bearer ${apiKey}`
         await handlePassthrough(upstream, req, undefined, res, controller.signal, apiKey)
+        return
+      }
+
+      const genaiMatch = urlPath.match(/^\/(?:v1\/)?v1(?:beta|alpha)?\/models\/([^/:]+):(streamGenerateContent|generateContent)$/)
+      if (req.method === 'POST' && genaiMatch) {
+        const rawBody = await readBody(req)
+        const modelId = decodeURIComponent(genaiMatch[1])
+        const isStream = genaiMatch[2] === 'streamGenerateContent'
+        const qs = new URL(req.url || '/', 'http://localhost').searchParams
+        const useSse = isStream && qs.get('alt') === 'sse'
+        await handleGenaiGenerateContent(upstream, req, rawBody, modelId, isStream, useSse, res, controller.signal)
         return
       }
 

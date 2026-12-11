@@ -2750,7 +2750,8 @@ function parseCustomModelList(modelsStr) {
     .filter(Boolean);
 }
 
-function loadCandidateModelItems() {
+function loadCandidateModelItems(modeOverride = '') {
+  const effectiveMode = modeOverride || aiPrefState.mode;
   const items = [];
   const seen = new Set();
   const push = (model, label = '') => {
@@ -2764,7 +2765,7 @@ function loadCandidateModelItems() {
       label: label ? String(label).replace(/（Claude）$/, '').trim() : shortName,
     });
   };
-  if (aiPrefState.mode === 'custom') {
+  if (effectiveMode === 'custom') {
     for (const m of parseCustomModelList(aiPrefState.custom.models)) {
       push(m, m);
     }
@@ -2779,11 +2780,12 @@ function loadCandidateModelItems() {
       const cfg = JSON.parse(readFileSync(settingsPath, 'utf-8'));
       const opts = Array.isArray(cfg?.modelPicker?.options) ? cfg.modelPicker.options : [];
       const optMap = new Map(opts.map((o) => [String(o?.model || '').trim(), o?.label || '']));
-      if (cfg?.model) push(cfg.model, optMap.get(String(cfg.model).trim()));
-      if (selectedAiModel) push(selectedAiModel, optMap.get(selectedAiModel));
-      if (lastWorkingModel) push(lastWorkingModel, optMap.get(lastWorkingModel));
-      push(cfg?.env?.ANTHROPIC_DEFAULT_HAIKU_MODEL, optMap.get(String(cfg?.env?.ANTHROPIC_DEFAULT_HAIKU_MODEL || '').trim()));
-      push(cfg?.env?.ANTHROPIC_DEFAULT_SONNET_MODEL, optMap.get(String(cfg?.env?.ANTHROPIC_DEFAULT_SONNET_MODEL || '').trim()));
+      const pushEnv = (m) => push(m, optMap.get(String(m || '').trim()));
+      if (cfg?.model) pushEnv(cfg.model);
+      pushEnv(cfg?.env?.ANTHROPIC_MODEL);
+      pushEnv(cfg?.env?.ANTHROPIC_DEFAULT_HAIKU_MODEL);
+      pushEnv(cfg?.env?.ANTHROPIC_DEFAULT_SONNET_MODEL);
+      pushEnv(cfg?.env?.ANTHROPIC_DEFAULT_OPUS_MODEL);
       const sorted = [...opts].sort((a, b) => {
         const score = (s) => (/flash|mini|plus/i.test(s) ? 0 : (/pro|5\.3|k2/i.test(s) ? 1 : 2));
         return score(a?.model || '') - score(b?.model || '');
@@ -2791,22 +2793,23 @@ function loadCandidateModelItems() {
       for (const o of sorted) push(o?.model, o?.label);
     }
   } catch {}
-  if (selectedAiModel && !seen.has(selectedAiModel)) {
+  if (items.length === 0 && selectedAiModel && !seen.has(selectedAiModel)) {
     push(selectedAiModel);
   }
   return items;
 }
 
-function getSelectedAiModel() {
-  const items = loadCandidateModelItems();
-  if (aiPrefState.mode === 'custom') {
+function getSelectedAiModel(modeOverride = '') {
+  const effectiveMode = modeOverride || aiPrefState.mode;
+  const items = loadCandidateModelItems(effectiveMode);
+  if (effectiveMode === 'custom') {
     const cur = aiPrefState.custom.selectedModel;
     if (cur && items.some((m) => m.id === cur)) return cur;
     return items[0]?.id || cur || '';
   }
-  if (selectedAiModel) return selectedAiModel;
-  if (lastWorkingModel) return lastWorkingModel;
-  return items[0]?.id || '';
+  if (selectedAiModel && items.some((m) => m.id === selectedAiModel)) return selectedAiModel;
+  if (lastWorkingModel && items.some((m) => m.id === lastWorkingModel)) return lastWorkingModel;
+  return items[0]?.id || selectedAiModel || '';
 }
 
 function loadCandidateModels() {
@@ -2817,7 +2820,7 @@ function loadCandidateModels() {
     if (v && !list.includes(v)) list.push(v);
   };
   push(getSelectedAiModel());
-  if (lastWorkingModel) push(lastWorkingModel);
+  if (lastWorkingModel && items.some((m) => m.id === lastWorkingModel)) push(lastWorkingModel);
   for (const item of items) push(item.id);
   return list.slice(0, 8);
 }
@@ -3663,6 +3666,64 @@ app.api('/api/checkout', async (data) => {
 }, 'POST');
 
 const PROTECTED_REMOTE_BRANCHES = new Set(['master', 'main', 'uat', 'test', 'demo', 'stage', 'pre_prod']);
+
+function copyTextToOsClipboard(text) {
+  return new Promise((resolve, reject) => {
+    const str = String(text ?? '');
+    let cmds;
+    if (process.platform === 'darwin') {
+      cmds = [['pbcopy', []]];
+    } else if (process.platform === 'win32') {
+      const psCmd = ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '[Console]::InputEncoding=[System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())']];
+      const clipCmd = ['clip.exe', []];
+      cmds = /^[\x20-\x7e\t\r\n]+$/.test(str) ? [clipCmd, psCmd] : [psCmd, clipCmd];
+    } else {
+      cmds = [
+        ['wl-copy', []],
+        ['xclip', ['-selection', 'clipboard']],
+        ['xsel', ['--clipboard', '--input']],
+      ];
+    }
+    const tryNext = (idx) => {
+      if (idx >= cmds.length) return reject(new Error('当前系统剪贴板命令不可用'));
+      const [bin, args] = cmds[idx];
+      let settled = false;
+      let timer = null;
+      const done = (err) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        if (err) tryNext(idx + 1);
+        else resolve(true);
+      };
+      try {
+        const child = spawn(bin, args, { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
+        timer = setTimeout(() => {
+          killChildTree(child);
+          done(new Error('clipboard timeout'));
+        }, 5000);
+        child.on('error', () => done(new Error('spawn error')));
+        child.on('close', (code) => done(code === 0 ? null : new Error(`exit ${code}`)));
+        child.stdin.on('error', () => {});
+        child.stdin.end(str, 'utf8');
+      } catch (e) {
+        done(e);
+      }
+    };
+    tryNext(0);
+  });
+}
+
+app.api('/api/clipboard', async (data) => {
+  const text = String(data?.text ?? '');
+  if (!text) return { ok: false, error: '复制内容为空' };
+  try {
+    await copyTextToOsClipboard(text);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || '写入系统剪贴板失败' };
+  }
+}, 'POST');
 
 app.api('/api/delete', async (data) => {
   const repoRoot = await resolveRepoRoot(data.workspace);
@@ -5967,7 +6028,10 @@ app.api('/api/ai/test', async (data) => {
     }
   } else {
     overrideConfig = { mode: 'claude-code' };
-    if (!targetModel) targetModel = getSelectedAiModel() || '';
+    const ccItems = loadCandidateModelItems('claude-code');
+    if (!targetModel || (ccItems.length > 0 && !ccItems.some((m) => m.id === targetModel))) {
+      targetModel = getSelectedAiModel('claude-code') || '';
+    }
     if (!targetModel) {
       return { ok: false, error: '未检测到可用 AI 模型配置（~/.claude/settings.json）' };
     }
@@ -5980,7 +6044,7 @@ app.api('/api/ai/test', async (data) => {
   try {
     const reply = await runAiPrompt('请只回复 OK，不要输出其他任何内容。', cwd, 15000, targetModel, null, overrideConfig);
     const latencyMs = Date.now() - started;
-    lastWorkingModel = targetModel;
+    if (useMode === aiPrefState.mode) lastWorkingModel = targetModel;
     return {
       ok: true,
       model: targetModel,

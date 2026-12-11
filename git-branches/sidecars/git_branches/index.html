@@ -124,20 +124,21 @@
     .repo-select:focus { border-color: var(--gb-primary); box-shadow: 0 0 0 2px rgba(32, 128, 240, 0.22); }
     .icon-actions {
       display: flex;
-      gap: 4px;
+      gap: 3px;
       flex-shrink: 0;
     }
     .btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 4px;
+      gap: 3px;
       background: var(--gb-card);
       color: var(--gb-fg);
       border: 1px solid var(--gb-border);
       border-radius: var(--gb-radius-sm);
-      padding: 5px 8px;
-      font-size: 12px;
+      padding: 4px 7px;
+      font-size: 11.5px;
+      line-height: 1.3;
       cursor: pointer;
       transition: background-color 0.2s var(--gb-ease), border-color 0.2s var(--gb-ease), color 0.2s var(--gb-ease);
       white-space: nowrap;
@@ -220,8 +221,8 @@
       border-color: var(--gb-red);
       color: color-mix(in srgb, var(--gb-red) 82%, var(--gb-fg));
     }
-    .btn-sm { padding: 3px 7px; font-size: 11.5px; }
-    .btn-xs { padding: 1px 6px; font-size: 11px; border-radius: 4px; }
+    .btn-sm { padding: 2px 6px; font-size: 11px; line-height: 1.3; }
+    .btn-xs { padding: 1px 5px; font-size: 10.5px; line-height: 1.25; border-radius: 3px; }
     .hidden:not(.mainrepo-body):not(.subdock-body):not(.group-body):not(.panel-box):not(.conflict-panel):not(.gb-modal-mask) { display: none !important; }
 
     /* Merge alert banner */
@@ -1499,7 +1500,7 @@
     .item-actions {
       display: flex;
       align-items: center;
-      gap: 4px;
+      gap: 3px;
       flex-shrink: 0;
       flex-wrap: nowrap;
     }
@@ -2656,7 +2657,7 @@
     <!-- 新建分支面板 -->
     <div class="panel-box hidden" id="createBox">
       <div class="field-row">
-        <label class="field-label" for="newBranchName">新分支名称（在当前工作区原地创建并切换，不新建工作树目录）</label>
+        <label class="field-label" for="newBranchName">新分支名称（在当前工作区原地创建，不新建工作树目录）</label>
         <input class="input" id="newBranchName" placeholder="例如：feat/order-rule 或 fix/bug-123" autocomplete="off" />
       </div>
       <div class="field-row">
@@ -2668,7 +2669,8 @@
         <span class="field-label" id="createTargetHint"></span>
         <div class="panel-actions-right">
           <button class="btn btn-sm" id="btnCancelCreate">取消</button>
-          <button class="btn btn-primary btn-sm" id="btnDoCreate">创建并切换</button>
+          <button class="btn btn-sm" id="btnDoCreateOnly" data-tip="仅在本地创建新分支，保持当前分支不变">仅创建</button>
+          <button class="btn btn-primary btn-sm" id="btnDoCreate" data-tip="创建新分支并立即切换过去">创建并切换</button>
         </div>
       </div>
     </div>
@@ -3018,7 +3020,7 @@
     function setBusy(v, activeBtn = null) {
       state.busy = v;
       document.querySelectorAll('.is-loading').forEach((el) => el.classList.remove('is-loading'));
-      ['btnFetch', 'btnPull', 'btnPush', 'btnRefresh', 'btnDoCreate', 'btnQuickStash', 'btnCommitOnly', 'btnCommitPush', 'btnAbortMerge', 'btnViewConflicts', 'btnAiResolveConflicts', 'btnPanelAiResolve', 'btnRefreshConflicts', 'btnFinishMerge', 'btnFinishMergePush', 'btnGenMsg'].forEach((id) => {
+      ['btnFetch', 'btnPull', 'btnPush', 'btnRefresh', 'btnDoCreate', 'btnDoCreateOnly', 'btnQuickStash', 'btnCommitOnly', 'btnCommitPush', 'btnAbortMerge', 'btnViewConflicts', 'btnAiResolveConflicts', 'btnPanelAiResolve', 'btnRefreshConflicts', 'btnFinishMerge', 'btnFinishMergePush', 'btnGenMsg'].forEach((id) => {
         const el = $(id);
         if (el) el.disabled = v;
       });
@@ -3966,7 +3968,8 @@
             } else if (b.worktreePath) {
               actionsHtml = `
                 <button class="btn btn-sm btn-primary" data-act="switch-workspace" data-workspace="${escapeHtml(b.worktreePath)}" data-tip="切入该分支所在的工作树及对应会话窗口">切入</button>
-                <button class="btn btn-sm" data-act="wt-new-session" data-wt-path="${escapeHtml(b.worktreePath)}" data-branch="${escapeHtml(b.name)}" data-tip="在该分支工作树下创建新会话窗口">+会话</button>`;
+                <button class="btn btn-sm" data-act="wt-new-session" data-wt-path="${escapeHtml(b.worktreePath)}" data-branch="${escapeHtml(b.name)}" data-tip="在该分支工作树下创建新会话窗口">+会话</button>
+                <button class="btn btn-sm btn-more" data-act="open-branch-menu" data-menu-kind="local-worktree" ${wsAttr} data-wt-path="${escapeHtml(b.worktreePath)}" data-branch="${escapeHtml(b.name)}" data-ahead="${b.ahead || 0}" data-upstream="${escapeHtml(b.upstream || '')}" data-gone="${b.gone ? '1' : '0'}" title="更多操作（复制分支名、拉取、打开目录/终端）">更多</button>`;
             } else if (isForceDel || isForceDelRemote) {
               actionsHtml = `<button class="btn btn-sm btn-danger" data-act="${isForceDelRemote ? 'confirm-force-del-remote' : 'confirm-force-del'}" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="使用 git branch -D 强制删除未完全合并的分支">强制删除</button>
                  <button class="btn btn-sm" data-act="cancel-pending">取消</button>`;
@@ -4598,7 +4601,7 @@
       $('newBranchName').value = '';
     });
 
-    async function handleCreate() {
+    async function handleCreate(checkout = true) {
       const name = $('newBranchName').value.trim();
       const base = $('baseBranchSelect').value;
       const targetWs = state.createTargetWorkspace || state.activeWorkspace;
@@ -4607,9 +4610,9 @@
         $('newBranchName').focus();
         return;
       }
-      setBusy(true, $('btnDoCreate'));
+      setBusy(true, checkout ? $('btnDoCreate') : $('btnDoCreateOnly'));
       try {
-        const res = await apiPost('/api/create', { workspace: targetWs, name, base, checkout: true });
+        const res = await apiPost('/api/create', { workspace: targetWs, name, base, checkout });
         if (!res.ok) return showToast(res.error || '创建分支失败', 'err');
         $('newBranchName').value = '';
         $('createBox').classList.add('hidden');
@@ -4626,9 +4629,10 @@
       }
     }
 
-    $('btnDoCreate').addEventListener('click', handleCreate);
+    $('btnDoCreate').addEventListener('click', () => handleCreate(true));
+    $('btnDoCreateOnly').addEventListener('click', () => handleCreate(false));
     $('newBranchName').addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') handleCreate();
+      if (e.key === 'Enter') handleCreate(true);
       if (e.key === 'Escape') $('btnCancelCreate').click();
     });
 
@@ -7119,6 +7123,48 @@
           $('newBranchName').focus();
           return;
         }
+        if (act === 'copy-branch') {
+          const text = branch || '';
+          if (text) {
+            let copied = false;
+            try {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                await navigator.clipboard.writeText(text);
+                copied = true;
+              }
+            } catch {}
+            if (!copied) {
+              try {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                ta.setAttribute('readonly', '');
+                ta.style.position = 'fixed';
+                ta.style.top = '-9999px';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.focus();
+                ta.select();
+                copied = document.execCommand('copy');
+                ta.remove();
+              } catch {}
+            }
+            if (!copied) {
+              try {
+                const res = await apiPost('/api/clipboard', { text });
+                copied = Boolean(res?.ok);
+              } catch {}
+            }
+            if (copied) {
+              showToast(`已复制分支名：${text}`, 'ok');
+            } else {
+              showToast('复制失败，请手动复制', 'err');
+            }
+          }
+          return;
+        }
+        if (act === 'push-current' && isMain) {
+          return doPush(btn);
+        }
         if (act === 'branch-from') {
           state.createTargetWorkspace = targetWs;
           $('createBox').classList.remove('hidden');
@@ -7158,9 +7204,9 @@
           let res;
           if (act === 'sub-fetch') {
             res = await apiPost('/api/fetch', { workspace: targetWs });
-          } else if (act === 'sub-pull') {
+          } else if (act === 'sub-pull' || act === 'pull-current') {
             res = await apiPost('/api/pull', { workspace: targetWs });
-          } else if (act === 'sub-push') {
+          } else if (act === 'sub-push' || act === 'push-current') {
             res = await apiPost('/api/push', { workspace: targetWs });
           } else if (act === 'sub-gen-msg') {
             res = await apiPost('/api/gen-msg', { workspace: targetWs });
@@ -7884,10 +7930,12 @@
       const menuIcons = {
         tree: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>',
         push: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>',
+        pull: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>',
         branch: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
         terminal: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
         folder: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
         deps: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>',
+        copy: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
         trash: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>',
       };
 
@@ -7911,9 +7959,30 @@
         const bAttr = `data-branch="${escapeHtml(branch)}"`;
         const rows = [];
 
-        if (kind === 'local') {
+        if (kind === 'local-worktree') {
+          const wtPath = btn.dataset.wtPath || '';
+          const wtWsAttr = `data-workspace="${escapeHtml(wtPath || ws)}"`;
+          const isProtected = ['master', 'main', 'uat', 'test', 'demo', 'stage', 'pre_prod'].includes(branch);
+          const hasRemote = Boolean(upstream && !gone);
+          const needsPush = !isProtected && (ahead > 0 || !upstream || gone);
+          const folderLabel = isMacPlatform() ? '在访达中显示' : (isWinPlatform() ? '在资源管理器打开' : '打开目录');
+          rows.push(`<button class="ctx-item" data-act="copy-branch" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.copy}<span>复制分支名</span></span><span class="ctx-sub">复制</span></button>`);
+          rows.push(`<button class="ctx-item" data-act="branch-from" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.branch}<span>基于此新建分支</span></span><span class="ctx-sub">+分支</span></button>`);
+          if (hasRemote) {
+            rows.push(`<button class="ctx-item" data-act="pull-current" ${wtWsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.pull}<span>拉取工作树更新</span></span><span class="ctx-sub">Pull</span></button>`);
+          }
+          if (needsPush) {
+            rows.push(`<button class="ctx-item primary" data-act="push-branch" ${wtWsAttr} ${bAttr} data-confirm-label="再次点击确认推送"><span class="ctx-item-left">${menuIcons.push}<span class="ctx-label">${ahead > 0 ? `推送 ${ahead} 个提交` : '推送到远端'}</span></span><span class="ctx-sub">${ahead > 0 ? `↑${ahead}` : 'Push'}</span></button>`);
+          }
+          if (wtPath) {
+            rows.push('<div class="ctx-sep"></div>');
+            rows.push(`<button class="ctx-item" data-act="wt-open" data-wt-path="${escapeHtml(wtPath)}" data-target="terminal"><span class="ctx-item-left">${menuIcons.terminal}<span>在终端中打开</span></span><span class="ctx-sub">终端</span></button>`);
+            rows.push(`<button class="ctx-item" data-act="wt-open" data-wt-path="${escapeHtml(wtPath)}" data-target="finder"><span class="ctx-item-left">${menuIcons.folder}<span>${folderLabel}</span></span><span class="ctx-sub">${isMacPlatform() ? '访达' : '目录'}</span></button>`);
+          }
+        } else if (kind === 'local') {
           const isProtected = ['master', 'main', 'uat', 'test', 'demo', 'stage', 'pre_prod'].includes(branch);
           const needsPush = !isProtected && (ahead > 0 || !upstream || gone);
+          rows.push(`<button class="ctx-item" data-act="copy-branch" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.copy}<span>复制分支名</span></span><span class="ctx-sub">复制</span></button>`);
           rows.push(`<button class="ctx-item" data-act="wt-from-local" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.tree}<span>基于此新建工作树</span></span><span class="ctx-sub">+树</span></button>`);
           if (needsPush) {
             rows.push(`<button class="ctx-item primary" data-act="push-branch" ${wsAttr} ${bAttr} data-confirm-label="再次点击确认推送"><span class="ctx-item-left">${menuIcons.push}<span class="ctx-label">${ahead > 0 ? `推送 ${ahead} 个提交` : '推送到远端'}</span></span><span class="ctx-sub">${ahead > 0 ? `↑${ahead}` : 'Push'}</span></button>`);
@@ -7924,6 +7993,7 @@
             rows.push(`<button class="ctx-item danger" data-act="confirm-del-remote" ${wsAttr} ${bAttr} data-confirm-label="再次点击确认删本地+远程"><span class="ctx-item-left">${menuIcons.trash}<span class="ctx-label">删除本地及远程分支</span></span></button>`);
           }
         } else if (kind === 'remote') {
+          rows.push(`<button class="ctx-item" data-act="copy-branch" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.copy}<span>复制分支名</span></span><span class="ctx-sub">复制</span></button>`);
           rows.push(`<button class="ctx-item" data-act="branch-from" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.branch}<span>基于此新建分支</span></span><span class="ctx-sub">+分支</span></button>`);
           rows.push(`<button class="ctx-item" data-act="wt-from-remote" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.tree}<span>基于此新建工作树</span></span><span class="ctx-sub">+树</span></button>`);
           if (!isProtectedRemote) {
@@ -7994,7 +8064,7 @@
         branchMenu.style.top = `${top}px`;
       };
 
-      const SYNC_MENU_ACTS = new Set(['wt-from-local', 'wt-from-remote', 'branch-from']);
+      const SYNC_MENU_ACTS = new Set(['wt-from-local', 'wt-from-remote', 'branch-from', 'copy-branch']);
       const LOADING_LABEL_MAP = {
         'push-branch': '正在推送到远端...',
         'confirm-del': '正在删除本地分支...',

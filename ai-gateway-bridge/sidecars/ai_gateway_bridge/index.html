@@ -583,7 +583,7 @@
         <span id="ccInstallBadge" class="badge">检测中</span>
       </div>
       <div class="sub">
-        将 AGY 的请求地址指向本地桥接端口，协议保持 <code>OpenAI 兼容 (Chat Completions)</code>，自动写入全部模型并满足上下文 ≥ 2×输出 规则（写入前自动备份数据库）。
+        将 AGY 的请求地址指向本地桥接端口，协议自动设为 <code>Google GenAI (genai)</code> 以完整支持聊天传图与 <code>read_file</code> 看图，自动写入全部模型并满足上下文 ≥ 2×输出 规则（写入前自动备份数据库）。
       </div>
 
       <div id="ccFormArea" class="col" style="gap:9px;">
@@ -626,7 +626,7 @@
       </div>
       <div class="kv">
         <span class="sub">模型协议</span>
-        <span class="mono">OpenAI 兼容 (Chat Completions)</span>
+        <span class="mono">Google GenAI (genai，推荐含看图) / OpenAI 兼容</span>
       </div>
       <div class="kv">
         <span class="sub">API Key</span>
@@ -1239,8 +1239,8 @@
       const card = document.createElement('div');
       card.className = 'model-card';
       const routeBadge = m.routeMode === 'anthropic-bridge'
-        ? `<span class="badge badge-blue" title="上游仅支持 Anthropic，插件自动转为 OpenAI 供 AGY 使用">Anthropic → OpenAI 转换</span>`
-        : `<span class="badge" title="上游原生支持 OpenAI，插件直接透传">OpenAI 原生透传</span>`;
+        ? `<span class="badge badge-blue" title="上游仅支持 Anthropic，插件自动转为 GenAI / OpenAI 供 AGY 使用（含图片与多轮工具）">Anthropic → GenAI/OpenAI</span>`
+        : `<span class="badge" title="上游原生支持 OpenAI，插件支持 GenAI 转换与 OpenAI 透传">OpenAI / GenAI</span>`;
       const isDefault = state.selectedDefaultModel === m.id;
       const defaultTag = isDefault ? `<span class="badge badge-green badge-xs">默认</span>` : '';
       const efforts = Array.isArray(m.effortVariants) ? m.effortVariants : [];
