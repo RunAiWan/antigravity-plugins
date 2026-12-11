@@ -3445,6 +3445,194 @@ function readIdeEditorSettings() {
   return res;
 }
 
+const gitUserCache = new Map();
+async function getGitCurrentUser(repoRoot) {
+  const now = Date.now();
+  const cached = gitUserCache.get(repoRoot);
+  if (cached && now - cached.at < 60000) return cached.user;
+  const [nameRes, emailRes] = await Promise.all([
+    runGit(repoRoot, ['config', 'user.name']).catch(() => ({ stdout: '' })),
+    runGit(repoRoot, ['config', 'user.email']).catch(() => ({ stdout: '' })),
+  ]);
+  const user = {
+    name: String(nameRes.stdout || '').trim(),
+    email: String(emailRes.stdout || '').trim().toLowerCase(),
+  };
+  gitUserCache.set(repoRoot, { at: now, user });
+  return user;
+}
+
+function isSameGitUser(author, email, currentUser) {
+  if (!currentUser) return false;
+  const cleanEmail = String(email || '').replace(/^<|>$/g, '').trim().toLowerCase();
+  if (currentUser.email && cleanEmail && cleanEmail === currentUser.email) return true;
+  if (currentUser.name && author && String(author).trim().toLowerCase() === currentUser.name.toLowerCase()) return true;
+  return false;
+}
+
+function isSafeGitRef(ref) {
+  const s = String(ref || '').trim();
+  if (!s || s.length > 200) return false;
+  if (s.startsWith('-')) return false;
+  if (/[\s\x00-\x1f\x7f~:?*[\]\\]/.test(s.replace(/[~^]/g, ''))) return false;
+  if (s.includes('..') || s.includes('@{')) return false;
+  return true;
+}
+
+function formatRefShortLabel(ref) {
+  if (ref === 'WORKTREE') return '工作区 (Worktree)';
+  if (ref === 'INDEX') return '暂存区 (Index)';
+  if (ref === 'EMPTY') return '空文件';
+  if (/^[0-9a-f]{12,40}(\^\d*|~\d+)?$/i.test(ref)) {
+    const suffix = ref.slice(ref.search(/[\^~]|$/));
+    return ref.slice(0, 7) + suffix;
+  }
+  return ref;
+}
+
+async function readCompareSide(repoRoot, ref, gitFile, rawFile, maxBytes) {
+  if (ref === 'EMPTY') {
+    return { ok: true, exists: false, isBinary: false, truncated: false, text: '', label: '空文件' };
+  }
+  if (ref === 'WORKTREE') {
+    const wt = readWorktreeFileSafe(repoRoot, rawFile, maxBytes);
+    return { ...wt, ok: wt.exists, label: wt.exists ? '工作区 (Worktree)' : '已删除 (工作区)' };
+  }
+  if (ref === 'INDEX') {
+    const blob = await readGitBlobSafe(repoRoot, `:0:${gitFile}`);
+    return {
+      ok: blob.ok,
+      exists: blob.ok,
+      isBinary: blob.text.includes('\x00'),
+      truncated: false,
+      text: blob.text || '',
+      label: blob.ok ? '暂存区 (Index)' : '暂存区 (无)',
+    };
+  }
+  const blob = await readGitBlobSafe(repoRoot, `${ref}:${gitFile}`);
+  const short = formatRefShortLabel(ref);
+  return {
+    ok: blob.ok,
+    exists: blob.ok,
+    isBinary: blob.text.includes('\x00'),
+    truncated: false,
+    text: blob.text || '',
+    label: blob.ok ? short : `${short} (不存在)`,
+  };
+}
+
+function parsePorcelainBlame(stdout, currentUser) {
+  const linesArr = String(stdout || '').split(/\r?\n/);
+  const commits = {};
+  const lines = [];
+  let curHash = '';
+  let curOrigLine = 0;
+  let curFinalLine = 0;
+  let meta = null;
+  for (let i = 0; i < linesArr.length; i += 1) {
+    const line = linesArr[i];
+    if (!line) continue;
+    if (line.startsWith('\t')) {
+      if (curHash && curFinalLine > 0) {
+        if (!commits[curHash] && meta) {
+          const isUncommitted = /^0+$/.test(curHash);
+          const author = isUncommitted ? (currentUser?.name || '你') : (meta.author || 'Unknown');
+          const authorMail = isUncommitted ? (currentUser?.email || '') : (meta.authorMail || '');
+          commits[curHash] = {
+            hash: curHash,
+            shortHash: isUncommitted ? '未提交' : curHash.slice(0, 7),
+            uncommitted: isUncommitted,
+            author,
+            authorMail,
+            authorTime: Number(meta.authorTime) || 0,
+            summary: isUncommitted ? '未提交的更改' : (meta.summary || ''),
+            isSelf: isUncommitted || isSameGitUser(author, authorMail, currentUser),
+            filename: meta.filename || '',
+          };
+        }
+        lines[curFinalLine - 1] = [curHash, curOrigLine];
+      }
+      curHash = '';
+      meta = null;
+      continue;
+    }
+    const headerM = line.match(/^([0-9a-f]{40})\s+(\d+)\s+(\d+)(?:\s+(\d+))?$/);
+    if (headerM) {
+      curHash = headerM[1];
+      curOrigLine = Number.parseInt(headerM[2], 10);
+      curFinalLine = Number.parseInt(headerM[3], 10);
+      meta = commits[curHash] ? null : { author: '', authorMail: '', authorTime: 0, summary: '', filename: '' };
+      continue;
+    }
+    if (!meta) continue;
+    if (line.startsWith('author ')) meta.author = line.slice(7).trim();
+    else if (line.startsWith('author-mail ')) meta.authorMail = line.slice(12).replace(/^<|>$/g, '').trim();
+    else if (line.startsWith('author-time ')) meta.authorTime = Number.parseInt(line.slice(12).trim(), 10) || 0;
+    else if (line.startsWith('summary ')) meta.summary = line.slice(8).trim();
+    else if (line.startsWith('filename ')) meta.filename = line.slice(9).trim();
+  }
+  return { commits, lines };
+}
+
+function extractLineSnippetFromDiff(diffText, targetLine) {
+  const all = String(diffText || '').split(/\r?\n/);
+  const hunks = [];
+  let cur = null;
+  let oldLn = 0;
+  let newLn = 0;
+  for (const line of all) {
+    const hm = line.match(/^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@/);
+    if (hm) {
+      if (cur) hunks.push(cur);
+      oldLn = Number.parseInt(hm[1], 10);
+      newLn = Number.parseInt(hm[3], 10);
+      cur = { header: line, newStart: newLn, newEnd: newLn + Math.max(0, Number.parseInt(hm[4] ?? '1', 10) - 1), rows: [] };
+      continue;
+    }
+    if (!cur) continue;
+    if (line.startsWith('+') && !line.startsWith('+++')) {
+      cur.rows.push({ type: 'add', line: newLn, text: line.slice(1) });
+      newLn += 1;
+    } else if (line.startsWith('-') && !line.startsWith('---')) {
+      cur.rows.push({ type: 'del', line: oldLn, text: line.slice(1) });
+      oldLn += 1;
+    } else if (line.startsWith(' ')) {
+      cur.rows.push({ type: 'ctx', line: newLn, text: line.slice(1) });
+      oldLn += 1;
+      newLn += 1;
+    }
+  }
+  if (cur) hunks.push(cur);
+  if (!hunks.length) return [];
+
+  let chosen = null;
+  if (targetLine > 0) {
+    chosen = hunks.find((h) => h.rows.some((r) => r.type === 'add' && r.line === targetLine))
+      || hunks.find((h) => targetLine >= h.newStart && targetLine <= h.newEnd);
+  }
+  if (!chosen) chosen = hunks[0];
+  let centerIdx = chosen.rows.findIndex((r) => r.type === 'add' && r.line === targetLine);
+  if (centerIdx < 0) centerIdx = chosen.rows.findIndex((r) => r.type !== 'ctx');
+  if (centerIdx < 0) centerIdx = 0;
+  const start = Math.max(0, centerIdx - 2);
+  const end = Math.min(chosen.rows.length, start + 5);
+  return chosen.rows.slice(start, end).map((r, idx) => ({
+    ...r,
+    isTarget: start + idx === centerIdx && targetLine > 0,
+  }));
+}
+
+function parseNumstatNewPath(rawPath) {
+  const s = String(rawPath || '').trim();
+  if (!s.includes('=>')) return s;
+  const braceM = s.match(/^(.*)\{([^{}]*?)\s*=>\s*([^{}]*?)\}(.*)$/);
+  if (braceM) {
+    return `${braceM[1]}${braceM[3]}${braceM[4]}`.replace(/\/+/g, '/').replace(/^\//, '');
+  }
+  const arrowIdx = s.lastIndexOf('=>');
+  return arrowIdx >= 0 ? s.slice(arrowIdx + 2).trim() : s;
+}
+
 app.api('/api/file-compare', async (data) => {
   try {
     const repoRoot = await resolveRepoRoot(data.workspace);
@@ -3453,23 +3641,88 @@ app.api('/api/file-compare', async (data) => {
     const untracked = data.untracked === '1' || data.untracked === 'true';
     const conflict = data.conflict === '1' || data.conflict === 'true';
     const conflictView = data.conflictView === 'ours-theirs' ? 'ours-theirs' : 'ours-working';
+    const ignoreWs = data.ignoreWs === '1' || data.ignoreWs === 'true';
+    const customLeftRef = String(data.leftRef || '').trim();
+    const customRightRef = String(data.rightRef || '').trim();
+    const customLeftFile = String(data.leftFile || '').trim();
+    const customRightFile = String(data.rightFile || '').trim();
     if (!file) return { ok: false, error: '未指定文件' };
 
     const gitFile = file.replace(/\\/g, '/');
+    const leftGitFile = (customLeftFile || file).replace(/\\/g, '/');
+    const rightGitFile = (customRightFile || file).replace(/\\/g, '/');
     const maxBytes = 256 * 1024;
+    const diffWsFlag = ignoreWs ? ['-w'] : [];
+    const currentUserPromise = getGitCurrentUser(repoRoot).catch(() => ({ name: '', email: '' }));
+
     let leftTitle = '原始文件 (HEAD)';
     let rightTitle = '修改后 (工作区)';
     let leftText = '';
     let rightText = '';
+    let leftRef = 'INDEX';
+    let rightRef = 'WORKTREE';
     let diff = '';
     let isBinary = false;
     let truncated = false;
     let firstLine = 1;
 
-    if (conflict) {
+    if (customLeftRef || customRightRef) {
+      const lRef = customLeftRef || 'HEAD';
+      const rRef = customRightRef || 'WORKTREE';
+      if (!['WORKTREE', 'INDEX', 'EMPTY'].includes(lRef) && !isSafeGitRef(lRef)) {
+        return { ok: false, error: `无效的左侧对比基线：${lRef}` };
+      }
+      if (!['WORKTREE', 'INDEX', 'EMPTY'].includes(rRef) && !isSafeGitRef(rRef)) {
+        return { ok: false, error: `无效的右侧对比基线：${rRef}` };
+      }
+      leftRef = lRef;
+      rightRef = rRef;
+
+      const buildCustomDiffPromise = () => {
+        if (lRef === 'EMPTY' || rRef === 'EMPTY') return Promise.resolve({ stdout: '' });
+        if (lRef === 'INDEX' && rRef === 'WORKTREE') {
+          return runGit(repoRoot, ['diff', ...diffWsFlag, '--', file]).catch(() => ({ stdout: '' }));
+        }
+        if (lRef === 'HEAD' && rRef === 'INDEX') {
+          return runGit(repoRoot, ['diff', '--cached', ...diffWsFlag, '--', file]).catch(() => ({ stdout: '' }));
+        }
+        if (rRef === 'WORKTREE' && lRef !== 'WORKTREE') {
+          return runGit(repoRoot, ['diff', ...diffWsFlag, lRef, '--', file]).catch(() => ({ stdout: '' }));
+        }
+        if (lRef !== 'WORKTREE' && lRef !== 'INDEX' && rRef !== 'WORKTREE' && rRef !== 'INDEX') {
+          const specL = `${lRef}:${leftGitFile}`;
+          const specR = `${rRef}:${rightGitFile}`;
+          return runGit(repoRoot, ['diff', ...diffWsFlag, specL, specR]).catch(() =>
+            runGit(repoRoot, ['diff', ...diffWsFlag, lRef, rRef, '--', rightGitFile]).catch(() => ({ stdout: '' }))
+          );
+        }
+        return Promise.resolve({ stdout: '' });
+      };
+
+      const [leftSide, rightSide, diffRes] = await Promise.all([
+        readCompareSide(repoRoot, lRef, leftGitFile, customLeftFile || file, maxBytes),
+        readCompareSide(repoRoot, rRef, rightGitFile, customRightFile || file, maxBytes),
+        buildCustomDiffPromise(),
+      ]);
+      leftTitle = leftSide.label;
+      rightTitle = rightSide.label;
+      leftText = leftSide.text || '';
+      rightText = rightSide.text || '';
+      isBinary = Boolean(leftSide.isBinary || rightSide.isBinary);
+      truncated = Boolean(leftSide.truncated || rightSide.truncated);
+      diff = diffRes.stdout || '';
+      if (!diff && !isBinary && (lRef === 'EMPTY' || rRef === 'EMPTY')) {
+        const prefix = lRef === 'EMPTY' ? '+' : '-';
+        const src = lRef === 'EMPTY' ? rightText : leftText;
+        diff = `@@ ${leftTitle} -> ${rightTitle} @@\n` + src.split(/\r?\n/).slice(0, 400).map((l) => prefix + l).join('\n');
+      }
+      firstLine = parseFirstChangedLineFromDiff(diff);
+    } else if (conflict) {
+      leftRef = 'HEAD';
+      rightRef = conflictView === 'ours-theirs' ? 'THEIRS' : 'WORKTREE';
       const [ours, diffRes, theirs] = await Promise.all([
         readGitBlobSafe(repoRoot, `:2:${gitFile}`),
-        runGit(repoRoot, ['diff', '--', file]),
+        runGit(repoRoot, ['diff', ...diffWsFlag, '--', file]),
         conflictView === 'ours-theirs' ? readGitBlobSafe(repoRoot, `:3:${gitFile}`) : Promise.resolve(null),
       ]);
       const headFallback = ours.ok ? ours : await readGitBlobSafe(repoRoot, `HEAD:${gitFile}`);
@@ -3489,6 +3742,8 @@ app.api('/api/file-compare', async (data) => {
       diff = diffRes.stdout;
       if (conflictView === 'ours-theirs') firstLine = parseFirstChangedLineFromDiff(diff);
     } else if (untracked) {
+      leftRef = 'EMPTY';
+      rightRef = 'WORKTREE';
       const wt = readWorktreeFileSafe(repoRoot, file, maxBytes);
       isBinary = wt.isBinary;
       truncated = wt.truncated;
@@ -3500,10 +3755,12 @@ app.api('/api/file-compare', async (data) => {
       diff = `@@ 新建未跟踪文件: ${file} @@\n${lines}`;
       firstLine = 1;
     } else if (staged) {
+      leftRef = 'HEAD';
+      rightRef = 'INDEX';
       const [headBlob, indexBlob, diffRes] = await Promise.all([
         readGitBlobSafe(repoRoot, `HEAD:${gitFile}`),
         readGitBlobSafe(repoRoot, `:0:${gitFile}`),
-        runGit(repoRoot, ['diff', '--cached', '--', file]),
+        runGit(repoRoot, ['diff', '--cached', ...diffWsFlag, '--', file]),
       ]);
       leftTitle = headBlob.ok ? '原始文件 (HEAD)' : '原始文件 (新建)';
       rightTitle = indexBlob.ok ? '已暂存 (Staged)' : '已删除';
@@ -3512,11 +3769,14 @@ app.api('/api/file-compare', async (data) => {
       diff = diffRes.stdout;
       firstLine = parseFirstChangedLineFromDiff(diff);
     } else {
+      leftRef = 'INDEX';
+      rightRef = 'WORKTREE';
       const [indexBlob, diffRes] = await Promise.all([
         readGitBlobSafe(repoRoot, `:0:${gitFile}`),
-        runGit(repoRoot, ['diff', '--', file]),
+        runGit(repoRoot, ['diff', ...diffWsFlag, '--', file]),
       ]);
       const headBlob = indexBlob.ok ? indexBlob : await readGitBlobSafe(repoRoot, `HEAD:${gitFile}`);
+      if (!indexBlob.ok) leftRef = 'HEAD';
       const wt = readWorktreeFileSafe(repoRoot, file, maxBytes);
       isBinary = wt.isBinary;
       truncated = wt.truncated;
@@ -3539,12 +3799,17 @@ app.api('/api/file-compare', async (data) => {
     };
     leftText = isBinary ? '' : clipSide(leftText);
     rightText = isBinary ? '' : clipSide(rightText);
+    const currentUser = await currentUserPromise;
+    const canRevertHunk = Boolean(!isBinary && !truncated && !conflict && !untracked && rightRef === 'WORKTREE' && leftRef !== 'WORKTREE' && leftRef !== 'EMPTY');
 
     return {
       ok: true,
       file,
       conflict,
       conflictView,
+      ignoreWs,
+      leftRef,
+      rightRef,
       leftTitle,
       rightTitle,
       leftText,
@@ -3553,12 +3818,310 @@ app.api('/api/file-compare', async (data) => {
       firstLine,
       isBinary,
       truncated,
+      canRevertHunk,
+      currentUser,
       editorSettings: readIdeEditorSettings(),
     };
   } catch (err) {
     return { ok: false, error: err.message };
   }
 }, 'GET');
+
+app.api('/api/file-blame', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    const file = String(data.file || '').trim();
+    const ref = String(data.ref || 'WORKTREE').trim();
+    if (!file) return { ok: false, error: '未指定文件' };
+    const gitFile = file.replace(/\\/g, '/');
+    const currentUser = await getGitCurrentUser(repoRoot).catch(() => ({ name: '', email: '' }));
+
+    if (ref === 'EMPTY') {
+      return { ok: true, ref, commits: {}, lines: [] };
+    }
+    let args;
+    if (ref === 'WORKTREE') {
+      args = ['blame', '--porcelain', '--', gitFile];
+    } else if (ref === 'INDEX') {
+      args = ['blame', '--porcelain', 'HEAD', '--', gitFile];
+    } else {
+      if (!isSafeGitRef(ref)) return { ok: false, error: `无效的 ref：${ref}` };
+      args = ['blame', '--porcelain', ref, '--', gitFile];
+    }
+    try {
+      const { stdout } = await runGit(repoRoot, args, 20000);
+      const parsed = parsePorcelainBlame(stdout, currentUser);
+      return { ok: true, ref, commits: parsed.commits, lines: parsed.lines };
+    } catch (err) {
+      const msg = String(err?.message || '');
+      if (/no such path|fatal: cannot stat|exists on disk, but not in|does not exist/i.test(msg)) {
+        return { ok: true, ref, untracked: true, commits: {}, lines: [] };
+      }
+      throw err;
+    }
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'GET');
+
+app.api('/api/blame-commit', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    const hash = String(data.hash || '').trim();
+    const file = String(data.file || '').trim();
+    const targetLine = Number.parseInt(String(data.line || '0'), 10) || 0;
+    if (!/^[0-9a-f]{4,40}$/i.test(hash)) return { ok: false, error: '无效的提交哈希' };
+    const gitFile = file.replace(/\\/g, '/');
+    const currentUser = await getGitCurrentUser(repoRoot).catch(() => ({ name: '', email: '' }));
+
+    const [metaRes, numstatRes, fileDiffRes] = await Promise.all([
+      runGit(repoRoot, ['show', '-s', '--format=%H%x00%an%x00%ae%x00%at%x00%P%x00%s%x00%b', hash]),
+      runGit(repoRoot, ['show', '--numstat', '--format=', hash]).catch(() => ({ stdout: '' })),
+      gitFile
+        ? runGit(repoRoot, ['show', '-U1', '--format=', hash, '--', gitFile]).catch(() => ({ stdout: '' }))
+        : Promise.resolve({ stdout: '' }),
+    ]);
+
+    const parts = metaRes.stdout.split('\x00');
+    const fullHash = (parts[0] || hash).trim();
+    const author = (parts[1] || '').trim();
+    const authorMail = (parts[2] || '').trim();
+    const authorTime = Number.parseInt(parts[3] || '0', 10) || 0;
+    const parents = (parts[4] || '').trim().split(/\s+/).filter(Boolean);
+    const subject = (parts[5] || '').trim();
+    const body = (parts[6] || '').trim();
+
+    const files = numstatRes.stdout
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((row) => {
+        const cols = row.split('\t');
+        const additions = cols[0] === '-' ? 0 : (Number.parseInt(cols[0], 10) || 0);
+        const deletions = cols[1] === '-' ? 0 : (Number.parseInt(cols[1], 10) || 0);
+        const rawPath = cols.slice(2).join('\t').trim();
+        const resolvedPath = parseNumstatNewPath(rawPath);
+        return { file: resolvedPath, rawPath, additions, deletions };
+      })
+      .filter((f) => f.file);
+
+    let snippetDiff = fileDiffRes.stdout || '';
+    let fileInCommit = gitFile;
+    if (!snippetDiff && gitFile && files.length) {
+      const base = basename(gitFile);
+      const matched = files.find((f) => f.file === gitFile || f.rawPath.includes(gitFile) || basename(f.file) === base);
+      if (matched) {
+        fileInCommit = matched.file;
+        const retry = await runGit(repoRoot, ['show', '-U1', '--format=', hash, '--', matched.file]).catch(() => ({ stdout: '' }));
+        snippetDiff = retry.stdout || '';
+      }
+    }
+    const lineSnippet = snippetDiff ? extractLineSnippetFromDiff(snippetDiff, targetLine) : [];
+
+    return {
+      ok: true,
+      hash: fullHash,
+      shortHash: fullHash.slice(0, 7),
+      author,
+      authorMail,
+      authorTime,
+      isSelf: isSameGitUser(author, authorMail, currentUser),
+      parentHash: parents[0] || '',
+      subject,
+      body,
+      changedFilesCount: files.length,
+      files: files.slice(0, 60),
+      fileInCommit,
+      lineSnippet,
+    };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'GET');
+
+app.api('/api/file-history', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    const file = String(data.file || '').trim();
+    const limit = Math.min(100, Math.max(5, Number.parseInt(String(data.limit || '40'), 10) || 40));
+    const skip = Math.max(0, Number.parseInt(String(data.skip || '0'), 10) || 0);
+    const query = String(data.query || '').trim().toLowerCase();
+    if (!file) return { ok: false, error: '未指定文件' };
+    const gitFile = file.replace(/\\/g, '/');
+    const currentUser = await getGitCurrentUser(repoRoot).catch(() => ({ name: '', email: '' }));
+
+    const fetchCount = query ? 200 : limit + 1;
+    const args = [
+      'log',
+      '--follow',
+      '--numstat',
+      '--format=%x1e%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s',
+      `-n`,
+      String(fetchCount),
+    ];
+    if (!query && skip > 0) args.push(`--skip=${skip}`);
+    args.push('--', gitFile);
+
+    const { stdout } = await runGit(repoRoot, args, 20000).catch(() => ({ stdout: '' }));
+    const records = stdout.split('\x1e').filter((s) => s.trim());
+    const parsed = [];
+    for (const rec of records) {
+      const recLines = rec.split(/\r?\n/);
+      const header = recLines[0] || '';
+      const cols = header.split('\x1f');
+      if (cols.length < 7) continue;
+      const hash = cols[0].trim();
+      if (!/^[0-9a-f]{7,40}$/i.test(hash)) continue;
+      const shortHash = cols[1].trim() || hash.slice(0, 7);
+      const parents = (cols[2] || '').trim().split(/\s+/).filter(Boolean);
+      const author = (cols[3] || '').trim();
+      const authorMail = (cols[4] || '').trim();
+      const authorTime = Number.parseInt(cols[5] || '0', 10) || 0;
+      const subject = cols.slice(6).join('\x1f').trim();
+
+      let additions = 0;
+      let deletions = 0;
+      let fileAtCommit = gitFile;
+      for (let i = 1; i < recLines.length; i += 1) {
+        const nl = recLines[i].trim();
+        if (!nl) continue;
+        const nc = nl.split('\t');
+        if (nc.length >= 3) {
+          additions += nc[0] === '-' ? 0 : (Number.parseInt(nc[0], 10) || 0);
+          deletions += nc[1] === '-' ? 0 : (Number.parseInt(nc[1], 10) || 0);
+          fileAtCommit = parseNumstatNewPath(nc.slice(2).join('\t'));
+          break;
+        }
+      }
+
+      const item = {
+        hash,
+        shortHash,
+        parentHash: parents[0] || '',
+        author,
+        authorMail,
+        authorTime,
+        isSelf: isSameGitUser(author, authorMail, currentUser),
+        subject,
+        additions,
+        deletions,
+        fileAtCommit,
+      };
+      if (query) {
+        const hay = `${item.subject}\n${item.author}\n${item.shortHash}\n${item.hash}`.toLowerCase();
+        if (!hay.includes(query)) continue;
+      }
+      parsed.push(item);
+    }
+
+    const hasMore = !query && parsed.length > limit;
+    const items = query ? parsed.slice(0, 100) : parsed.slice(0, limit);
+    return { ok: true, items, hasMore };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'GET');
+
+app.api('/api/file-refs', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    const file = String(data.file || '').trim();
+    const gitFile = file.replace(/\\/g, '/');
+
+    const [refsRes, commitsRes, headRes] = await Promise.all([
+      runGit(repoRoot, ['for-each-ref', '--sort=-committerdate', '--format=%(refname:short)%09%(refname)', 'refs/heads', 'refs/remotes']).catch(() => ({ stdout: '' })),
+      gitFile
+        ? runGit(repoRoot, ['log', '--follow', '-n', '15', '--format=%H%x09%h%x09%at%x09%s', '--', gitFile]).catch(() => ({ stdout: '' }))
+        : Promise.resolve({ stdout: '' }),
+      runGit(repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => ({ stdout: '' })),
+    ]);
+
+    const currentBranch = headRes.stdout.trim();
+    const localBranches = [];
+    const remoteBranches = [];
+    for (const line of refsRes.stdout.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const [shortName, fullName] = line.split('\t');
+      if (!shortName || !fullName || shortName.endsWith('/HEAD')) continue;
+      if (fullName.startsWith('refs/heads/')) {
+        if (localBranches.length < 30) localBranches.push(shortName);
+      } else if (fullName.startsWith('refs/remotes/')) {
+        if (remoteBranches.length < 25) remoteBranches.push(shortName);
+      }
+    }
+
+    const recentCommits = commitsRes.stdout
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => {
+        const cols = line.split('\t');
+        return {
+          hash: cols[0] || '',
+          shortHash: cols[1] || '',
+          authorTime: Number.parseInt(cols[2] || '0', 10) || 0,
+          subject: cols.slice(3).join('\t').trim(),
+        };
+      })
+      .filter((c) => c.hash);
+
+    return { ok: true, currentBranch, localBranches, remoteBranches, recentCommits };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'GET');
+
+app.api('/api/revert-hunk', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    const file = String(data.file || '').trim();
+    const hunk = data.hunk;
+    if (!file || !hunk || typeof hunk !== 'object') {
+      return { ok: false, error: '参数不完整' };
+    }
+    const abs = resolve(repoRoot, file);
+    const rootPrefix = resolve(repoRoot);
+    if (abs !== rootPrefix && !abs.startsWith(rootPrefix + sep)) {
+      return { ok: false, error: '非法文件路径' };
+    }
+    if (!existsSync(abs)) {
+      return { ok: false, error: '工作区文件不存在，无法按块撤销' };
+    }
+    const rawBuf = readFileSync(abs);
+    if (rawBuf.subarray(0, Math.min(rawBuf.length, 4096)).includes(0)) {
+      return { ok: false, error: '二进制文件不支持按块撤销' };
+    }
+    const rawText = rawBuf.toString('utf-8');
+    const eol = rawText.includes('\r\n') ? '\r\n' : '\n';
+    const hasTrailingNewline = rawText.endsWith('\n');
+    const lines = rawText.split(/\r?\n/);
+    if (hasTrailingNewline && lines.length && lines[lines.length - 1] === '') {
+      lines.pop();
+    }
+
+    const startLine = Number.parseInt(String(hunk.rightStartLine ?? 1), 10);
+    const deleteCount = Math.max(0, Number.parseInt(String(hunk.rightDeleteCount ?? 0), 10));
+    const expectedRight = Array.isArray(hunk.expectedRightLines) ? hunk.expectedRightLines.map(String) : null;
+    const leftLines = Array.isArray(hunk.leftLines) ? hunk.leftLines.map(String) : [];
+
+    const startIdx = Math.max(0, Math.min(lines.length, startLine - 1));
+    if (expectedRight) {
+      if (expectedRight.length !== deleteCount) {
+        return { ok: false, error: '改动块校验参数不一致，请刷新后重试' };
+      }
+      for (let i = 0; i < deleteCount; i += 1) {
+        if (lines[startIdx + i] !== expectedRight[i]) {
+          return { ok: false, error: '文件内容已在外部发生变化，请刷新对比后重试' };
+        }
+      }
+    }
+
+    lines.splice(startIdx, deleteCount, ...leftLines);
+    const nextText = lines.length ? lines.join(eol) + (hasTrailingNewline ? eol : '') : '';
+    writeFileSync(abs, nextText, 'utf-8');
+    return { ok: true, message: '已撤销该改动块' };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}, 'POST');
 
 app.api('/api/gen-msg', async (data) => {
   try {
@@ -6797,7 +7360,7 @@ function buildHostCompareScript(compareUrl, compareParams = null) {
   return `(() => {
     const URL_STR = ${JSON.stringify(compareUrl)};
     const PARAMS = ${JSON.stringify(compareParams)};
-    const VERSION = 2;
+    const VERSION = 3;
 
     const parseUrlObj = (u) => {
       try { return new URL(u); } catch { return null; }
@@ -6956,6 +7519,13 @@ function buildHostCompareScript(compareUrl, compareParams = null) {
           closeModal();
         } else if (d.type === 'gb-open-file-editor') {
           closeModal();
+          const sidecarFrame = Array.from(document.querySelectorAll('iframe')).find(
+            (f) => f.id !== 'gb-host-compare-frame' && f.src && f.src.includes('git-branches')
+          );
+          if (sidecarFrame?.contentWindow) {
+            sidecarFrame.contentWindow.postMessage(d, '*');
+          }
+        } else if (d.type === 'gb-compare-mutated') {
           const sidecarFrame = Array.from(document.querySelectorAll('iframe')).find(
             (f) => f.id !== 'gb-host-compare-frame' && f.src && f.src.includes('git-branches')
           );

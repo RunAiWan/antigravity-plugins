@@ -535,9 +535,13 @@
       color: #CCCCCC;
       --ide-bg: #1F1F1F;
       --ide-head: #181818;
+      --ide-panel: #222224;
+      --ide-hover: rgba(255, 255, 255, 0.06);
+      --ide-active: rgba(0, 120, 212, 0.18);
       --ide-border: #2B2B2B;
       --ide-ln: #6E7681;
       --ide-fg: #CCCCCC;
+      --ide-muted: #9A9EA6;
       --ide-cmt: #6A9955;
       --ide-str: #CE9178;
       --ide-kw: #C586C0;
@@ -548,15 +552,22 @@
       --ide-attr: #9CDCFE;
       --ide-num: #B5CEA8;
       --ide-punct: #808080;
+      --ide-accent: #3794FF;
+      --ide-pop-bg: #252526;
+      --ide-pop-shadow: 0 12px 32px rgba(0, 0, 0, 0.52);
     }
     .gb-diff-modal.is-light {
       background: #F8F8F8;
       color: #3B3B3B;
       --ide-bg: #FFFFFF;
       --ide-head: #F8F8F8;
+      --ide-panel: #F3F3F5;
+      --ide-hover: rgba(0, 0, 0, 0.045);
+      --ide-active: rgba(0, 102, 204, 0.12);
       --ide-border: #E5E5E5;
       --ide-ln: #6E7681;
       --ide-fg: #3B3B3B;
+      --ide-muted: #6E7681;
       --ide-cmt: #008000;
       --ide-str: #A31515;
       --ide-kw: #AF00DB;
@@ -567,6 +578,9 @@
       --ide-attr: #001080;
       --ide-num: #098658;
       --ide-punct: #666666;
+      --ide-accent: #0066CC;
+      --ide-pop-bg: #FFFFFF;
+      --ide-pop-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
     }
     .gb-diff-toolbar {
       display: flex;
@@ -576,9 +590,161 @@
       flex-wrap: wrap;
       font-size: 11px;
     }
+    .gb-diff-sep {
+      width: 1px;
+      height: 14px;
+      background: var(--ide-border);
+      margin: 0 2px;
+      flex-shrink: 0;
+    }
+    .gb-diff-toggle.is-on {
+      background: color-mix(in srgb, var(--ide-accent) 18%, transparent);
+      border-color: color-mix(in srgb, var(--ide-accent) 55%, var(--ide-border));
+      color: var(--ide-accent);
+    }
+    .gb-diff-workspace {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      gap: 8px;
+      position: relative;
+      overflow: hidden;
+    }
+    .gb-diff-main {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+    }
+    .gb-history-drawer {
+      width: 300px;
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+      border: 1px solid var(--ide-border);
+      border-radius: var(--gb-radius-sm);
+      background: var(--ide-panel);
+      overflow: hidden;
+    }
+    .gb-history-drawer.hidden {
+      display: none;
+    }
+    .gb-history-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 8px;
+      border-bottom: 1px solid var(--ide-border);
+      background: var(--ide-head);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ide-fg);
+      gap: 6px;
+    }
+    .gb-history-search {
+      padding: 6px 8px;
+      border-bottom: 1px solid var(--ide-border);
+      display: flex;
+      gap: 4px;
+    }
+    .gb-history-search input {
+      flex: 1;
+      min-width: 0;
+      height: 24px;
+      padding: 0 8px;
+      font-size: 11px;
+      border-radius: 4px;
+      border: 1px solid var(--ide-border);
+      background: var(--ide-bg);
+      color: var(--ide-fg);
+      outline: none;
+    }
+    .gb-history-search input:focus {
+      border-color: var(--ide-accent);
+    }
+    .gb-history-list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 4px;
+    }
+    .gb-hist-item {
+      padding: 7px 8px;
+      border-radius: 5px;
+      cursor: pointer;
+      border: 1px solid transparent;
+      margin-bottom: 3px;
+      transition: background 0.1s ease, border-color 0.1s ease;
+    }
+    .gb-hist-item:hover {
+      background: var(--ide-hover);
+    }
+    .gb-hist-item.is-active {
+      background: var(--ide-active);
+      border-color: color-mix(in srgb, var(--ide-accent) 45%, transparent);
+    }
+    .gb-hist-subj {
+      font-size: 11.5px;
+      color: var(--ide-fg);
+      line-height: 1.38;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      word-break: break-word;
+    }
+    .gb-hist-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 4px;
+      font-size: 10.5px;
+      color: var(--ide-muted);
+      flex-wrap: wrap;
+    }
+    .gb-hist-hash {
+      font-family: var(--gb-font-mono);
+      font-size: 10px;
+      padding: 0 4px;
+      border-radius: 3px;
+      background: color-mix(in srgb, var(--ide-accent) 14%, transparent);
+      color: var(--ide-accent);
+    }
+    .gb-hist-stat-add { color: var(--gb-green); font-family: var(--gb-font-mono); font-size: 10px; }
+    .gb-hist-stat-del { color: var(--gb-red); font-family: var(--gb-font-mono); font-size: 10px; }
+    .gb-hist-actions {
+      display: none;
+      align-items: center;
+      gap: 4px;
+      margin-top: 5px;
+      flex-wrap: wrap;
+    }
+    .gb-hist-item:hover .gb-hist-actions,
+    .gb-hist-item.is-active .gb-hist-actions {
+      display: flex;
+    }
+    .gb-hist-act-btn {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 3px;
+      border: 1px solid var(--ide-border);
+      background: var(--ide-bg);
+      color: var(--ide-fg);
+      cursor: pointer;
+    }
+    .gb-hist-act-btn:hover {
+      border-color: var(--ide-accent);
+      color: var(--ide-accent);
+    }
+    .gb-hist-more {
+      width: 100%;
+      margin-top: 4px;
+    }
     .gb-diff-cols-head {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: 1fr auto 1fr;
       gap: 0;
       border: 1px solid var(--ide-border);
       border-bottom: none;
@@ -586,32 +752,164 @@
       background: var(--ide-head);
       font-size: 11px;
       font-weight: 600;
-      color: var(--gb-muted);
+      color: var(--ide-muted);
       flex-shrink: 0;
+      align-items: center;
     }
     .gb-diff-col-title {
-      padding: 5px 10px;
+      padding: 4px 8px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      min-width: 0;
+    }
+    .gb-diff-col-title.left-col {
+      border-right: 1px solid var(--ide-border);
+    }
+    .gb-ref-picker-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      max-width: 100%;
+      padding: 2px 7px;
+      border-radius: 4px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ide-fg);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-    .gb-diff-col-title:first-child {
-      border-right: 1px solid var(--ide-border);
+    .gb-ref-picker-btn:hover {
+      background: var(--ide-hover);
+      border-color: var(--ide-border);
+    }
+    .gb-ref-picker-btn .caret {
+      opacity: 0.65;
+      font-size: 9px;
+      flex-shrink: 0;
+    }
+    .gb-ref-swap-btn {
+      padding: 2px 5px;
+      border: none;
+      background: transparent;
+      color: var(--ide-muted);
+      cursor: pointer;
+      font-size: 11px;
+      border-radius: 3px;
+    }
+    .gb-ref-swap-btn:hover {
+      background: var(--ide-hover);
+      color: var(--ide-fg);
+    }
+    .gb-diff-stage {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      position: relative;
+      border: 1px solid var(--ide-border);
+      border-radius: 0 0 var(--gb-radius-sm) var(--gb-radius-sm);
+      background: var(--ide-bg);
+      overflow: hidden;
+    }
+    .gb-diff-stage.unified {
+      border-radius: var(--gb-radius-sm);
     }
     .gb-diff-body {
       flex: 1;
+      min-width: 0;
       min-height: 0;
       overflow: auto;
-      border: 1px solid var(--ide-border);
-      border-radius: 0 0 var(--gb-radius-sm) var(--gb-radius-sm);
       background: var(--ide-bg);
       font-family: var(--gb-font-mono);
       font-size: 12px;
       line-height: 1.55;
+      position: relative;
     }
     .gb-diff-body.unified {
-      border-radius: var(--gb-radius-sm);
       padding: 6px 0;
+    }
+    .gb-minimap-bar {
+      width: 13px;
+      flex-shrink: 0;
+      border-left: 1px solid var(--ide-border);
+      background: var(--ide-head);
+      position: relative;
+      cursor: pointer;
+      user-select: none;
+    }
+    .gb-minimap-bar.hidden {
+      display: none;
+    }
+    .gb-minimap-mark {
+      position: absolute;
+      left: 2px;
+      right: 2px;
+      min-height: 2px;
+      border-radius: 1px;
+      pointer-events: none;
+    }
+    .gb-minimap-mark.is-add { background: color-mix(in srgb, var(--gb-green) 80%, transparent); }
+    .gb-minimap-mark.is-del { background: color-mix(in srgb, var(--gb-red) 80%, transparent); }
+    .gb-minimap-mark.is-mod { background: color-mix(in srgb, var(--ide-accent) 85%, transparent); }
+    .gb-minimap-mark.is-find {
+      left: 0;
+      right: 0;
+      background: #E2B93D;
+      z-index: 2;
+    }
+    .gb-minimap-viewport {
+      position: absolute;
+      left: 0;
+      right: 0;
+      background: color-mix(in srgb, var(--ide-fg) 14%, transparent);
+      border-top: 1px solid color-mix(in srgb, var(--ide-fg) 26%, transparent);
+      border-bottom: 1px solid color-mix(in srgb, var(--ide-fg) 26%, transparent);
+      pointer-events: none;
+    }
+    .gb-find-bar {
+      position: absolute;
+      top: 6px;
+      right: 22px;
+      z-index: 30;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 5px 7px;
+      border-radius: 6px;
+      border: 1px solid var(--ide-border);
+      background: var(--ide-pop-bg);
+      box-shadow: var(--ide-pop-shadow);
+      font-size: 11px;
+    }
+    .gb-find-bar.hidden {
+      display: none;
+    }
+    .gb-find-bar input {
+      width: 190px;
+      height: 24px;
+      padding: 0 7px;
+      font-size: 11.5px;
+      border-radius: 4px;
+      border: 1px solid var(--ide-border);
+      background: var(--ide-bg);
+      color: var(--ide-fg);
+      outline: none;
+    }
+    .gb-find-bar input:focus {
+      border-color: var(--ide-accent);
+    }
+    .gb-find-count {
+      min-width: 48px;
+      text-align: center;
+      color: var(--ide-muted);
+      font-family: var(--gb-font-mono);
+      font-size: 10.5px;
     }
     .gb-sbs-chunk {
       contain: layout style;
@@ -620,15 +918,28 @@
       display: grid;
       grid-template-columns: 1fr 1fr;
       border-bottom: 1px solid color-mix(in srgb, var(--ide-border) 50%, transparent);
+      position: relative;
     }
     .gb-sbs-row:last-child { border-bottom: none; }
     .gb-sbs-row.is-hunk-focus {
       box-shadow: inset 2px 0 0 #0078D4;
     }
+    .gb-sbs-row.is-line-selected .gb-sbs-cell {
+      background-image: linear-gradient(var(--ide-active), var(--ide-active));
+    }
+    .gb-sbs-row.is-find-hit .gb-sbs-cell {
+      box-shadow: inset 0 0 0 1px rgba(226, 185, 61, 0.45);
+    }
+    .gb-sbs-row.is-find-current .gb-sbs-cell {
+      background-image: linear-gradient(rgba(226, 185, 61, 0.22), rgba(226, 185, 61, 0.22));
+      box-shadow: inset 2px 0 0 #E2B93D;
+    }
     .gb-sbs-cell {
       display: flex;
       min-width: 0;
       align-items: stretch;
+      position: relative;
+      overflow: hidden;
     }
     .gb-sbs-cell:first-child {
       border-right: 1px solid var(--ide-border);
@@ -642,6 +953,7 @@
       user-select: none;
       border-right: 1px solid color-mix(in srgb, var(--ide-border) 55%, transparent);
       background: transparent;
+      cursor: pointer;
     }
     .gb-sbs-code {
       flex: 1;
@@ -656,6 +968,330 @@
     .gb-diff-modal.no-wrap .gb-sbs-code {
       white-space: pre;
       overflow-x: auto;
+    }
+    .gb-inline-blame {
+      position: absolute;
+      top: 1px;
+      height: 19px;
+      line-height: 19px;
+      z-index: 3;
+      display: block;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 11.5px;
+      font-style: normal;
+      color: color-mix(in srgb, var(--ide-muted) 62%, transparent);
+      cursor: pointer;
+      user-select: none;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      padding: 0 4px;
+      border-radius: 3px;
+      transition: color 0.12s ease;
+    }
+    .gb-inline-blame:hover {
+      color: color-mix(in srgb, var(--ide-fg) 88%, transparent);
+    }
+    .gb-inline-blame.is-overlay {
+      background: linear-gradient(90deg, transparent 0%, var(--ide-bg) 22px);
+      padding-left: 24px;
+      padding-right: 6px;
+      max-width: min(280px, 48%);
+    }
+    .gb-hunk-revert-btn {
+      position: absolute;
+      top: 1px;
+      right: 6px;
+      z-index: 5;
+      padding: 0 6px;
+      height: 18px;
+      line-height: 16px;
+      font-size: 10px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      border-radius: 3px;
+      border: 1px solid var(--ide-border);
+      background: var(--ide-pop-bg);
+      color: var(--ide-muted);
+      cursor: pointer;
+      opacity: 0.25;
+      transition: opacity 0.12s ease, color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+    }
+    .gb-sbs-row:hover .gb-hunk-revert-btn,
+    .gb-hunk-revert-btn:hover,
+    .gb-hunk-revert-btn.is-confirm {
+      opacity: 1;
+    }
+    .gb-hunk-revert-btn:hover {
+      color: var(--ide-fg);
+      border-color: var(--ide-accent);
+    }
+    .gb-hunk-revert-btn.is-confirm {
+      background: var(--gb-red);
+      border-color: var(--gb-red);
+      color: #FFFFFF;
+    }
+    .gb-blame-popover {
+      position: fixed;
+      z-index: 1200;
+      width: 420px;
+      max-width: min(440px, calc(100vw - 20px));
+      max-height: min(480px, calc(100vh - 24px));
+      overflow-y: auto;
+      border-radius: 8px;
+      border: 1px solid color-mix(in srgb, var(--ide-border) 130%, var(--ide-fg) 10%);
+      background: var(--ide-pop-bg);
+      color: var(--ide-fg);
+      box-shadow: var(--ide-pop-shadow);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 12px;
+      line-height: 1.48;
+    }
+    .gb-blame-popover.hidden {
+      display: none;
+    }
+    .gb-bp-head {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 11px 13px 8px;
+    }
+    .gb-bp-avatar {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      font-weight: 700;
+      color: #FFFFFF;
+      flex-shrink: 0;
+      user-select: none;
+    }
+    .gb-bp-author-row {
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+    .gb-bp-author {
+      font-weight: 600;
+      color: var(--ide-accent);
+    }
+    .gb-bp-time {
+      color: var(--ide-fg);
+      font-size: 11.5px;
+    }
+    .gb-bp-time-abs {
+      color: var(--ide-muted);
+      font-style: italic;
+      font-size: 11px;
+    }
+    .gb-bp-msg {
+      padding: 0 13px 10px;
+      word-break: break-word;
+    }
+    .gb-bp-subject {
+      font-weight: 600;
+      color: var(--ide-fg);
+      margin-bottom: 4px;
+    }
+    .gb-bp-body {
+      color: color-mix(in srgb, var(--ide-fg) 88%, transparent);
+      font-size: 11.5px;
+    }
+    .gb-bp-body ul {
+      margin: 4px 0 0;
+      padding-left: 16px;
+    }
+    .gb-bp-body li {
+      margin: 2px 0;
+    }
+    .gb-bp-body p {
+      margin: 3px 0;
+      white-space: pre-wrap;
+    }
+    .gb-bp-toolbar {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+      padding: 6px 10px;
+      margin: 0 11px 8px;
+      border-radius: 6px;
+      background: color-mix(in srgb, var(--ide-bg) 75%, var(--ide-panel));
+      border: 1px solid var(--ide-border);
+    }
+    .gb-bp-hash-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      background: color-mix(in srgb, var(--ide-accent) 16%, transparent);
+      color: var(--ide-accent);
+      font-family: var(--gb-font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      border: none;
+    }
+    .gb-bp-hash-pill:hover {
+      background: color-mix(in srgb, var(--ide-accent) 26%, transparent);
+    }
+    .gb-bp-tool-btn {
+      padding: 2px 7px;
+      border-radius: 4px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ide-fg);
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .gb-bp-tool-btn:hover {
+      background: var(--ide-hover);
+      border-color: var(--ide-border);
+      color: var(--ide-accent);
+    }
+    .gb-bp-snippet {
+      border-top: 1px solid var(--ide-border);
+      padding: 6px 0;
+      font-family: var(--gb-font-mono);
+      font-size: 11px;
+      background: color-mix(in srgb, var(--ide-bg) 65%, transparent);
+      overflow-x: auto;
+    }
+    .gb-bp-snip-row {
+      display: flex;
+      padding: 1px 12px;
+      white-space: pre;
+    }
+    .gb-bp-snip-row.is-add {
+      background: color-mix(in srgb, var(--gb-green) 14%, transparent);
+      color: color-mix(in srgb, var(--gb-green) 85%, var(--ide-fg));
+    }
+    .gb-bp-snip-row.is-del {
+      background: color-mix(in srgb, var(--gb-red) 14%, transparent);
+      color: color-mix(in srgb, var(--gb-red) 85%, var(--ide-fg));
+    }
+    .gb-bp-snip-row.is-target {
+      font-weight: 600;
+    }
+    .gb-bp-snip-sign {
+      width: 14px;
+      flex-shrink: 0;
+      user-select: none;
+    }
+    .gb-bp-foot {
+      border-top: 1px solid var(--ide-border);
+      padding: 7px 13px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      color: var(--ide-muted);
+    }
+    .gb-bp-files {
+      border-top: 1px solid var(--ide-border);
+      max-height: 165px;
+      overflow-y: auto;
+      padding: 4px 6px;
+      background: var(--ide-bg);
+    }
+    .gb-bp-file-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 4px 7px;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 11px;
+      font-family: var(--gb-font-mono);
+    }
+    .gb-bp-file-row:hover {
+      background: var(--ide-hover);
+      color: var(--ide-accent);
+    }
+    .gb-bp-file-path {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+    .gb-ref-menu {
+      position: fixed;
+      z-index: 1210;
+      width: 280px;
+      max-height: 360px;
+      display: flex;
+      flex-direction: column;
+      border-radius: 7px;
+      border: 1px solid color-mix(in srgb, var(--ide-border) 130%, var(--ide-fg) 10%);
+      background: var(--ide-pop-bg);
+      color: var(--ide-fg);
+      box-shadow: var(--ide-pop-shadow);
+      overflow: hidden;
+      font-size: 11.5px;
+    }
+    .gb-ref-menu.hidden {
+      display: none;
+    }
+    .gb-ref-menu-search {
+      padding: 6px;
+      border-bottom: 1px solid var(--ide-border);
+    }
+    .gb-ref-menu-search input {
+      width: 100%;
+      height: 24px;
+      padding: 0 8px;
+      border-radius: 4px;
+      border: 1px solid var(--ide-border);
+      background: var(--ide-bg);
+      color: var(--ide-fg);
+      font-size: 11px;
+      outline: none;
+    }
+    .gb-ref-menu-list {
+      overflow-y: auto;
+      padding: 4px;
+    }
+    .gb-ref-group {
+      padding: 4px 8px 2px;
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--ide-muted);
+      text-transform: uppercase;
+    }
+    .gb-ref-opt {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 5px 8px;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    .gb-ref-opt:hover {
+      background: var(--ide-hover);
+    }
+    .gb-ref-opt.is-current {
+      background: var(--ide-active);
+      color: var(--ide-accent);
+      font-weight: 600;
+    }
+    .gb-ref-opt-main {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+    .gb-ref-opt-sub {
+      color: var(--ide-muted);
+      font-size: 10px;
+      flex-shrink: 0;
     }
     .tok-cmt { color: var(--ide-cmt); font-style: italic; }
     .tok-str { color: var(--ide-str); }
@@ -2954,6 +3590,7 @@
         <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1">
           <span class="gb-modal-title" id="diffCompareTitle" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">文件对比</span>
           <span class="badge" id="diffCompareBadge"></span>
+          <button type="button" class="btn btn-xs hidden" id="btnDiffBackToOrigin" title="返回最初打开的工作区改动对比">↩ 返回当前改动</button>
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
           <button type="button" class="btn btn-xs" id="btnDiffOpenEditor" title="在编辑器中打开并定位到当前修改行">↗ 打开并定位</button>
@@ -2961,10 +3598,17 @@
         </div>
       </div>
       <div class="gb-diff-toolbar">
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
           <button type="button" class="btn btn-xs btn-primary" id="btnDiffModeSbs">双栏对比</button>
           <button type="button" class="btn btn-xs" id="btnDiffModeUnified">仅看 Diff</button>
           <button type="button" class="btn btn-xs hidden" id="btnDiffConflictView">切换：Ours vs Theirs</button>
+          <span class="gb-diff-sep"></span>
+          <button type="button" class="btn btn-xs gb-diff-toggle is-on" id="btnDiffToggleBlame" title="开启/关闭行级 Git Blame 内联标注与详情卡片">Blame</button>
+          <button type="button" class="btn btn-xs gb-diff-toggle" id="btnDiffToggleHistory" title="展开/收起该文件的 Git 提交历史时间线">历史记录</button>
+          <button type="button" class="btn btn-xs gb-diff-toggle" id="btnDiffToggleFind" title="在当前文件中查找 (Cmd/Ctrl + F)">查找</button>
+          <span class="gb-diff-sep"></span>
+          <button type="button" class="btn btn-xs gb-diff-toggle" id="btnDiffIgnoreWs" title="忽略空格与缩进差异 (-w)">忽略空白</button>
+          <button type="button" class="btn btn-xs gb-diff-toggle" id="btnDiffToggleWrap" title="切换自动折行">折行</button>
         </div>
         <div style="display:flex;align-items:center;gap:6px">
           <span class="gb-hint" id="diffHunkCounter"></span>
@@ -2972,11 +3616,55 @@
           <button type="button" class="btn btn-xs" id="btnDiffNextHunk" title="跳转到下一处改动">▼ 下一处</button>
         </div>
       </div>
-      <div class="gb-diff-cols-head" id="diffColsHead">
-        <div class="gb-diff-col-title" id="diffLeftTitle">原始文件</div>
-        <div class="gb-diff-col-title" id="diffRightTitle">修改后文件</div>
+      <div class="gb-diff-workspace">
+        <aside class="gb-history-drawer hidden" id="diffHistoryDrawer">
+          <div class="gb-history-head">
+            <span>文件提交历史</span>
+            <div style="display:flex;align-items:center;gap:4px">
+              <button type="button" class="btn btn-xs" id="btnDiffHistoryRefresh" title="刷新历史">↻</button>
+              <button type="button" class="btn btn-xs" id="btnDiffHistoryClose" title="收起">✕</button>
+            </div>
+          </div>
+          <div class="gb-history-search">
+            <input type="text" id="diffHistorySearchInput" placeholder="搜索提交信息 / 作者 / Hash..." autocomplete="off" />
+          </div>
+          <div class="gb-history-list" id="diffHistoryList"></div>
+        </aside>
+        <div class="gb-diff-main">
+          <div class="gb-find-bar hidden" id="diffFindBar">
+            <input type="text" id="diffFindInput" placeholder="查找代码..." autocomplete="off" />
+            <button type="button" class="btn btn-xs gb-diff-toggle" id="btnDiffFindCase" title="区分大小写">Aa</button>
+            <span class="gb-find-count" id="diffFindCount">0 / 0</span>
+            <button type="button" class="btn btn-xs" id="btnDiffFindPrev" title="上一处 (Shift+Enter)">▲</button>
+            <button type="button" class="btn btn-xs" id="btnDiffFindNext" title="下一处 (Enter)">▼</button>
+            <button type="button" class="btn btn-xs" id="btnDiffFindClose" title="关闭 (Esc)">✕</button>
+          </div>
+          <div class="gb-diff-cols-head" id="diffColsHead">
+            <div class="gb-diff-col-title left-col">
+              <button type="button" class="gb-ref-picker-btn" id="btnDiffLeftRef" title="点击切换左侧对比基线">
+                <span id="diffLeftTitle">原始文件</span><span class="caret">▾</span>
+              </button>
+            </div>
+            <button type="button" class="gb-ref-swap-btn" id="btnDiffSwapRefs" title="互换左右对比基线">⇄</button>
+            <div class="gb-diff-col-title right-col">
+              <button type="button" class="gb-ref-picker-btn" id="btnDiffRightRef" title="点击切换右侧对比基线">
+                <span id="diffRightTitle">修改后文件</span><span class="caret">▾</span>
+              </button>
+            </div>
+          </div>
+          <div class="gb-diff-stage" id="diffCompareStage">
+            <div class="gb-diff-body" id="diffCompareBody"></div>
+            <div class="gb-minimap-bar hidden" id="diffMinimapBar" title="点击快速定位到对应位置"></div>
+          </div>
+        </div>
       </div>
-      <div class="gb-diff-body" id="diffCompareBody"></div>
+      <div class="gb-blame-popover hidden" id="diffBlamePopover"></div>
+      <div class="gb-ref-menu hidden" id="diffRefMenu">
+        <div class="gb-ref-menu-search">
+          <input type="text" id="diffRefMenuInput" placeholder="筛选分支或提交..." autocomplete="off" />
+        </div>
+        <div class="gb-ref-menu-list" id="diffRefMenuList"></div>
+      </div>
     </div>
   </div>
 
@@ -6330,28 +7018,195 @@
       const modal = $('diffCompareModal');
       const titleEl = $('diffCompareTitle');
       const badgeEl = $('diffCompareBadge');
+      const btnBackOrigin = $('btnDiffBackToOrigin');
       const leftTitleEl = $('diffLeftTitle');
       const rightTitleEl = $('diffRightTitle');
+      const btnLeftRef = $('btnDiffLeftRef');
+      const btnRightRef = $('btnDiffRightRef');
+      const btnSwapRefs = $('btnDiffSwapRefs');
       const colsHead = $('diffColsHead');
+      const stageEl = $('diffCompareStage');
       const bodyEl = $('diffCompareBody');
+      const minimapEl = $('diffMinimapBar');
       const hunkCounterEl = $('diffHunkCounter');
       const btnSbs = $('btnDiffModeSbs');
       const btnUnified = $('btnDiffModeUnified');
       const btnConflictView = $('btnDiffConflictView');
+      const btnToggleBlame = $('btnDiffToggleBlame');
+      const btnToggleHistory = $('btnDiffToggleHistory');
+      const btnToggleFind = $('btnDiffToggleFind');
+      const btnIgnoreWs = $('btnDiffIgnoreWs');
+      const btnToggleWrap = $('btnDiffToggleWrap');
       const btnPrev = $('btnDiffPrevHunk');
       const btnNext = $('btnDiffNextHunk');
-      let ctx = null; // { workspace, file, staged, untracked, conflict, conflictView, viewMode, data }
+      const historyDrawer = $('diffHistoryDrawer');
+      const historySearchInput = $('diffHistorySearchInput');
+      const historyListEl = $('diffHistoryList');
+      const btnHistoryRefresh = $('btnDiffHistoryRefresh');
+      const btnHistoryClose = $('btnDiffHistoryClose');
+      const findBar = $('diffFindBar');
+      const findInput = $('diffFindInput');
+      const btnFindCase = $('btnDiffFindCase');
+      const findCountEl = $('diffFindCount');
+      const btnFindPrev = $('btnDiffFindPrev');
+      const btnFindNext = $('btnDiffFindNext');
+      const btnFindClose = $('btnDiffFindClose');
+      const blamePopover = $('diffBlamePopover');
+      const refMenu = $('diffRefMenu');
+      const refMenuInput = $('diffRefMenuInput');
+      const refMenuList = $('diffRefMenuList');
+
+      let ctx = null;
+      let originParams = null; // 最初打开弹窗的参数，用于「返回当前改动」
+      let currentRows = [];
       let hunkLines = [];
+      let hunkMetas = [];
       let hunkIdx = 0;
 
-      function computeSideBySideRows(leftText, rightText) {
+      // 功能开关状态
+      let blameEnabled = true;
+      let historyOpen = false;
+      let ignoreWs = false;
+      let wrapOverride = null; // null = 跟随编辑器, true = 折行, false = 不折行
+      let findOpen = false;
+      let findCaseSensitive = false;
+      let findMatches = []; // [{ rowIdx, el? }]
+      let findCurIdx = -1;
+
+      // Blame & 历史 & Ref 缓存
+      const blameCache = new Map();
+      const blameCommitCache = new Map();
+      const refsCache = new Map();
+      let currentBlameRight = null;
+      let currentBlameLeft = null;
+      let blameLoadSeq = 0;
+      let selectedRowIdx = -1;
+      let selectedSide = 'right';
+      let hoveredRowIdx = -1;
+      let hoveredSide = 'right';
+      let popoverHideTimer = null;
+      let popoverHoverTimer = null;
+      let popoverPinned = false;
+      let popoverKey = '';
+
+      // 历史侧栏状态
+      let historyItems = [];
+      let historyHasMore = false;
+      let historyLoading = false;
+      let historyQuery = '';
+      let historyForKey = '';
+      let historySearchTimer = null;
+      let activeHistoryHash = '';
+
+      // 基线下拉菜单状态
+      let refMenuSide = null; // 'left' | 'right'
+      let currentRefsData = null;
+
+      function setBoundedCache(map, key, val, limit) {
+        if (map.has(key)) map.delete(key);
+        map.set(key, val);
+        if (map.size > limit) {
+          const oldest = map.keys().next().value;
+          map.delete(oldest);
+        }
+      }
+
+      function formatRelativeZh(tsSec) {
+        const ts = Number(tsSec) || 0;
+        if (!ts) return '刚刚';
+        const diffSec = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+        if (diffSec < 60) return '刚刚';
+        if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+        if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+        if (diffSec < 86400 * 30) return `${Math.floor(diffSec / 86400)} 天前`;
+        if (diffSec < 86400 * 365) return `${Math.floor(diffSec / (86400 * 30))} 个月前`;
+        const months = Math.floor(diffSec / (86400 * 30));
+        if (months < 24) return `${months} 个月前`;
+        return `${Math.floor(diffSec / (86400 * 365))} 年前`;
+      }
+
+      function formatExactTime(tsSec) {
+        const ts = Number(tsSec) || 0;
+        if (!ts) return '';
+        const d = new Date(ts * 1000);
+        const pad = (n) => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      }
+
+      function authorAvatarColor(name, isSelf) {
+        if (isSelf) return 'linear-gradient(135deg, #E05252, #C93B2B)';
+        const palette = ['#2F81F7', '#8957E5', '#2DA44E', '#D29922', '#DB61A2', '#0E8A8A', '#F78166'];
+        let h = 0;
+        const s = String(name || 'U');
+        for (let i = 0; i < s.length; i += 1) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+        return palette[Math.abs(h) % palette.length];
+      }
+
+      function authorInitial(name, isSelf) {
+        if (isSelf) return '你';
+        const s = String(name || '?').trim();
+        return s ? s[0].toUpperCase() : '?';
+      }
+
+      function formatCommitBodyHtml(body) {
+        const raw = String(body || '').trim();
+        if (!raw) return '';
+        const lines = raw.split(/\r?\n/);
+        let html = '';
+        let inList = false;
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) {
+            if (inList) { html += '</ul>'; inList = false; }
+            continue;
+          }
+          const bulletM = trimmed.match(/^[-*•]\s+(.*)$/);
+          if (bulletM) {
+            if (!inList) { html += '<ul>'; inList = true; }
+            html += `<li>${escapeHtml(bulletM[1])}</li>`;
+          } else {
+            if (inList) { html += '</ul>'; inList = false; }
+            html += `<p>${escapeHtml(trimmed)}</p>`;
+          }
+        }
+        if (inList) html += '</ul>';
+        return html;
+      }
+
+      async function copyTextQuiet(text) {
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(text);
+            showToast(`已复制 ${text.slice(0, 12)}`);
+            return;
+          }
+        } catch {}
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+          showToast(`已复制 ${text.slice(0, 12)}`);
+        } catch {}
+      }
+
+      function computeSideBySideRows(leftText, rightText, ignoreWhitespace = false) {
         const a = String(leftText || '').split(/\r?\n/);
         const b = String(rightText || '').split(/\r?\n/);
+        const norm = ignoreWhitespace
+          ? (s) => s.replace(/\s+/g, '')
+          : (s) => s;
+        const eq = (x, y) => norm(x) === norm(y);
+
         let start = 0;
-        while (start < a.length && start < b.length && a[start] === b[start]) start += 1;
+        while (start < a.length && start < b.length && eq(a[start], b[start])) start += 1;
         let endA = a.length - 1;
         let endB = b.length - 1;
-        while (endA >= start && endB >= start && a[endA] === b[endB]) {
+        while (endA >= start && endB >= start && eq(a[endA], b[endB])) {
           endA -= 1;
           endB -= 1;
         }
@@ -6361,6 +7216,8 @@
         }
         const midA = a.slice(start, endA + 1);
         const midB = b.slice(start, endB + 1);
+        const normA = ignoreWhitespace ? midA.map(norm) : midA;
+        const normB = ignoreWhitespace ? midB.map(norm) : midB;
         const n = midA.length;
         const m = midB.length;
         const ops = [];
@@ -6368,13 +7225,13 @@
           const dp = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
           for (let i = n - 1; i >= 0; i -= 1) {
             for (let j = m - 1; j >= 0; j -= 1) {
-              dp[i][j] = midA[i] === midB[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+              dp[i][j] = normA[i] === normB[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
             }
           }
           let i = 0;
           let j = 0;
           while (i < n && j < m) {
-            if (midA[i] === midB[j]) {
+            if (normA[i] === normB[j]) {
               ops.push({ t: 'eq', l: start + i + 1, lt: midA[i], r: start + j + 1, rt: midB[j] });
               i += 1;
               j += 1;
@@ -6445,6 +7302,22 @@
         ensureChunkRow = null;
       }
 
+      function scrollRowIntoView(el, instant = false) {
+        if (!el || !bodyEl) return;
+        if (instant) {
+          if (bodyEl.clientHeight > 0) {
+            const bodyRect = bodyEl.getBoundingClientRect();
+            const targetRect = el.getBoundingClientRect();
+            const top = bodyEl.scrollTop + (targetRect.top - bodyRect.top) - Math.max(0, (bodyEl.clientHeight - targetRect.height) / 2);
+            bodyEl.scrollTop = Math.max(0, top);
+          } else {
+            el.scrollIntoView({ block: 'center', behavior: 'instant' });
+          }
+        } else {
+          el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        }
+      }
+
       function focusHunk(nextIdx, { instant = false } = {}) {
         if (!hunkLines.length || !bodyEl) return;
         hunkIdx = ((nextIdx % hunkLines.length) + hunkLines.length) % hunkLines.length;
@@ -6455,20 +7328,14 @@
         }
         if (target?.el) {
           target.el.classList.add('is-hunk-focus');
-          if (instant) {
-            if (bodyEl.clientHeight > 0) {
-              const bodyRect = bodyEl.getBoundingClientRect();
-              const targetRect = target.el.getBoundingClientRect();
-              const top = bodyEl.scrollTop + (targetRect.top - bodyRect.top) - Math.max(0, (bodyEl.clientHeight - targetRect.height) / 2);
-              bodyEl.scrollTop = Math.max(0, top);
-            } else {
-              target.el.scrollIntoView({ block: 'center', behavior: 'instant' });
-            }
-          } else {
-            target.el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          scrollRowIntoView(target.el, instant);
+          if (typeof target.idx === 'number') {
+            selectedRowIdx = target.idx;
+            selectedSide = 'right';
           }
         }
         if (hunkCounterEl) hunkCounterEl.textContent = `第 ${hunkIdx + 1} / ${hunkLines.length} 处改动`;
+        updateMinimapViewport();
       }
 
       const CTRL_KW = new Set([
@@ -6499,7 +7366,7 @@
         const isMd = /^(md|markdown)$/.test(ext);
         const isHashCmt = /^(py|sh|bash|zsh|yml|yaml|toml|conf|ini|env)$/.test(ext);
         let section = initState?.section ?? (isSfc ? 'template' : (/^(css|scss|less)$/.test(ext) ? 'style' : (isPureMarkup ? 'template' : 'script')));
-        let blockCmt = initState?.blockCmt ?? null; // '/*' | '<!--'
+        let blockCmt = initState?.blockCmt ?? null;
 
         function highlightLine(line) {
           const src = String(line ?? '');
@@ -6766,7 +7633,7 @@
         return states;
       }
 
-      function renderSbsRowsSlice(rows, startIdx, endIdx, hlLeft, hlRight) {
+      function renderSbsRowsSlice(rows, startIdx, endIdx, hlLeft, hlRight, hunkStartMap, canRevertHunk) {
         const parts = [];
         for (let i = startIdx; i < endIdx; i += 1) {
           const r = rows[i];
@@ -6789,36 +7656,1075 @@
             leftHtml = r.leftNo === null ? '' : hlLeft(r.left);
             rightHtml = r.rightNo === null ? '' : hlRight(r.right);
           }
-          parts.push(`<div class="gb-sbs-row" data-row-idx="${i}"><div class="gb-sbs-cell ${leftCls}"><span class="gb-sbs-ln">${r.leftNo ?? ''}</span><span class="gb-sbs-code">${leftHtml}</span></div><div class="gb-sbs-cell ${rightCls}"><span class="gb-sbs-ln">${r.rightNo ?? ''}</span><span class="gb-sbs-code">${rightHtml}</span></div></div>`);
+          const hIdx = canRevertHunk ? hunkStartMap.get(i) : undefined;
+          const revertBtn = hIdx !== undefined
+            ? `<button type="button" class="gb-hunk-revert-btn" data-hunk-idx="${hIdx}" title="撤销此改动块（还原工作区该段为左侧内容）">↶ 撤销</button>`
+            : '';
+          parts.push(`<div class="gb-sbs-row" data-row-idx="${i}"><div class="gb-sbs-cell ${leftCls}" data-side="left" data-line="${r.leftNo ?? ''}"><span class="gb-sbs-ln">${r.leftNo ?? ''}</span><span class="gb-sbs-code">${leftHtml}</span></div><div class="gb-sbs-cell ${rightCls}" data-side="right" data-line="${r.rightNo ?? ''}"><span class="gb-sbs-ln">${r.rightNo ?? ''}</span><span class="gb-sbs-code">${rightHtml}</span>${revertBtn}</div></div>`);
         }
         return parts.join('');
       }
 
-      function renderCompareBody() {
+      // ===== 迷你改动定位标尺 =====
+      let minimapRaf = 0;
+      function renderMinimap() {
+        if (!minimapEl) return;
+        if (!ctx?.data || ctx.viewMode === 'unified' || !currentRows.length || ctx.data.isBinary) {
+          minimapEl.classList.add('hidden');
+          minimapEl.innerHTML = '';
+          return;
+        }
+        minimapEl.classList.remove('hidden');
+        const total = currentRows.length;
+        const marks = [];
+        for (let i = 0; i < total; ) {
+          const kind = currentRows[i].kind;
+          if (kind === 'eq') { i += 1; continue; }
+          let j = i + 1;
+          while (j < total && currentRows[j].kind === kind) j += 1;
+          const topPct = (i / total) * 100;
+          const hPct = Math.max(0.45, ((j - i) / total) * 100);
+          marks.push(`<div class="gb-minimap-mark is-${kind}" style="top:${topPct.toFixed(3)}%;height:${hPct.toFixed(3)}%"></div>`);
+          i = j;
+        }
+        if (findMatches.length) {
+          const step = Math.max(1, Math.ceil(findMatches.length / 120));
+          for (let k = 0; k < findMatches.length; k += step) {
+            const topPct = (findMatches[k].rowIdx / total) * 100;
+            marks.push(`<div class="gb-minimap-mark is-find" style="top:${topPct.toFixed(3)}%;height:2px"></div>`);
+          }
+        }
+        marks.push('<div class="gb-minimap-viewport" id="diffMinimapViewport"></div>');
+        minimapEl.innerHTML = marks.join('');
+        updateMinimapViewport();
+      }
+
+      function updateMinimapViewport() {
+        if (!minimapEl || minimapEl.classList.contains('hidden') || !bodyEl) return;
+        const vp = minimapEl.querySelector('.gb-minimap-viewport');
+        if (!vp) return;
+        const sh = bodyEl.scrollHeight || 1;
+        const ch = bodyEl.clientHeight || 0;
+        const topPct = Math.min(100, Math.max(0, (bodyEl.scrollTop / sh) * 100));
+        const hPct = Math.min(100, Math.max(3, (ch / sh) * 100));
+        vp.style.top = `${topPct.toFixed(2)}%`;
+        vp.style.height = `${hPct.toFixed(2)}%`;
+      }
+
+      bodyEl?.addEventListener('scroll', () => {
+        clearTimeout(popoverHoverTimer);
+        if (!popoverPinned) hideBlamePopover(true);
+        if (minimapRaf) return;
+        minimapRaf = requestAnimationFrame(() => {
+          minimapRaf = 0;
+          updateMinimapViewport();
+        });
+      }, { passive: true });
+
+      minimapEl?.addEventListener('click', (e) => {
+        if (!currentRows.length || !bodyEl) return;
+        const rect = minimapEl.getBoundingClientRect();
+        const ratio = Math.min(1, Math.max(0, (e.clientY - rect.top) / Math.max(1, rect.height)));
+        const rowIdx = Math.min(currentRows.length - 1, Math.floor(ratio * currentRows.length));
+        const rowEl = ensureChunkRow ? ensureChunkRow(rowIdx) : bodyEl.querySelector(`.gb-sbs-row[data-row-idx="${rowIdx}"]`);
+        if (rowEl) {
+          scrollRowIntoView(rowEl, true);
+        } else {
+          bodyEl.scrollTop = ratio * Math.max(0, bodyEl.scrollHeight - bodyEl.clientHeight);
+        }
+        updateMinimapViewport();
+      });
+
+      // ===== Blame 内联标注与 GitLens 风格悬浮详情卡 =====
+      function hideBlamePopover(force = false) {
+        clearTimeout(popoverHoverTimer);
+        clearTimeout(popoverHideTimer);
+        if (!force && popoverPinned) return;
+        popoverPinned = false;
+        popoverKey = '';
+        blamePopover?.classList.add('hidden');
+      }
+
+      function scheduleHideBlamePopover() {
+        if (popoverPinned) return;
+        clearTimeout(popoverHideTimer);
+        popoverHideTimer = setTimeout(() => {
+          if (!popoverPinned) {
+            popoverKey = '';
+            blamePopover?.classList.add('hidden');
+          }
+        }, 220);
+      }
+
+      function clearInlineBlameEls(kind = 'all') {
+        if (!bodyEl) return;
+        const sel = kind === 'hover' ? '.gb-inline-blame[data-kind="hover"]' : '.gb-inline-blame';
+        bodyEl.querySelectorAll(sel).forEach((el) => el.remove());
+      }
+
+      function getBlameForSide(side) {
+        return side === 'left' ? currentBlameLeft : currentBlameRight;
+      }
+
+      function getRefForSide(side) {
+        if (!ctx?.data) return 'WORKTREE';
+        return side === 'left' ? (ctx.data.leftRef || 'HEAD') : (ctx.data.rightRef || 'WORKTREE');
+      }
+
+      function getFileForSide(side) {
+        if (!ctx) return '';
+        return side === 'left' ? (ctx.leftFile || ctx.file) : (ctx.rightFile || ctx.file);
+      }
+
+      async function fetchBlameForSide(side, mySeq) {
+        if (!ctx?.data || ctx.data.isBinary || !blameEnabled) return null;
+        const ref = getRefForSide(side);
+        const file = getFileForSide(side);
+        if (!file || ref === 'EMPTY' || ref === 'THEIRS') return null;
+        const cacheKey = `${ctx.workspace}|${file}|${ref}`;
+        if (blameCache.has(cacheKey)) {
+          const cached = blameCache.get(cacheKey);
+          if (side === 'right') currentBlameRight = cached;
+          else currentBlameLeft = cached;
+          return cached;
+        }
+        try {
+          const res = await apiGet(`/api/file-blame?workspace=${encodeURIComponent(ctx.workspace)}&file=${encodeURIComponent(file)}&ref=${encodeURIComponent(ref)}`);
+          if (mySeq !== blameLoadSeq || !res?.ok) return null;
+          setBoundedCache(blameCache, cacheKey, res, 30);
+          if (side === 'right') currentBlameRight = res;
+          else currentBlameLeft = res;
+          return res;
+        } catch {
+          return null;
+        }
+      }
+
+      function renderInlineBlameOnRow(rowIdx, side, kind = 'selected') {
+        if (!blameEnabled || !bodyEl || ctx?.viewMode === 'unified' || rowIdx < 0) return;
+        const rowData = currentRows[rowIdx];
+        if (!rowData) return;
+        let useSide = side;
+        let lineNo = useSide === 'left' ? rowData.leftNo : rowData.rightNo;
+        if (!lineNo) {
+          useSide = useSide === 'left' ? 'right' : 'left';
+          lineNo = useSide === 'left' ? rowData.leftNo : rowData.rightNo;
+        }
+        if (!lineNo) return;
+
+        const blame = getBlameForSide(useSide);
+        if (!blame || !blame.lines) {
+          if (useSide === 'left' && !currentBlameLeft) {
+            const mySeq = blameLoadSeq;
+            fetchBlameForSide('left', mySeq).then((b) => {
+              if (b && mySeq === blameLoadSeq && (selectedRowIdx === rowIdx || hoveredRowIdx === rowIdx)) {
+                renderInlineBlameOnRow(rowIdx, 'left', kind);
+              }
+            });
+          }
+          return;
+        }
+
+        const entry = blame.lines[lineNo - 1];
+        if (!entry) return;
+        const [hash, origLine] = entry;
+        const meta = blame.commits?.[hash];
+        if (!meta) return;
+
+        const rowEl = bodyEl.querySelector(`.gb-sbs-row[data-row-idx="${rowIdx}"]`);
+        if (!rowEl) return;
+        const cell = rowEl.querySelector(`.gb-sbs-cell[data-side="${useSide}"]`);
+        const codeEl = cell?.querySelector('.gb-sbs-code');
+        if (!cell || !codeEl) return;
+
+        if (kind === 'hover') {
+          if (cell.querySelector('.gb-inline-blame[data-kind="selected"]')) return;
+          clearInlineBlameEls('hover');
+        } else {
+          clearInlineBlameEls('all');
+        }
+
+        const authorLabel = meta.isSelf ? '你' : (meta.author || 'Unknown');
+        const relTime = meta.uncommitted ? '未提交' : formatRelativeZh(meta.authorTime);
+        const summaryText = meta.uncommitted ? '未提交的更改' : (meta.summary || '');
+        const span = document.createElement('span');
+        span.className = 'gb-inline-blame';
+        span.dataset.kind = kind;
+        span.dataset.hash = hash;
+        span.dataset.origLine = String(origLine || lineNo);
+        span.dataset.side = useSide;
+        span.title = '悬停或点击查看提交详情';
+        span.textContent = `${authorLabel}, ${relTime} • ${summaryText}`;
+
+        // 脱离文本流绝对定位：精确测量代码最后一行文字末尾坐标，紧跟代码尾部（参考 IDE GitLens）
+        const cellRect = cell.getBoundingClientRect();
+        const rightPad = cell.querySelector('.gb-hunk-revert-btn') ? 68 : 10;
+        let codeRight = (codeEl.offsetLeft || 56) + 10;
+        let anchorTop = 1;
+        try {
+          const range = document.createRange();
+          range.selectNodeContents(codeEl);
+          const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 || r.height > 0);
+          if (rects.length) {
+            let lastLineTop = rects[0].top;
+            for (const r of rects) {
+              if (r.top > lastLineTop + 5) lastLineTop = r.top;
+            }
+            let lastLineRight = 0;
+            for (const r of rects) {
+              if (Math.abs(r.top - lastLineTop) <= 6 && r.right > lastLineRight) {
+                lastLineRight = r.right;
+              }
+            }
+            if (lastLineRight > 0) {
+              codeRight = Math.max(codeRight, lastLineRight - cellRect.left);
+              anchorTop = Math.max(1, Math.round(lastLineTop - cellRect.top));
+            }
+          }
+        } catch {}
+
+        const gap = 28;
+        const avail = cellRect.width - codeRight - rightPad - gap;
+        span.style.top = `${anchorTop}px`;
+        if (avail >= 70) {
+          span.style.left = `${Math.round(codeRight + gap)}px`;
+          span.style.right = `${rightPad}px`;
+        } else {
+          span.classList.add('is-overlay');
+          span.style.right = `${rightPad}px`;
+        }
+        cell.appendChild(span);
+      }
+
+      function positionFloatingBox(box, anchorRect, preferAbove = true) {
+        if (!box || !anchorRect) return;
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        box.style.left = '0px';
+        box.style.top = '0px';
+        const bw = box.offsetWidth || 420;
+        const bh = box.offsetHeight || 220;
+
+        let left = anchorRect.left;
+        if (left + bw > vw - 12) left = Math.max(12, vw - bw - 12);
+        if (left < 12) left = 12;
+
+        let top;
+        if (preferAbove && anchorRect.top - bh - 8 >= 12) {
+          top = anchorRect.top - bh - 8;
+        } else if (anchorRect.bottom + bh + 8 <= vh - 12) {
+          top = anchorRect.bottom + 8;
+        } else {
+          top = Math.max(12, vh - bh - 12);
+        }
+        box.style.left = `${Math.round(left)}px`;
+        box.style.top = `${Math.round(top)}px`;
+      }
+
+      function renderBlamePopoverContent(meta, detail, side, fileForBlame) {
+        if (!blamePopover) return;
+        const isUncommitted = Boolean(meta.uncommitted);
+        const authorName = meta.isSelf ? '你' : (detail?.author || meta.author || 'Unknown');
+        const rawAuthor = detail?.author || meta.author || '';
+        const avatarBg = authorAvatarColor(rawAuthor, meta.isSelf);
+        const avatarTxt = authorInitial(rawAuthor, meta.isSelf);
+        const relTime = isUncommitted ? '未提交的更改' : formatRelativeZh(detail?.authorTime || meta.authorTime);
+        const absTime = isUncommitted ? '' : formatExactTime(detail?.authorTime || meta.authorTime);
+        const shortHash = detail?.shortHash || meta.shortHash || '';
+        const fullHash = detail?.hash || meta.hash || '';
+        const subject = detail?.subject || meta.summary || '';
+        const bodyHtml = detail ? formatCommitBodyHtml(detail.body) : '';
+
+        if (isUncommitted) {
+          blamePopover.innerHTML = `
+            <div class="gb-bp-head">
+              <span class="gb-bp-avatar" style="background:${avatarBg}">${escapeHtml(avatarTxt)}</span>
+              <div class="gb-bp-author-row">
+                <span class="gb-bp-author">${escapeHtml(authorName)}</span>
+                <span class="gb-bp-time">工作区本地改动</span>
+              </div>
+            </div>
+            <div class="gb-bp-msg">
+              <div class="gb-bp-subject">尚未提交的更改</div>
+              <div class="gb-bp-body"><p>该行在本地工作区中被新增或修改，尚未生成 Git 提交记录。</p></div>
+            </div>
+          `;
+          return;
+        }
+
+        const parentHash = detail?.parentHash || '';
+        const filesCount = detail?.changedFilesCount ?? 0;
+        const snippetRows = detail?.lineSnippet || [];
+        const snippetHtml = snippetRows.length
+          ? `<div class="gb-bp-snippet">${snippetRows.map((sr) => {
+            const cls = sr.type === 'add' ? 'is-add' : (sr.type === 'del' ? 'is-del' : '');
+            const sign = sr.type === 'add' ? '+' : (sr.type === 'del' ? '-' : ' ');
+            return `<div class="gb-bp-snip-row ${cls} ${sr.isTarget ? 'is-target' : ''}"><span class="gb-bp-snip-sign">${sign}</span><span>${escapeHtml(sr.text)}</span></div>`;
+          }).join('')}</div>`
+          : (detail ? '' : '<div class="gb-bp-snippet"><div class="gb-bp-snip-row" style="color:var(--ide-muted)">正在加载提交详情与该行改动…</div></div>');
+
+        const filesHtml = detail?.files?.length
+          ? `<div class="gb-bp-files hidden" id="diffBpFilesList">${detail.files.map((f) => `
+              <div class="gb-bp-file-row" data-act="open-commit-file" data-file="${escapeHtml(f.file)}" data-hash="${escapeHtml(fullHash)}" data-parent="${escapeHtml(parentHash)}">
+                <span class="gb-bp-file-path" title="${escapeHtml(f.file)}">${escapeHtml(f.file)}</span>
+                <span style="flex-shrink:0">
+                  <span class="gb-hist-stat-add">+${f.additions}</span>
+                  <span class="gb-hist-stat-del">-${f.deletions}</span>
+                </span>
+              </div>`).join('')}</div>`
+          : '';
+
+        blamePopover.innerHTML = `
+          <div class="gb-bp-head">
+            <span class="gb-bp-avatar" style="background:${avatarBg}" title="${escapeHtml(rawAuthor)}">${escapeHtml(avatarTxt)}</span>
+            <div class="gb-bp-author-row">
+              <span class="gb-bp-author" title="${escapeHtml(rawAuthor)}">${escapeHtml(authorName)}</span>
+              <span class="gb-bp-time">🕒 ${escapeHtml(relTime)}</span>
+              ${absTime ? `<span class="gb-bp-time-abs">(${escapeHtml(absTime)})</span>` : ''}
+            </div>
+          </div>
+          <div class="gb-bp-msg">
+            <div class="gb-bp-subject">${escapeHtml(subject)}</div>
+            ${bodyHtml ? `<div class="gb-bp-body">${bodyHtml}</div>` : ''}
+          </div>
+          <div class="gb-bp-toolbar">
+            <button type="button" class="gb-bp-hash-pill" data-act="copy-hash" data-hash="${escapeHtml(fullHash)}" title="点击复制完整 Hash">○ ${escapeHtml(shortHash)}</button>
+            <button type="button" class="gb-bp-tool-btn" data-act="view-commit" data-hash="${escapeHtml(fullHash)}" data-parent="${escapeHtml(parentHash)}" data-file="${escapeHtml(detail?.fileInCommit || fileForBlame)}" title="在当前窗口查看该次提交的变更">查看改动</button>
+            <button type="button" class="gb-bp-tool-btn" data-act="compare-wt" data-hash="${escapeHtml(fullHash)}" data-file="${escapeHtml(detail?.fileInCommit || fileForBlame)}" title="将该次提交版本与当前工作区对比">对比工作区</button>
+            ${parentHash ? `<button type="button" class="gb-bp-tool-btn" data-act="view-prev" data-parent="${escapeHtml(parentHash)}" data-file="${escapeHtml(detail?.fileInCommit || fileForBlame)}" title="查看上一版提交">上一版</button>` : ''}
+            ${filesCount > 0 ? `<button type="button" class="gb-bp-tool-btn" data-act="toggle-files" title="展开本次提交修改的所有文件">文件 (${filesCount})</button>` : ''}
+          </div>
+          ${snippetHtml}
+          ${filesHtml}
+          <div class="gb-bp-foot">
+            <span>○ ${escapeHtml(shortHash)} 中的变更</span>
+            <button type="button" class="gb-bp-tool-btn" data-act="open-history-at" data-hash="${escapeHtml(fullHash)}">在历史记录中定位</button>
+          </div>
+        `;
+      }
+
+      async function showBlamePopoverFor(anchorEl, hash, origLine, side, pin = false) {
+        if (!blamePopover || !anchorEl || !ctx) return;
+        clearTimeout(popoverHideTimer);
+        const blame = getBlameForSide(side);
+        const meta = blame?.commits?.[hash];
+        if (!meta) return;
+        const fileForBlame = meta.filename || getFileForSide(side);
+        const key = `${ctx.workspace}|${hash}|${fileForBlame}|${origLine}`;
+        popoverPinned = pin || popoverPinned;
+        const anchorRect = anchorEl.getBoundingClientRect();
+
+        if (meta.uncommitted) {
+          popoverKey = key;
+          renderBlamePopoverContent(meta, null, side, fileForBlame);
+          blamePopover.classList.remove('hidden');
+          positionFloatingBox(blamePopover, anchorRect, true);
+          return;
+        }
+
+        const cached = blameCommitCache.get(key);
+        popoverKey = key;
+        renderBlamePopoverContent(meta, cached || null, side, fileForBlame);
+        blamePopover.classList.remove('hidden');
+        positionFloatingBox(blamePopover, anchorRect, true);
+        if (cached) return;
+
+        try {
+          const res = await apiGet(`/api/blame-commit?workspace=${encodeURIComponent(ctx.workspace)}&hash=${encodeURIComponent(hash)}&file=${encodeURIComponent(fileForBlame)}&line=${encodeURIComponent(String(origLine || 0))}`);
+          if (!res?.ok) return;
+          setBoundedCache(blameCommitCache, key, res, 80);
+          if (popoverKey === key && !blamePopover.classList.contains('hidden')) {
+            renderBlamePopoverContent(meta, res, side, fileForBlame);
+            positionFloatingBox(blamePopover, anchorRect, true);
+          }
+        } catch {}
+      }
+
+      blamePopover?.addEventListener('mouseenter', () => {
+        clearTimeout(popoverHideTimer);
+      });
+      blamePopover?.addEventListener('mouseleave', () => {
+        scheduleHideBlamePopover();
+      });
+      blamePopover?.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-act]');
+        if (!btn || !ctx) return;
+        const act = btn.dataset.act;
+        if (act === 'copy-hash') {
+          copyTextQuiet(btn.dataset.hash || '');
+        } else if (act === 'view-commit') {
+          const hash = btn.dataset.hash || '';
+          const parent = btn.dataset.parent || 'EMPTY';
+          const fileAt = btn.dataset.file || ctx.file;
+          hideBlamePopover(true);
+          activeHistoryHash = hash;
+          renderHistoryList();
+          openCompare({
+            ...ctx,
+            file: ctx.file,
+            leftFile: fileAt,
+            rightFile: fileAt,
+            leftRef: parent || 'EMPTY',
+            rightRef: hash,
+            customCompare: true,
+            customBadge: `提交 ${hash.slice(0, 7)}`,
+          });
+        } else if (act === 'compare-wt') {
+          const hash = btn.dataset.hash || '';
+          const fileAt = btn.dataset.file || ctx.file;
+          hideBlamePopover(true);
+          activeHistoryHash = hash;
+          renderHistoryList();
+          openCompare({
+            ...ctx,
+            file: ctx.file,
+            leftFile: fileAt,
+            rightFile: ctx.file,
+            leftRef: hash,
+            rightRef: 'WORKTREE',
+            customCompare: true,
+            customBadge: `${hash.slice(0, 7)} vs 工作区`,
+          });
+        } else if (act === 'view-prev') {
+          const parent = btn.dataset.parent || '';
+          const fileAt = btn.dataset.file || ctx.file;
+          if (!parent) return;
+          hideBlamePopover(true);
+          activeHistoryHash = parent;
+          renderHistoryList();
+          openCompare({
+            ...ctx,
+            file: ctx.file,
+            leftFile: fileAt,
+            rightFile: fileAt,
+            leftRef: `${parent}^`,
+            rightRef: parent,
+            customCompare: true,
+            customBadge: `上一版 ${parent.slice(0, 7)}`,
+          });
+        } else if (act === 'toggle-files') {
+          const list = blamePopover.querySelector('#diffBpFilesList');
+          list?.classList.toggle('hidden');
+        } else if (act === 'open-commit-file') {
+          const targetFile = btn.dataset.file || '';
+          const hash = btn.dataset.hash || '';
+          const parent = btn.dataset.parent || 'EMPTY';
+          if (!targetFile || !hash) return;
+          hideBlamePopover(true);
+          openCompare({
+            ...ctx,
+            file: targetFile,
+            leftFile: targetFile,
+            rightFile: targetFile,
+            leftRef: parent || 'EMPTY',
+            rightRef: hash,
+            customCompare: true,
+            customBadge: `提交 ${hash.slice(0, 7)}`,
+          });
+        } else if (act === 'open-history-at') {
+          const hash = btn.dataset.hash || '';
+          hideBlamePopover(true);
+          activeHistoryHash = hash;
+          if (!historyOpen) setHistoryOpen(true);
+          else renderHistoryList();
+        }
+      });
+
+      function scheduleBlameLoad(mySeq) {
+        currentBlameRight = null;
+        currentBlameLeft = null;
+        if (!blameEnabled || !ctx?.data || ctx.data.isBinary) return;
+        const localSeq = ++blameLoadSeq;
+        setTimeout(async () => {
+          if (mySeq !== openSeq || localSeq !== blameLoadSeq || !blameEnabled) return;
+          const b = await fetchBlameForSide('right', localSeq);
+          if (!b || mySeq !== openSeq || localSeq !== blameLoadSeq) return;
+          if (selectedRowIdx >= 0) {
+            renderInlineBlameOnRow(selectedRowIdx, selectedSide, 'selected');
+          }
+        }, 35);
+      }
+
+      // ===== 文件 Git 历史记录侧栏 =====
+      function renderHistoryList() {
+        if (!historyListEl) return;
+        const isAtOrigin = !ctx?.customCompare;
+        const parts = [
+          `<div class="gb-hist-item ${isAtOrigin ? 'is-active' : ''}" data-hist-act="origin">
+            <div class="gb-hist-subj">📍 当前工作区 / 初始对比</div>
+            <div class="gb-hist-meta"><span>返回最初打开的改动视图</span></div>
+          </div>`,
+        ];
+        if (!historyItems.length && !historyLoading) {
+          parts.push(`<div class="empty" style="padding:20px 10px;font-size:11px">${historyQuery ? '没有匹配的提交记录' : '暂无该文件的 Git 提交历史'}</div>`);
+        } else {
+          for (const item of historyItems) {
+            const isAct = Boolean(ctx?.customCompare && activeHistoryHash === item.hash);
+            const authorLabel = item.isSelf ? '你' : item.author;
+            parts.push(`
+              <div class="gb-hist-item ${isAct ? 'is-active' : ''}" data-hash="${escapeHtml(item.hash)}" data-parent="${escapeHtml(item.parentHash || '')}" data-file="${escapeHtml(item.fileAtCommit || ctx?.file || '')}">
+                <div class="gb-hist-subj" title="${escapeHtml(item.subject)}">${escapeHtml(item.subject || '(无提交说明)')}</div>
+                <div class="gb-hist-meta">
+                  <span class="gb-hist-hash">${escapeHtml(item.shortHash)}</span>
+                  <span>${escapeHtml(authorLabel)}</span>
+                  <span>${escapeHtml(formatRelativeZh(item.authorTime))}</span>
+                  ${item.additions ? `<span class="gb-hist-stat-add">+${item.additions}</span>` : ''}
+                  ${item.deletions ? `<span class="gb-hist-stat-del">-${item.deletions}</span>` : ''}
+                </div>
+                <div class="gb-hist-actions">
+                  <button type="button" class="gb-hist-act-btn" data-hist-act="commit">查看改动</button>
+                  <button type="button" class="gb-hist-act-btn" data-hist-act="vs-wt">与工作区对比</button>
+                  <button type="button" class="gb-hist-act-btn" data-hist-act="detail">提交详情</button>
+                </div>
+              </div>
+            `);
+          }
+        }
+        if (historyLoading) {
+          parts.push('<div class="empty" style="padding:12px;font-size:11px">正在加载提交历史…</div>');
+        } else if (historyHasMore) {
+          parts.push('<button type="button" class="btn btn-xs gb-hist-more" data-hist-act="load-more">加载更多历史记录</button>');
+        }
+        historyListEl.innerHTML = parts.join('');
+      }
+
+      async function loadFileHistory({ append = false, force = false } = {}) {
+        if (!ctx?.file) return;
+        const key = `${ctx.workspace}|${ctx.file}|${historyQuery}`;
+        if (!append && !force && historyForKey === key && historyItems.length) {
+          renderHistoryList();
+          return;
+        }
+        historyLoading = true;
+        if (!append) {
+          historyItems = [];
+          historyHasMore = false;
+        }
+        renderHistoryList();
+        const skip = append ? historyItems.length : 0;
+        try {
+          const res = await apiGet(`/api/file-history?workspace=${encodeURIComponent(ctx.workspace)}&file=${encodeURIComponent(ctx.file)}&limit=40&skip=${skip}&query=${encodeURIComponent(historyQuery)}`);
+          historyLoading = false;
+          if (!res?.ok) {
+            historyListEl.innerHTML = `<div class="empty" style="padding:16px;font-size:11px">${escapeHtml(res?.error || '加载历史失败')}</div>`;
+            return;
+          }
+          historyForKey = key;
+          historyItems = append ? historyItems.concat(res.items || []) : (res.items || []);
+          historyHasMore = Boolean(res.hasMore);
+          renderHistoryList();
+        } catch (err) {
+          historyLoading = false;
+          historyListEl.innerHTML = `<div class="empty" style="padding:16px;font-size:11px">${escapeHtml(err?.message || '加载历史失败')}</div>`;
+        }
+      }
+
+      function setHistoryOpen(open) {
+        historyOpen = Boolean(open);
+        historyDrawer?.classList.toggle('hidden', !historyOpen);
+        btnToggleHistory?.classList.toggle('is-on', historyOpen);
+        if (historyOpen) {
+          loadFileHistory();
+        }
+      }
+
+      historySearchInput?.addEventListener('input', () => {
+        clearTimeout(historySearchTimer);
+        historySearchTimer = setTimeout(() => {
+          historyQuery = historySearchInput.value.trim();
+          loadFileHistory({ force: true });
+        }, 220);
+      });
+
+      btnHistoryRefresh?.addEventListener('click', () => loadFileHistory({ force: true }));
+      btnHistoryClose?.addEventListener('click', () => setHistoryOpen(false));
+
+      historyListEl?.addEventListener('click', (e) => {
+        const actBtn = e.target.closest('[data-hist-act]');
+        const act = actBtn?.dataset?.histAct;
+        if (act === 'origin') {
+          backToOriginCompare();
+          return;
+        }
+        if (act === 'load-more') {
+          loadFileHistory({ append: true });
+          return;
+        }
+        const itemEl = e.target.closest('.gb-hist-item[data-hash]');
+        if (!itemEl || !ctx) return;
+        const hash = itemEl.dataset.hash;
+        const parent = itemEl.dataset.parent || 'EMPTY';
+        const fileAt = itemEl.dataset.file || ctx.file;
+        const itemObj = historyItems.find((x) => x.hash === hash);
+
+        if (act === 'detail') {
+          if (itemObj) {
+            const fakeMeta = {
+              hash: itemObj.hash,
+              shortHash: itemObj.shortHash,
+              author: itemObj.author,
+              authorMail: itemObj.authorMail,
+              authorTime: itemObj.authorTime,
+              summary: itemObj.subject,
+              isSelf: itemObj.isSelf,
+              filename: fileAt,
+            };
+            popoverPinned = true;
+            const key = `${ctx.workspace}|${hash}|${fileAt}|0`;
+            popoverKey = key;
+            const cached = blameCommitCache.get(key);
+            renderBlamePopoverContent(fakeMeta, cached || null, 'right', fileAt);
+            blamePopover.classList.remove('hidden');
+            positionFloatingBox(blamePopover, itemEl.getBoundingClientRect(), false);
+            if (!cached) {
+              apiGet(`/api/blame-commit?workspace=${encodeURIComponent(ctx.workspace)}&hash=${encodeURIComponent(hash)}&file=${encodeURIComponent(fileAt)}&line=0`)
+                .then((res) => {
+                  if (!res?.ok) return;
+                  setBoundedCache(blameCommitCache, key, res, 80);
+                  if (popoverKey === key && !blamePopover.classList.contains('hidden')) {
+                    renderBlamePopoverContent(fakeMeta, res, 'right', fileAt);
+                    positionFloatingBox(blamePopover, itemEl.getBoundingClientRect(), false);
+                  }
+                }).catch(() => {});
+            }
+          }
+          return;
+        }
+
+        activeHistoryHash = hash;
+        renderHistoryList();
+        if (act === 'vs-wt') {
+          openCompare({
+            ...ctx,
+            file: ctx.file,
+            leftFile: fileAt,
+            rightFile: ctx.file,
+            leftRef: hash,
+            rightRef: 'WORKTREE',
+            customCompare: true,
+            customBadge: `${hash.slice(0, 7)} vs 工作区`,
+          });
+        } else {
+          openCompare({
+            ...ctx,
+            file: ctx.file,
+            leftFile: fileAt,
+            rightFile: fileAt,
+            leftRef: parent || 'EMPTY',
+            rightRef: hash,
+            customCompare: true,
+            customBadge: `提交 ${hash.slice(0, 7)}`,
+          });
+        }
+      });
+
+      // ===== 基线自由切换器 =====
+      function closeRefMenu() {
+        refMenuSide = null;
+        refMenu?.classList.add('hidden');
+      }
+
+      function renderRefMenuOptions(filter = '') {
+        if (!refMenuList || !ctx) return;
+        const q = String(filter || '').trim().toLowerCase();
+        const curRef = refMenuSide === 'left' ? (ctx.data?.leftRef || '') : (ctx.data?.rightRef || '');
+        const match = (label, sub = '') => !q || `${label} ${sub}`.toLowerCase().includes(q);
+        const optHtml = (refVal, label, sub = '') => {
+          if (!match(label, sub)) return '';
+          return `<div class="gb-ref-opt ${curRef === refVal ? 'is-current' : ''}" data-ref-val="${escapeHtml(refVal)}"><span class="gb-ref-opt-main" title="${escapeHtml(label)}">${escapeHtml(label)}</span>${sub ? `<span class="gb-ref-opt-sub">${escapeHtml(sub)}</span>` : ''}</div>`;
+        };
+
+        const parts = [];
+        const common = [
+          optHtml('WORKTREE', '工作区 (Worktree)', '当前文件'),
+          optHtml('INDEX', '暂存区 (Index)', 'Staged'),
+          optHtml('HEAD', 'HEAD', currentRefsData?.currentBranch || '最新提交'),
+          optHtml('EMPTY', '空文件', '纯增删对比'),
+        ].filter(Boolean);
+        if (common.length) {
+          parts.push('<div class="gb-ref-group">常用基线</div>', ...common);
+        }
+
+        const commits = (currentRefsData?.recentCommits || [])
+          .map((c) => optHtml(c.hash, `${c.shortHash} ${c.subject}`, formatRelativeZh(c.authorTime)))
+          .filter(Boolean);
+        if (commits.length) {
+          parts.push('<div class="gb-ref-group">该文件最近提交</div>', ...commits);
+        }
+
+        const locals = (currentRefsData?.localBranches || [])
+          .map((b) => optHtml(b, b, b === currentRefsData?.currentBranch ? '当前' : ''))
+          .filter(Boolean);
+        if (locals.length) {
+          parts.push('<div class="gb-ref-group">本地分支</div>', ...locals);
+        }
+
+        const remotes = (currentRefsData?.remoteBranches || [])
+          .map((b) => optHtml(b, b, '远程'))
+          .filter(Boolean);
+        if (remotes.length) {
+          parts.push('<div class="gb-ref-group">远程分支</div>', ...remotes);
+        }
+
+        refMenuList.innerHTML = parts.length ? parts.join('') : '<div class="empty" style="padding:14px;font-size:11px">无匹配项</div>';
+      }
+
+      async function openRefMenu(side, anchorBtn) {
+        if (!refMenu || !ctx) return;
+        if (refMenuSide === side && !refMenu.classList.contains('hidden')) {
+          closeRefMenu();
+          return;
+        }
+        hideBlamePopover(true);
+        refMenuSide = side;
+        if (refMenuInput) refMenuInput.value = '';
+        refMenu.classList.remove('hidden');
+        const rect = anchorBtn.getBoundingClientRect();
+        positionFloatingBox(refMenu, rect, false);
+
+        const cacheKey = `${ctx.workspace}|${ctx.file}`;
+        if (refsCache.has(cacheKey)) {
+          currentRefsData = refsCache.get(cacheKey);
+          renderRefMenuOptions('');
+        } else {
+          refMenuList.innerHTML = '<div class="empty" style="padding:14px;font-size:11px">正在加载分支与提交…</div>';
+          try {
+            const res = await apiGet(`/api/file-refs?workspace=${encodeURIComponent(ctx.workspace)}&file=${encodeURIComponent(ctx.file)}`);
+            if (res?.ok) {
+              setBoundedCache(refsCache, cacheKey, res, 20);
+              currentRefsData = res;
+              if (refMenuSide === side) renderRefMenuOptions(refMenuInput?.value || '');
+            }
+          } catch {}
+        }
+        refMenuInput?.focus();
+      }
+
+      btnLeftRef?.addEventListener('click', (e) => { e.stopPropagation(); openRefMenu('left', btnLeftRef); });
+      btnRightRef?.addEventListener('click', (e) => { e.stopPropagation(); openRefMenu('right', btnRightRef); });
+      btnSwapRefs?.addEventListener('click', () => {
+        if (!ctx?.data) return;
+        const lRef = ctx.data.leftRef || 'HEAD';
+        const rRef = ctx.data.rightRef || 'WORKTREE';
+        if (lRef === 'THEIRS' || rRef === 'THEIRS') return;
+        openCompare({
+          ...ctx,
+          leftRef: rRef,
+          rightRef: lRef,
+          leftFile: ctx.rightFile || ctx.file,
+          rightFile: ctx.leftFile || ctx.file,
+          customCompare: true,
+          customBadge: '自定义对比',
+        });
+      });
+      refMenuInput?.addEventListener('input', () => renderRefMenuOptions(refMenuInput.value));
+      refMenuList?.addEventListener('click', (e) => {
+        const opt = e.target.closest('.gb-ref-opt[data-ref-val]');
+        if (!opt || !ctx?.data || !refMenuSide) return;
+        const chosen = opt.dataset.refVal;
+        const nextLeft = refMenuSide === 'left' ? chosen : (ctx.data.leftRef || 'HEAD');
+        const nextRight = refMenuSide === 'right' ? chosen : (ctx.data.rightRef || 'WORKTREE');
+        closeRefMenu();
+        openCompare({
+          ...ctx,
+          leftRef: nextLeft,
+          rightRef: nextRight,
+          leftFile: ctx.file,
+          rightFile: ctx.file,
+          customCompare: true,
+          customBadge: '自定义对比',
+        });
+      });
+
+      // ===== 弹窗内查找 (Cmd/Ctrl + F) =====
+      function clearFindHighlights() {
+        bodyEl?.querySelectorAll('.is-find-hit, .is-find-current').forEach((el) => {
+          el.classList.remove('is-find-hit', 'is-find-current');
+        });
+      }
+
+      function runFind({ jump = true } = {}) {
+        clearFindHighlights();
+        findMatches = [];
+        findCurIdx = -1;
+        const q = findInput?.value || '';
+        if (!q) {
+          if (findCountEl) findCountEl.textContent = '0 / 0';
+          renderMinimap();
+          return;
+        }
+        const needle = findCaseSensitive ? q : q.toLowerCase();
+        if (ctx?.viewMode === 'unified') {
+          const lineEls = Array.from(bodyEl?.querySelectorAll('.diff-line') || []);
+          lineEls.forEach((el, idx) => {
+            const txt = el.textContent || '';
+            const hay = findCaseSensitive ? txt : txt.toLowerCase();
+            if (hay.includes(needle)) {
+              el.classList.add('is-find-hit');
+              findMatches.push({ rowIdx: idx, el });
+            }
+          });
+        } else {
+          for (let i = 0; i < currentRows.length; i += 1) {
+            const r = currentRows[i];
+            const hayL = findCaseSensitive ? (r.left || '') : (r.left || '').toLowerCase();
+            const hayR = findCaseSensitive ? (r.right || '') : (r.right || '').toLowerCase();
+            if (hayL.includes(needle) || hayR.includes(needle)) {
+              findMatches.push({ rowIdx: i });
+              const rowEl = bodyEl?.querySelector(`.gb-sbs-row[data-row-idx="${i}"]`);
+              rowEl?.classList.add('is-find-hit');
+            }
+          }
+        }
+        renderMinimap();
+        if (findMatches.length) {
+          if (jump) jumpToFindMatch(0, { instant: true });
+          else if (findCountEl) findCountEl.textContent = `0 / ${findMatches.length}`;
+        } else if (findCountEl) {
+          findCountEl.textContent = '0 / 0';
+        }
+      }
+
+      function jumpToFindMatch(nextIdx, { instant = false } = {}) {
+        if (!findMatches.length || !bodyEl) return;
+        bodyEl.querySelectorAll('.is-find-current').forEach((el) => el.classList.remove('is-find-current'));
+        findCurIdx = ((nextIdx % findMatches.length) + findMatches.length) % findMatches.length;
+        const m = findMatches[findCurIdx];
+        let el = m.el;
+        if (!el && ctx?.viewMode !== 'unified') {
+          el = ensureChunkRow ? ensureChunkRow(m.rowIdx) : bodyEl.querySelector(`.gb-sbs-row[data-row-idx="${m.rowIdx}"]`);
+        }
+        if (el) {
+          el.classList.add('is-find-hit', 'is-find-current');
+          scrollRowIntoView(el, instant);
+        }
+        if (findCountEl) findCountEl.textContent = `${findCurIdx + 1} / ${findMatches.length}`;
+        updateMinimapViewport();
+      }
+
+      function setFindOpen(open) {
+        findOpen = Boolean(open);
+        findBar?.classList.toggle('hidden', !findOpen);
+        btnToggleFind?.classList.toggle('is-on', findOpen);
+        if (findOpen) {
+          findInput?.focus();
+          findInput?.select();
+          if (findInput?.value) runFind({ jump: false });
+        } else {
+          clearFindHighlights();
+          findMatches = [];
+          findCurIdx = -1;
+          renderMinimap();
+        }
+      }
+
+      findInput?.addEventListener('input', () => runFind({ jump: true }));
+      findInput?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          if (findMatches.length) jumpToFindMatch(findCurIdx + (e.shiftKey ? -1 : 1));
+          else runFind({ jump: true });
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          setFindOpen(false);
+        }
+      });
+      btnFindCase?.addEventListener('click', () => {
+        findCaseSensitive = !findCaseSensitive;
+        btnFindCase.classList.toggle('is-on', findCaseSensitive);
+        runFind({ jump: true });
+      });
+      btnFindPrev?.addEventListener('click', () => jumpToFindMatch(findCurIdx - 1));
+      btnFindNext?.addEventListener('click', () => jumpToFindMatch(findCurIdx + 1));
+      btnFindClose?.addEventListener('click', () => setFindOpen(false));
+
+      // ===== 按块撤销 (Revert Hunk) =====
+      let pendingRevertBtn = null;
+      let pendingRevertTimer = null;
+
+      function resetPendingRevert() {
+        if (pendingRevertTimer) { clearTimeout(pendingRevertTimer); pendingRevertTimer = null; }
+        if (pendingRevertBtn) {
+          pendingRevertBtn.classList.remove('is-confirm');
+          pendingRevertBtn.textContent = '↶ 撤销';
+          pendingRevertBtn = null;
+        }
+      }
+
+      async function handleRevertHunkClick(btn) {
+        if (!ctx?.data?.canRevertHunk) return;
+        const hIdx = Number.parseInt(btn.dataset.hunkIdx || '-1', 10);
+        const meta = hunkMetas[hIdx];
+        if (!meta) return;
+        if (pendingRevertBtn !== btn) {
+          resetPendingRevert();
+          pendingRevertBtn = btn;
+          btn.classList.add('is-confirm');
+          btn.textContent = '确认撤销?';
+          pendingRevertTimer = setTimeout(resetPendingRevert, 3000);
+          return;
+        }
+        resetPendingRevert();
+        btn.disabled = true;
+        btn.textContent = '撤销中…';
+        try {
+          const res = await apiPost('/api/revert-hunk', {
+            workspace: ctx.workspace,
+            file: ctx.file,
+            hunk: {
+              rightStartLine: meta.rightStartLine,
+              rightDeleteCount: meta.rightLines.length,
+              expectedRightLines: meta.rightLines,
+              leftLines: meta.leftLines,
+            },
+          });
+          if (!res?.ok) {
+            showToast(res?.error || '撤销改动块失败', 'err');
+            btn.disabled = false;
+            btn.textContent = '↶ 撤销';
+            return;
+          }
+          // 清除该文件的 Blame 缓存并通知侧边栏刷新
+          for (const k of Array.from(blameCache.keys())) {
+            if (k.startsWith(`${ctx.workspace}|${ctx.file}|`)) blameCache.delete(k);
+          }
+          if (isStandaloneCompare) {
+            try { window.parent.postMessage({ type: 'gb-compare-mutated', workspace: ctx.workspace, file: ctx.file }, '*'); } catch {}
+          } else if (typeof loadState === 'function') {
+            loadState(true);
+          }
+          showToast('已撤销该改动块');
+          const prevScrollTop = bodyEl?.scrollTop || 0;
+          await openCompare({ ...ctx, preserveScrollTop: prevScrollTop });
+        } catch (err) {
+          showToast(err?.message || '撤销改动块失败', 'err');
+          btn.disabled = false;
+          btn.textContent = '↶ 撤销';
+        }
+      }
+
+      // 代码区统一事件委托（行点击选中、行悬停 Blame、悬停/点击 Blame 弹卡、按块撤销）
+      bodyEl?.addEventListener('click', (e) => {
+        const revertBtn = e.target.closest('.gb-hunk-revert-btn');
+        if (revertBtn) {
+          e.stopPropagation();
+          handleRevertHunkClick(revertBtn);
+          return;
+        }
+        const blameEl = e.target.closest('.gb-inline-blame');
+        if (blameEl) {
+          e.stopPropagation();
+          showBlamePopoverFor(
+            blameEl,
+            blameEl.dataset.hash,
+            Number.parseInt(blameEl.dataset.origLine || '0', 10) || 0,
+            blameEl.dataset.side || 'right',
+            true
+          );
+          return;
+        }
+        const cell = e.target.closest('.gb-sbs-cell');
+        const rowEl = cell?.closest('.gb-sbs-row');
+        if (rowEl && cell) {
+          const rowIdx = Number.parseInt(rowEl.dataset.rowIdx || '-1', 10);
+          if (rowIdx >= 0) {
+            bodyEl.querySelectorAll('.is-line-selected').forEach((el) => el.classList.remove('is-line-selected'));
+            rowEl.classList.add('is-line-selected');
+            selectedRowIdx = rowIdx;
+            selectedSide = cell.dataset.side || 'right';
+            if (blameEnabled) renderInlineBlameOnRow(rowIdx, selectedSide, 'selected');
+          }
+        }
+      });
+
+      bodyEl?.addEventListener('mouseover', (e) => {
+        if (!blameEnabled || ctx?.viewMode === 'unified') return;
+        const blameEl = e.target.closest('.gb-inline-blame');
+        if (blameEl) {
+          clearTimeout(popoverHideTimer);
+          clearTimeout(popoverHoverTimer);
+          popoverHoverTimer = setTimeout(() => {
+            showBlamePopoverFor(
+              blameEl,
+              blameEl.dataset.hash,
+              Number.parseInt(blameEl.dataset.origLine || '0', 10) || 0,
+              blameEl.dataset.side || 'right',
+              false
+            );
+          }, 550);
+          return;
+        }
+        const cell = e.target.closest('.gb-sbs-cell');
+        const rowEl = cell?.closest('.gb-sbs-row');
+        if (rowEl && cell) {
+          const rowIdx = Number.parseInt(rowEl.dataset.rowIdx || '-1', 10);
+          const side = cell.dataset.side || 'right';
+          if (rowIdx >= 0 && (rowIdx !== hoveredRowIdx || side !== hoveredSide)) {
+            hoveredRowIdx = rowIdx;
+            hoveredSide = side;
+            if (rowIdx !== selectedRowIdx) {
+              renderInlineBlameOnRow(rowIdx, side, 'hover');
+            }
+          }
+        }
+      });
+
+      bodyEl?.addEventListener('mouseout', (e) => {
+        const blameEl = e.target.closest('.gb-inline-blame');
+        if (blameEl && !blameEl.contains(e.relatedTarget)) {
+          clearTimeout(popoverHoverTimer);
+          scheduleHideBlamePopover();
+        }
+      });
+
+      bodyEl?.addEventListener('mouseleave', () => {
+        hoveredRowIdx = -1;
+        clearInlineBlameEls('hover');
+        clearTimeout(popoverHoverTimer);
+        scheduleHideBlamePopover();
+      });
+
+      function applyWrapClass() {
+        const diffBox = modal?.querySelector('.gb-diff-modal');
+        if (!diffBox) return;
+        const defaultWrap = ctx?.data?.editorSettings?.wordWrap !== 'off';
+        const effectiveWrap = wrapOverride === null ? defaultWrap : wrapOverride;
+        diffBox.classList.toggle('no-wrap', !effectiveWrap);
+        btnToggleWrap?.classList.toggle('is-on', effectiveWrap);
+      }
+
+      function renderCompareBody({ preserveScrollTop = null } = {}) {
         if (!ctx?.data || !bodyEl) return;
         cleanupChunkObserver();
+        resetPendingRevert();
+        hideBlamePopover(true);
         const d = ctx.data;
         const diffBox = modal?.querySelector('.gb-diff-modal');
-        if (diffBox && d.editorSettings) {
-          if (d.editorSettings.tabSize) {
-            diffBox.style.setProperty('--ide-tab-size', String(d.editorSettings.tabSize));
-          }
-          diffBox.classList.toggle('no-wrap', d.editorSettings.wordWrap === 'off');
+        if (diffBox && d.editorSettings?.tabSize) {
+          diffBox.style.setProperty('--ide-tab-size', String(d.editorSettings.tabSize));
         }
+        applyWrapClass();
+
         const isUnified = ctx.viewMode === 'unified';
         btnSbs?.classList.toggle('btn-primary', !isUnified);
         btnUnified?.classList.toggle('btn-primary', isUnified);
         colsHead?.classList.toggle('hidden', isUnified);
+        stageEl?.classList.toggle('unified', isUnified);
         bodyEl.classList.toggle('unified', isUnified);
         if (leftTitleEl) leftTitleEl.textContent = d.leftTitle || '原始文件';
         if (rightTitleEl) rightTitleEl.textContent = d.rightTitle || '修改后';
         hunkLines = [];
+        hunkMetas = [];
         hunkIdx = 0;
+        currentRows = [];
+        selectedRowIdx = -1;
 
         if (d.isBinary) {
           bodyEl.scrollTop = 0;
           bodyEl.innerHTML = '<div class="empty" style="padding:36px">二进制文件，暂不支持文本对比</div>';
           if (hunkCounterEl) hunkCounterEl.textContent = '';
+          renderMinimap();
           return;
         }
 
@@ -6828,34 +8734,63 @@
           const targets = Array.from(bodyEl.querySelectorAll('.diff-hunk'));
           hunkLines = targets.map((el) => ({ el, line: d.firstLine || 1 }));
           if (hunkCounterEl) hunkCounterEl.textContent = hunkLines.length ? `共 ${hunkLines.length} 处` : '无差异';
+          renderMinimap();
+          if (findOpen && findInput?.value) runFind({ jump: false });
           return;
         }
 
-        const rows = computeSideBySideRows(d.leftText, d.rightText);
+        const rows = computeSideBySideRows(d.leftText, d.rightText, ignoreWs);
+        currentRows = rows;
         if (!rows.length) {
           bodyEl.scrollTop = 0;
           bodyEl.innerHTML = '<div class="empty" style="padding:36px">文件内容完全一致</div>';
           if (hunkCounterEl) hunkCounterEl.textContent = '无差异';
+          renderMinimap();
           return;
         }
 
         const fileExt = getFileExt(ctx.file);
-        let prevChanged = false;
         const hunkFirstRowIndices = [];
-        for (let i = 0; i < rows.length; i += 1) {
+        const hunkStartMap = new Map();
+        let lastSeenRightNo = 0;
+        for (let i = 0; i < rows.length; ) {
           const r = rows[i];
-          const isChanged = r.kind !== 'eq';
-          if (isChanged && !prevChanged) {
-            hunkFirstRowIndices.push({ idx: i, line: r.rightNo || r.leftNo || 1 });
+          if (r.kind === 'eq') {
+            if (r.rightNo !== null) lastSeenRightNo = r.rightNo;
+            i += 1;
+            continue;
           }
-          prevChanged = isChanged;
+          const startIdx = i;
+          const leftLines = [];
+          const rightLines = [];
+          let firstRightNo = null;
+          while (i < rows.length && rows[i].kind !== 'eq') {
+            if (rows[i].leftNo !== null) leftLines.push(rows[i].left);
+            if (rows[i].rightNo !== null) {
+              if (firstRightNo === null) firstRightNo = rows[i].rightNo;
+              rightLines.push(rows[i].right);
+              lastSeenRightNo = rows[i].rightNo;
+            }
+            i += 1;
+          }
+          const hIdx = hunkMetas.length;
+          hunkMetas.push({
+            firstRowIdx: startIdx,
+            lastRowIdx: i - 1,
+            leftLines,
+            rightLines,
+            rightStartLine: firstRightNo !== null ? firstRightNo : (lastSeenRightNo + 1),
+          });
+          hunkStartMap.set(startIdx, hIdx);
+          hunkFirstRowIndices.push({ idx: startIdx, line: firstRightNo || rows[startIdx].leftNo || 1 });
         }
 
+        const canRevertHunk = Boolean(d.canRevertHunk && !ignoreWs);
         const CHUNK_SIZE = 60;
         if (rows.length <= 240) {
           const hlLeft = createSyntaxHighlighter(fileExt);
           const hlRight = createSyntaxHighlighter(fileExt);
-          let html = renderSbsRowsSlice(rows, 0, rows.length, hlLeft, hlRight);
+          let html = renderSbsRowsSlice(rows, 0, rows.length, hlLeft, hlRight, hunkStartMap, canRevertHunk);
           if (d.truncated) {
             html += '<div class="diff-line diff-meta" style="padding:8px 12px">文件较大，已截断至前 256 KB 展示</div>';
           }
@@ -6864,15 +8799,20 @@
           hunkLines = hunkFirstRowIndices
             .map((h) => ({ idx: h.idx, el: bodyEl.querySelector(`.gb-sbs-row[data-row-idx="${h.idx}"]`), line: h.line }))
             .filter((h) => h.el);
-          if (hunkLines.length) {
+          if (preserveScrollTop !== null) {
+            bodyEl.scrollTop = preserveScrollTop;
+            if (hunkCounterEl) hunkCounterEl.textContent = hunkLines.length ? `共 ${hunkLines.length} 处改动` : '无差异';
+          } else if (hunkLines.length) {
             focusHunk(0, { instant: true });
           } else if (hunkCounterEl) {
             hunkCounterEl.textContent = '无差异';
           }
+          renderMinimap();
+          if (findOpen && findInput?.value) runFind({ jump: false });
           return;
         }
 
-        // 大文件分块懒渲染：首屏只渲染改动行附近窗口，其余块随滚动按需高亮，避免数万 DOM 卡顿
+        // 大文件分块懒渲染
         const chunkCount = Math.ceil(rows.length / CHUNK_SIZE);
         const chunkStates = computeChunkEntryStates(rows, fileExt, CHUNK_SIZE);
         const EST_ROW_H = 20;
@@ -6901,7 +8841,7 @@
           const st = chunkStates[c];
           const hlLeft = createSyntaxHighlighter(fileExt, st?.left);
           const hlRight = createSyntaxHighlighter(fileExt, st?.right);
-          const chunkHtml = renderSbsRowsSlice(rows, start, end, hlLeft, hlRight);
+          const chunkHtml = renderSbsRowsSlice(rows, start, end, hlLeft, hlRight, hunkStartMap, canRevertHunk);
           if (anchorScroll) {
             const prevTop = el.offsetTop;
             const prevH = el.offsetHeight;
@@ -6927,7 +8867,12 @@
         };
 
         hunkLines = hunkFirstRowIndices.map((h) => ({ idx: h.idx, el: null, line: h.line }));
-        if (hunkLines.length) {
+        if (preserveScrollTop !== null) {
+          const approxRow = Math.min(rows.length - 1, Math.floor(preserveScrollTop / EST_ROW_H));
+          ensureChunkRow(approxRow);
+          bodyEl.scrollTop = preserveScrollTop;
+          if (hunkCounterEl) hunkCounterEl.textContent = hunkLines.length ? `共 ${hunkLines.length} 处改动` : '无差异';
+        } else if (hunkLines.length) {
           focusHunk(0, { instant: true });
         } else {
           materializeChunk(0);
@@ -6954,6 +8899,9 @@
         } else {
           for (let c = 0; c < chunkCount; c += 1) materializeChunk(c);
         }
+
+        renderMinimap();
+        if (findOpen && findInput?.value) runFind({ jump: false });
       }
 
       function syncDiffThemeClass() {
@@ -6992,15 +8940,46 @@
         });
       }
 
+      function backToOriginCompare() {
+        if (!originParams) return;
+        activeHistoryHash = '';
+        openCompare({ ...originParams, customCompare: false });
+      }
+
       async function openCompare(params) {
         const mySeq = ++openSeq;
         const reqId = params.reqId;
+        const preserveScrollTop = typeof params.preserveScrollTop === 'number' ? params.preserveScrollTop : null;
         if (params.bg) document.documentElement.style.setProperty('--gb-bg', params.bg);
         if (params.fg) document.documentElement.style.setProperty('--gb-fg', params.fg);
         syncDiffThemeClass();
+        closeRefMenu();
+        hideBlamePopover(true);
+
+        const isCustom = Boolean(params.customCompare);
+        if (!isCustom) {
+          originParams = {
+            workspace: params.workspace || state.activeWorkspace,
+            file: params.file,
+            staged: Boolean(params.staged),
+            untracked: Boolean(params.untracked),
+            conflict: Boolean(params.conflict),
+            conflictView: params.conflictView || 'ours-working',
+          };
+          activeHistoryHash = '';
+        }
+
+        const prevFile = ctx?.file || '';
+        const prevWs = ctx?.workspace || '';
         ctx = {
           workspace: params.workspace || state.activeWorkspace,
           file: params.file,
+          leftFile: params.leftFile || '',
+          rightFile: params.rightFile || '',
+          leftRef: params.leftRef || '',
+          rightRef: params.rightRef || '',
+          customCompare: isCustom,
+          customBadge: params.customBadge || '',
           staged: Boolean(params.staged),
           untracked: Boolean(params.untracked),
           conflict: Boolean(params.conflict),
@@ -7008,14 +8987,29 @@
           viewMode: ctx?.viewMode || 'sbs',
           data: null,
         };
-        if (titleEl) titleEl.textContent = ctx.file;
-        if (badgeEl) {
-          badgeEl.className = `badge ${ctx.conflict ? 'badge-red' : (ctx.staged ? 'badge-green' : 'badge-amber')}`;
-          badgeEl.textContent = ctx.conflict ? '冲突' : (ctx.staged ? '已暂存' : (ctx.untracked ? '未跟踪' : '工作区改动'));
+        if (titleEl) {
+          titleEl.textContent = ctx.file;
+          titleEl.title = ctx.file;
         }
+        if (badgeEl) {
+          if (ctx.customCompare) {
+            badgeEl.className = 'badge badge-blue';
+            badgeEl.textContent = ctx.customBadge || '历史 / 自定义对比';
+          } else {
+            badgeEl.className = `badge ${ctx.conflict ? 'badge-red' : (ctx.staged ? 'badge-green' : 'badge-amber')}`;
+            badgeEl.textContent = ctx.conflict ? '冲突' : (ctx.staged ? '已暂存' : (ctx.untracked ? '未跟踪' : '工作区改动'));
+          }
+        }
+        btnBackOrigin?.classList.toggle('hidden', !ctx.customCompare);
         if (btnConflictView) {
-          btnConflictView.classList.toggle('hidden', !ctx.conflict);
+          btnConflictView.classList.toggle('hidden', !ctx.conflict || ctx.customCompare);
           btnConflictView.textContent = ctx.conflictView === 'ours-theirs' ? '切换：Ours vs 工作区' : '切换：Ours vs Theirs';
+        }
+        if (historyOpen && (prevFile !== ctx.file || prevWs !== ctx.workspace)) {
+          historyForKey = '';
+          loadFileHistory({ force: true });
+        } else if (historyOpen) {
+          renderHistoryList();
         }
 
         const alreadyVisibleInPane = !isStandaloneCompare && modal && !modal.classList.contains('hidden');
@@ -7034,7 +9028,21 @@
         }
 
         try {
-          const res = await apiGet(`/api/file-compare?workspace=${encodeURIComponent(ctx.workspace)}&file=${encodeURIComponent(ctx.file)}&staged=${ctx.staged ? '1' : '0'}&untracked=${ctx.untracked ? '1' : '0'}&conflict=${ctx.conflict ? '1' : '0'}&conflictView=${ctx.conflictView}`);
+          const qs = new URLSearchParams({
+            workspace: ctx.workspace || '',
+            file: ctx.file || '',
+            staged: ctx.staged ? '1' : '0',
+            untracked: ctx.untracked ? '1' : '0',
+            conflict: ctx.conflict ? '1' : '0',
+            conflictView: ctx.conflictView || 'ours-working',
+            ignoreWs: ignoreWs ? '1' : '0',
+          });
+          if (ctx.leftRef) qs.set('leftRef', ctx.leftRef);
+          if (ctx.rightRef) qs.set('rightRef', ctx.rightRef);
+          if (ctx.leftFile) qs.set('leftFile', ctx.leftFile);
+          if (ctx.rightFile) qs.set('rightFile', ctx.rightFile);
+
+          const res = await apiGet(`/api/file-compare?${qs.toString()}`);
           if (mySeq !== openSeq) return;
           if (slowTimer) { clearTimeout(slowTimer); slowTimer = null; }
           if (!res?.ok) {
@@ -7045,9 +9053,10 @@
           }
           ctx.data = res;
           if (isStandaloneCompare) modal?.classList.remove('hidden');
-          renderCompareBody();
+          renderCompareBody({ preserveScrollTop });
           modal?.classList.remove('hidden');
           notifyHostReady(reqId);
+          scheduleBlameLoad(mySeq);
         } catch (err) {
           if (mySeq !== openSeq) return;
           if (slowTimer) { clearTimeout(slowTimer); slowTimer = null; }
@@ -7058,6 +9067,9 @@
       }
 
       function close() {
+        closeRefMenu();
+        hideBlamePopover(true);
+        if (findOpen) setFindOpen(false);
         if (isStandaloneCompare) {
           try { window.parent.postMessage({ type: 'gb-close-host-compare' }, '*'); } catch {}
           return;
@@ -7098,9 +9110,29 @@
       }
 
       $('btnCloseDiffCompare')?.addEventListener('click', close);
-      modal?.addEventListener('mousedown', (e) => { if (e.target === modal) close(); });
+      btnBackOrigin?.addEventListener('click', backToOriginCompare);
+      modal?.addEventListener('mousedown', (e) => {
+        if (e.target === modal) { close(); return; }
+        if (refMenu && !refMenu.classList.contains('hidden') && !refMenu.contains(e.target) && !e.target.closest('.gb-ref-picker-btn')) {
+          closeRefMenu();
+        }
+        if (blamePopover && !blamePopover.classList.contains('hidden') && !blamePopover.contains(e.target) && !e.target.closest('.gb-inline-blame')) {
+          hideBlamePopover(true);
+        }
+      });
       document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && modal && !modal.classList.contains('hidden')) close();
+        if (!modal || modal.classList.contains('hidden')) return;
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+          e.preventDefault();
+          setFindOpen(true);
+          return;
+        }
+        if (e.key === 'Escape') {
+          if (refMenu && !refMenu.classList.contains('hidden')) { closeRefMenu(); return; }
+          if (blamePopover && !blamePopover.classList.contains('hidden')) { hideBlamePopover(true); return; }
+          if (findOpen) { setFindOpen(false); return; }
+          close();
+        }
       });
       btnSbs?.addEventListener('click', () => { if (ctx) { ctx.viewMode = 'sbs'; renderCompareBody(); } });
       btnUnified?.addEventListener('click', () => { if (ctx) { ctx.viewMode = 'unified'; renderCompareBody(); } });
@@ -7110,6 +9142,36 @@
           ...ctx,
           conflictView: ctx.conflictView === 'ours-theirs' ? 'ours-working' : 'ours-theirs',
         });
+      });
+      btnToggleBlame?.addEventListener('click', () => {
+        blameEnabled = !blameEnabled;
+        btnToggleBlame.classList.toggle('is-on', blameEnabled);
+        if (!blameEnabled) {
+          clearInlineBlameEls('all');
+          hideBlamePopover(true);
+        } else {
+          if (currentBlameRight && selectedRowIdx >= 0) {
+            renderInlineBlameOnRow(selectedRowIdx, selectedSide, 'selected');
+          } else {
+            scheduleBlameLoad(openSeq);
+          }
+        }
+      });
+      btnToggleHistory?.addEventListener('click', () => setHistoryOpen(!historyOpen));
+      btnToggleFind?.addEventListener('click', () => setFindOpen(!findOpen));
+      btnIgnoreWs?.addEventListener('click', () => {
+        ignoreWs = !ignoreWs;
+        btnIgnoreWs.classList.toggle('is-on', ignoreWs);
+        if (ctx) {
+          const prevScrollTop = bodyEl?.scrollTop || 0;
+          openCompare({ ...ctx, preserveScrollTop: prevScrollTop });
+        }
+      });
+      btnToggleWrap?.addEventListener('click', () => {
+        const defaultWrap = ctx?.data?.editorSettings?.wordWrap !== 'off';
+        const cur = wrapOverride === null ? defaultWrap : wrapOverride;
+        wrapOverride = !cur;
+        applyWrapClass();
       });
       btnPrev?.addEventListener('click', () => focusHunk(hunkIdx - 1));
       btnNext?.addEventListener('click', () => focusHunk(hunkIdx + 1));
@@ -8756,6 +10818,8 @@
       const d = e.data;
       if (d && d.type === 'gb-open-file-editor' && d.file) {
         openFileInApp(d.file, d.workspace || state.activeWorkspace, d.line || 0);
+      } else if (d && d.type === 'gb-compare-mutated') {
+        if (typeof loadState === 'function') loadState(true);
       }
     });
 
