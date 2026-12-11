@@ -4,7 +4,7 @@
 - `ai-gateway-bridge`：思考等级改为模型卡片行内直出下拉（支持 `跟随客户端` / `关闭思考` / `low` ~ `max`），点选自动保存并立即对下一条请求生效，无需重启插件或 CC Switch（同时覆盖 Anthropic 转换模型与 OpenAI 原生透传 `/v1/chat/completions`、`/v1/responses`）
 - `ai-gateway-bridge`：下拉菜单新增丝滑跟随滑块悬停动效、深/浅色主题高对比适配与「默认」精巧标识置顶模型名旁；移除 Tab 悬停背景框并新增底部高亮条平滑滑动切换
 - `ai-gateway-bridge`：Windows 跨平台兼容加固——后台常驻增加 `config.json` 修改时间热重载兜底、`runPythonSqlite` 改用 `stdin` 传参规避 Windows 32KB 环境变量上限、`restartDaemon` 增加端口释放等待防 `EADDRINUSE`
-- 文档：同步更新总仓库 `README.md` 与 `ai-gateway-bridge/README.md` 同事安装配置与日常使用指南
+- 文档：同步更新总仓库 `README.md` 与 `ai-gateway-bridge/README.md` 安装配置与日常使用指南
 
 ## v1.5.2 (2026-12-10)
 - `ai-gateway-bridge`：模型列表新增 `上下文 · 推理 · 图片` 能力标签（支持按 `推理` / `图片` / `1M` / `256K` 等关键词搜索筛选），默认模型在模型列表与「接入 AGY」下拉框中自动置顶第一位
