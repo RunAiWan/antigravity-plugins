@@ -185,6 +185,7 @@
     .gen-btn.is-loading::before {
       content: "";
       display: inline-block;
+      box-sizing: border-box;
       width: 10px;
       height: 10px;
       border: 1.6px solid currentColor;
@@ -1898,8 +1899,13 @@
       position: absolute;
       top: 6px;
       right: 6px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
       padding: 3px 8px;
       font-size: 11.5px;
+      line-height: 1.35;
       border-radius: var(--gb-radius-sm);
       background: var(--gb-purple);
       color: #fff;
@@ -1909,7 +1915,7 @@
       transition: background-color 0.2s var(--gb-ease);
     }
     .gen-btn:hover:not(:disabled) { background: var(--gb-purple-hover); }
-    .gen-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .gen-btn:disabled:not(.is-loading) { opacity: 0.45; cursor: not-allowed; }
     #btnAiResolveConflicts, #btnPanelAiResolve, #btnRunMr {
       background: var(--gb-purple);
       color: #fff;
@@ -3593,7 +3599,7 @@
           <button type="button" class="btn btn-xs hidden" id="btnDiffBackToOrigin" title="返回最初打开的工作区改动对比">↩ 返回当前改动</button>
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
-          <button type="button" class="btn btn-xs" id="btnDiffOpenEditor" title="在编辑器中打开并定位到当前修改行">↗ 打开并定位</button>
+          <button type="button" class="btn btn-xs" id="btnDiffOpenEditor" title="在 IDE 中打开并定位到当前行">↗ 打开并定位</button>
           <button type="button" class="btn btn-xs" id="btnCloseDiffCompare">✕</button>
         </div>
       </div>
@@ -3603,7 +3609,7 @@
           <button type="button" class="btn btn-xs" id="btnDiffModeUnified">仅看 Diff</button>
           <button type="button" class="btn btn-xs hidden" id="btnDiffConflictView">切换：Ours vs Theirs</button>
           <span class="gb-diff-sep"></span>
-          <button type="button" class="btn btn-xs gb-diff-toggle is-on" id="btnDiffToggleBlame" title="开启/关闭行级 Git Blame 内联标注与详情卡片">Blame</button>
+          <button type="button" class="btn btn-xs gb-diff-toggle is-on" id="btnDiffToggleBlame" title="开启/关闭行级 Git Blame（点击代码行显示，悬停或点击标注查看详情）">Blame</button>
           <button type="button" class="btn btn-xs gb-diff-toggle" id="btnDiffToggleHistory" title="展开/收起该文件的 Git 提交历史时间线">历史记录</button>
           <button type="button" class="btn btn-xs gb-diff-toggle" id="btnDiffToggleFind" title="在当前文件中查找 (Cmd/Ctrl + F)">查找</button>
           <span class="gb-diff-sep"></span>
@@ -4584,12 +4590,12 @@
       if (isStagedGroup) {
         rightBtns = `
           <button class="btn btn-xs" data-act="compare-file" ${openAttrs} data-tip="打开大窗口双栏对比">对比</button>
-          <button class="btn btn-xs" data-act="open-file" ${openAttrs} data-tip="打开文件并定位到修改位置">↗</button>
+          <button class="btn btn-xs" data-act="open-file" ${openAttrs} data-tip="在 IDE 中打开文件并定位到修改位置">↗</button>
           <button class="btn btn-xs" data-act="unstage-file" ${wsAttr} data-file="${escapeHtml(f.file)}" data-tip="取消暂存">−</button>`;
       } else if (code === 'C') {
         rightBtns = `
           <button class="btn btn-xs" data-act="compare-file" ${openAttrs} data-tip="打开大窗口双栏对比">对比</button>
-          <button class="btn btn-xs" data-act="open-file" ${openAttrs} data-tip="打开文件并定位到冲突位置（右键可选我的/他们的版本）">↗</button>
+          <button class="btn btn-xs" data-act="open-file" ${openAttrs} data-tip="在 IDE 中打开文件并定位到冲突位置（右键可选我的/他们的版本）">↗</button>
           <button class="btn btn-xs" data-act="stage-file" ${wsAttr} data-file="${escapeHtml(f.file)}" data-tip="标记为已解决并暂存">+</button>`;
       } else if (isConfirmDiscard) {
         const confirmLabel = f.resolvedConflict ? '确认恢复冲突' : '确认撤销';
@@ -4600,7 +4606,7 @@
         const discardTip = f.isUntracked ? '删除未跟踪新文件' : (f.resolvedConflict ? '恢复到原始合并冲突状态' : '撤销此文件更改');
         rightBtns = `
           <button class="btn btn-xs" data-act="compare-file" ${openAttrs} data-tip="打开大窗口双栏对比">对比</button>
-          <button class="btn btn-xs" data-act="open-file" ${openAttrs} data-tip="打开文件并定位到修改位置">↗</button>
+          <button class="btn btn-xs" data-act="open-file" ${openAttrs} data-tip="在 IDE 中打开文件并定位到修改位置">↗</button>
           <button class="btn btn-xs btn-danger" data-act="ask-discard" ${wsAttr} data-file="${escapeHtml(f.file)}" data-tip="${discardTip}">↺</button>
           <button class="btn btn-xs" data-act="stage-file" ${wsAttr} data-file="${escapeHtml(f.file)}" data-tip="暂存更改">+</button>`;
       }
@@ -5029,7 +5035,7 @@
                       ${f.dir ? `<span class="file-dir">${escapeHtml(f.dir)}</span>` : ''}
                     </div>
                     <div class="file-right">
-                      <button class="btn btn-xs" data-act="open-file" ${wsAttr} data-hash="${escapeHtml(c.hash)}" data-file="${escapeHtml(f.file)}" data-tip="打开文件并定位到修改位置">↗</button>
+                      <button class="btn btn-xs" data-act="open-file" ${wsAttr} data-hash="${escapeHtml(c.hash)}" data-file="${escapeHtml(f.file)}" data-tip="在 IDE 中打开文件并定位到修改位置">↗</button>
                       <span class="status-letter st-${escapeHtml(f.status)}">${escapeHtml(f.status)}</span>
                     </div>
                   </div>
@@ -7040,9 +7046,30 @@
       return Number.isFinite(n) && n > 0 ? n : 0;
     }
 
-    async function openFileInApp(relPath, baseRoot = '', line = 0) {
-      const root = baseRoot || state.repo?.repoRoot || '';
+    async function openFileInApp(relPath, baseRoot = '', line = 0, opts = {}) {
+      const root = baseRoot || state.activeWorkspace || state.repo?.repoRoot || '';
       if (!root || !relPath) return showToast('无法定位文件路径', 'err');
+      const targetLine = Number(line) > 0 ? Math.floor(Number(line)) : 0;
+      const ideId = opts?.ideId || localStorage.getItem('gb_preferred_ide') || '';
+      try {
+        const res = await apiPost('/api/open-file-ide', {
+          workspace: root,
+          file: relPath,
+          line: targetLine,
+          ideId,
+        });
+        if (res?.ok) {
+          if (opts?.ideId) localStorage.setItem('gb_preferred_ide', opts.ideId);
+          showToast(res.message || '已在 IDE 中打开', 'ok');
+          return;
+        }
+        if (!res?.noIde) {
+          showToast(res?.error || '在 IDE 中打开文件失败', 'err');
+          return;
+        }
+      } catch {}
+
+      // 未检测到外部 IDE 时，回退到客户端内置文件面板
       const cleanRoot = normalizeWsPath(root, false);
       const cleanRel = String(relPath).replace(/\\/g, '/').replace(/^\/+/, '');
       const absPath = `${cleanRoot}/${cleanRel}`;
@@ -7052,7 +7079,6 @@
         .map((seg, i) => (i === 0 && isWinAbs ? seg : encodeURIComponent(seg)))
         .join('/');
       const baseUri = isWinAbs ? `file:///${encoded}` : `file://${encoded}`;
-      const targetLine = Number(line) > 0 ? Math.floor(Number(line)) : 0;
       const uriWithLine = targetLine > 0 ? `${baseUri}#L${targetLine}` : baseUri;
       if (window.sidecar?.ui?.toggleAuxPane) {
         try {
@@ -7066,29 +7092,30 @@
           }
         }
       } else {
-        showToast('请在 Antigravity 客户端中打开文件', 'err');
+        showToast('未检测到已安装的 IDE', 'err');
       }
     }
 
-    async function openFileAtFirstChange({ file, workspace, staged = false, untracked = false, conflict = false, hash = '' }) {
+    async function openFileAtFirstChange({ file, workspace, staged = false, untracked = false, conflict = false, hash = '', ideId = '' }) {
       const ws = workspace || state.activeWorkspace;
+      const opts = ideId ? { ideId } : {};
       if (hash) {
         const cfKey = `${ws}:${hash}:${file}`;
         const cached = state.commitFileDiffCache?.[cfKey];
         const line = parseFirstDiffLine(cached);
-        if (line > 0) return openFileInApp(file, ws, line);
+        if (line > 0) return openFileInApp(file, ws, line, opts);
       }
       const diffKey = `${ws}:${staged ? 1 : 0}:${file}`;
       if (state.diffCache?.[diffKey]) {
         const line = parseFirstDiffLine(state.diffCache[diffKey]);
-        if (line > 0) return openFileInApp(file, ws, line);
+        if (line > 0) return openFileInApp(file, ws, line, opts);
       }
       let line = 0;
       try {
         const res = await apiGet(`/api/file-change-line?workspace=${encodeURIComponent(ws)}&file=${encodeURIComponent(file)}&staged=${staged ? '1' : '0'}&untracked=${untracked ? '1' : '0'}&conflict=${conflict ? '1' : '0'}`);
         if (res?.ok && res.line > 0) line = res.line;
       } catch {}
-      return openFileInApp(file, ws, line);
+      return openFileInApp(file, ws, line, opts);
     }
 
     const diffCompareCtrl = (function initDiffCompareModal() {
@@ -7159,8 +7186,6 @@
       let blameLoadSeq = 0;
       let selectedRowIdx = -1;
       let selectedSide = 'right';
-      let hoveredRowIdx = -1;
-      let hoveredSide = 'right';
       let popoverHideTimer = null;
       let popoverHoverTimer = null;
       let popoverPinned = false;
@@ -7219,8 +7244,7 @@
         return palette[Math.abs(h) % palette.length];
       }
 
-      function authorInitial(name, isSelf) {
-        if (isSelf) return '你';
+      function authorInitial(name) {
         const s = String(name || '?').trim();
         return s ? s[0].toUpperCase() : '?';
       }
@@ -7406,10 +7430,6 @@
         if (target?.el) {
           target.el.classList.add('is-hunk-focus');
           scrollRowIntoView(target.el, instant);
-          if (typeof target.idx === 'number') {
-            selectedRowIdx = target.idx;
-            selectedSide = 'right';
-          }
         }
         if (hunkCounterEl) hunkCounterEl.textContent = `第 ${hunkIdx + 1} / ${hunkLines.length} 处改动`;
         updateMinimapViewport();
@@ -7891,14 +7911,12 @@
 
         const blame = getBlameForSide(useSide);
         if (!blame || !blame.lines) {
-          if (useSide === 'left' && !currentBlameLeft) {
-            const mySeq = blameLoadSeq;
-            fetchBlameForSide('left', mySeq).then((b) => {
-              if (b && mySeq === blameLoadSeq && (selectedRowIdx === rowIdx || hoveredRowIdx === rowIdx)) {
-                renderInlineBlameOnRow(rowIdx, 'left', kind);
-              }
-            });
-          }
+          const mySeq = blameLoadSeq;
+          fetchBlameForSide(useSide, mySeq).then((b) => {
+            if (b && mySeq === blameLoadSeq && selectedRowIdx === rowIdx) {
+              renderInlineBlameOnRow(rowIdx, useSide, 'selected');
+            }
+          });
           return;
         }
 
@@ -7914,14 +7932,9 @@
         const codeEl = cell?.querySelector('.gb-sbs-code');
         if (!cell || !codeEl) return;
 
-        if (kind === 'hover') {
-          if (cell.querySelector('.gb-inline-blame[data-kind="selected"]')) return;
-          clearInlineBlameEls('hover');
-        } else {
-          clearInlineBlameEls('all');
-        }
+        clearInlineBlameEls('all');
 
-        const authorLabel = meta.isSelf ? '你' : (meta.author || 'Unknown');
+        const authorLabel = meta.author || 'Unknown';
         const relTime = meta.uncommitted ? '未提交' : formatRelativeZh(meta.authorTime);
         const summaryText = meta.uncommitted ? '未提交的更改' : (meta.summary || '');
         const span = document.createElement('span');
@@ -8001,10 +8014,10 @@
       function renderBlamePopoverContent(meta, detail, side, fileForBlame) {
         if (!blamePopover) return;
         const isUncommitted = Boolean(meta.uncommitted);
-        const authorName = meta.isSelf ? '你' : (detail?.author || meta.author || 'Unknown');
-        const rawAuthor = detail?.author || meta.author || '';
+        const rawAuthor = detail?.author || meta.author || 'Unknown';
+        const authorName = rawAuthor;
         const avatarBg = authorAvatarColor(rawAuthor, meta.isSelf);
-        const avatarTxt = authorInitial(rawAuthor, meta.isSelf);
+        const avatarTxt = authorInitial(rawAuthor);
         const relTime = isUncommitted ? '未提交的更改' : formatRelativeZh(detail?.authorTime || meta.authorTime);
         const absTime = isUncommitted ? '' : formatExactTime(detail?.authorTime || meta.authorTime);
         const shortHash = detail?.shortHash || meta.shortHash || '';
@@ -8237,7 +8250,7 @@
         } else {
           for (const item of historyItems) {
             const isAct = Boolean(ctx?.customCompare && activeHistoryHash === item.hash);
-            const authorLabel = item.isSelf ? '你' : item.author;
+            const authorLabel = item.author || 'Unknown';
             parts.push(`
               <div class="gb-hist-item ${isAct ? 'is-active' : ''}" data-hash="${escapeHtml(item.hash)}" data-parent="${escapeHtml(item.parentHash || '')}" data-file="${escapeHtml(item.fileAtCommit || ctx?.file || '')}">
                 <div class="gb-hist-subj" title="${escapeHtml(item.subject)}">${escapeHtml(item.subject || '(无提交说明)')}</div>
@@ -8681,7 +8694,7 @@
         }
       }
 
-      // 代码区统一事件委托（行点击选中、行悬停 Blame、悬停/点击 Blame 弹卡、按块撤销）
+      // 代码区统一事件委托（点击代码行显示 Blame、悬停/点击 Blame 弹详情卡、按块撤销）
       bodyEl?.addEventListener('click', (e) => {
         const revertBtn = e.target.closest('.gb-hunk-revert-btn');
         if (revertBtn) {
@@ -8706,6 +8719,7 @@
         if (rowEl && cell) {
           const rowIdx = Number.parseInt(rowEl.dataset.rowIdx || '-1', 10);
           if (rowIdx >= 0) {
+            hideBlamePopover(true);
             bodyEl.querySelectorAll('.is-line-selected').forEach((el) => el.classList.remove('is-line-selected'));
             rowEl.classList.add('is-line-selected');
             selectedRowIdx = rowIdx;
@@ -8730,20 +8744,6 @@
               false
             );
           }, 550);
-          return;
-        }
-        const cell = e.target.closest('.gb-sbs-cell');
-        const rowEl = cell?.closest('.gb-sbs-row');
-        if (rowEl && cell) {
-          const rowIdx = Number.parseInt(rowEl.dataset.rowIdx || '-1', 10);
-          const side = cell.dataset.side || 'right';
-          if (rowIdx >= 0 && (rowIdx !== hoveredRowIdx || side !== hoveredSide)) {
-            hoveredRowIdx = rowIdx;
-            hoveredSide = side;
-            if (rowIdx !== selectedRowIdx) {
-              renderInlineBlameOnRow(rowIdx, side, 'hover');
-            }
-          }
         }
       });
 
@@ -8756,8 +8756,6 @@
       });
 
       bodyEl?.addEventListener('mouseleave', () => {
-        hoveredRowIdx = -1;
-        clearInlineBlameEls('hover');
         clearTimeout(popoverHoverTimer);
         scheduleHideBlamePopover();
       });
@@ -9254,7 +9252,8 @@
       btnNext?.addEventListener('click', () => focusHunk(hunkIdx + 1));
       $('btnDiffOpenEditor')?.addEventListener('click', () => {
         if (!ctx) return;
-        const line = hunkLines[hunkIdx]?.line || ctx.data?.firstLine || 1;
+        const selRow = selectedRowIdx >= 0 ? currentRows[selectedRowIdx] : null;
+        const line = selRow?.rightNo || selRow?.leftNo || hunkLines[hunkIdx]?.line || ctx.data?.firstLine || 1;
         if (isStandaloneCompare) {
           try {
             window.parent.postMessage({
@@ -10599,7 +10598,7 @@
         const isUntracked = row.dataset.untracked === '1';
         if (!file) return;
 
-        ctxTarget = { file, isConflict, isStaged, isUntracked };
+        ctxTarget = { file, isConflict, isStaged, isUntracked, anchorEl: row };
 
         const items = [];
         if (isConflict) {
@@ -10607,13 +10606,16 @@
           items.push(`<button class="ctx-item" data-ctx="resolve-theirs"><span>使用“他们的”版本解决</span><span class="ctx-sub">接受传入更改</span></button>`);
           items.push('<div class="ctx-sep"></div>');
           items.push(`<button class="ctx-item" data-ctx="stage"><span>标记为已解决并暂存</span></button>`);
-          items.push(`<button class="ctx-item" data-ctx="open"><span>在编辑器中打开</span></button>`);
+          items.push(`<button class="ctx-item" data-ctx="open"><span>在 IDE 中打开</span></button>`);
+          items.push(`<button class="ctx-item" data-ctx="open-choose-ide"><span>选择 IDE 打开…</span></button>`);
         } else if (isStaged) {
           items.push(`<button class="ctx-item" data-ctx="unstage"><span>取消暂存</span></button>`);
-          items.push(`<button class="ctx-item" data-ctx="open"><span>在编辑器中打开</span></button>`);
+          items.push(`<button class="ctx-item" data-ctx="open"><span>在 IDE 中打开</span></button>`);
+          items.push(`<button class="ctx-item" data-ctx="open-choose-ide"><span>选择 IDE 打开…</span></button>`);
         } else {
           items.push(`<button class="ctx-item" data-ctx="stage"><span>暂存更改</span></button>`);
-          items.push(`<button class="ctx-item" data-ctx="open"><span>在编辑器中打开</span></button>`);
+          items.push(`<button class="ctx-item" data-ctx="open"><span>在 IDE 中打开</span></button>`);
+          items.push(`<button class="ctx-item" data-ctx="open-choose-ide"><span>选择 IDE 打开…</span></button>`);
           items.push('<div class="ctx-sep"></div>');
           items.push(`<button class="ctx-item danger" data-ctx="discard"><span>${isUntracked ? '删除未跟踪文件' : '撤销此文件更改'}</span></button>`);
         }
@@ -10633,7 +10635,7 @@
         const btn = e.target.closest('.ctx-item');
         if (!btn || !ctxTarget) return;
         const act = btn.dataset.ctx;
-        const { file, isUntracked } = ctxTarget;
+        const { file, isUntracked, isStaged, isConflict, anchorEl } = ctxTarget;
         if (act === 'discard' && !btn.classList.contains('is-confirming')) {
           btn.classList.add('is-confirming');
           const span = btn.querySelector('span');
@@ -10647,7 +10649,11 @@
         } else if (act === 'resolve-theirs') {
           await resolveConflictSide(file, 'theirs');
         } else if (act === 'open') {
-          openFileInApp(file);
+          openFileAtFirstChange({ file, workspace: state.activeWorkspace, staged: isStaged, untracked: isUntracked, conflict: isConflict });
+        } else if (act === 'open-choose-ide') {
+          if (window.__gbShowFileIdePicker) {
+            window.__gbShowFileIdePicker(anchorEl || btn, { file, workspace: state.activeWorkspace, staged: isStaged, untracked: isUntracked, conflict: isConflict });
+          }
         } else if (act === 'stage' || act === 'unstage') {
           const res = await apiPost('/api/stage', { workspace: state.activeWorkspace, action: act, file });
           if (res?.state) {
@@ -10688,10 +10694,12 @@
 
       let cachedIdes = null;
       let targetPath = '';
+      let targetFileReq = null;
 
       function hideIdeMenu() {
         ideMenu.classList.add('hidden');
         targetPath = '';
+        targetFileReq = null;
       }
 
       async function loadIdes() {
@@ -10704,14 +10712,7 @@
         return [];
       }
 
-      async function showIdePicker(anchorEl, dirPath) {
-        const wsPath = String(dirPath || state.activeWorkspace || '').trim();
-        if (!wsPath) return showToast('当前工作区路径为空', 'err');
-        if (!ideMenu.classList.contains('hidden') && targetPath === wsPath) {
-          hideIdeMenu();
-          return;
-        }
-        targetPath = wsPath;
+      async function openIdeMenuAt(anchorEl, onReady) {
         const ides = await loadIdes();
         if (!ides.length) {
           hideIdeMenu();
@@ -10733,17 +10734,43 @@
           : Math.max(pad, rect.top - menuRect.height - 4);
         ideMenu.style.left = `${left}px`;
         ideMenu.style.top = `${top}px`;
+        if (onReady) onReady();
+      }
+
+      async function showIdePicker(anchorEl, dirPath) {
+        const wsPath = String(dirPath || state.activeWorkspace || '').trim();
+        if (!wsPath) return showToast('当前工作区路径为空', 'err');
+        if (!ideMenu.classList.contains('hidden') && !targetFileReq && targetPath === wsPath) {
+          hideIdeMenu();
+          return;
+        }
+        targetFileReq = null;
+        targetPath = wsPath;
+        await openIdeMenuAt(anchorEl);
+      }
+
+      async function showFileIdePicker(anchorEl, fileReq) {
+        if (!fileReq?.file) return showToast('无法定位文件路径', 'err');
+        targetPath = '';
+        targetFileReq = fileReq;
+        await openIdeMenuAt(anchorEl);
       }
 
       window.__gbShowIdePicker = showIdePicker;
+      window.__gbShowFileIdePicker = showFileIdePicker;
 
       ideMenu.addEventListener('click', async (e) => {
         const btn = e.target.closest('.ctx-item');
-        if (!btn || !targetPath) return;
+        if (!btn || (!targetPath && !targetFileReq)) return;
         const ideId = btn.dataset.ideId || '';
         const wsPath = targetPath;
+        const fileReq = targetFileReq;
         hideIdeMenu();
         if (ideId) localStorage.setItem('gb_preferred_ide', ideId);
+        if (fileReq) {
+          await openFileAtFirstChange({ ...fileReq, ideId });
+          return;
+        }
         try {
           const res = await apiPost('/api/worktree/open', {
             worktreePath: wsPath,

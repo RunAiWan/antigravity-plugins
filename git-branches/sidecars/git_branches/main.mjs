@@ -2099,6 +2099,114 @@ function detectInstalledIdes() {
   return found;
 }
 
+function openFileInIde(workspacePath, relFile, line = 0, ideId = '') {
+  return new Promise((resolveOpen, rejectOpen) => {
+    if (!workspacePath || !existsSync(workspacePath)) {
+      return rejectOpen(new Error('工作区目录不存在'));
+    }
+    const cleanRel = String(relFile || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!cleanRel) return rejectOpen(new Error('未指定文件'));
+    const rootAbs = resolve(workspacePath);
+    const absFile = resolve(rootAbs, cleanRel);
+    const relCheck = relative(rootAbs, absFile);
+    if (relCheck.startsWith('..') || isAbsolute(relCheck)) {
+      return rejectOpen(new Error('非法文件路径'));
+    }
+    if (!existsSync(absFile)) {
+      return rejectOpen(new Error('文件不存在或已被删除'));
+    }
+    const ides = detectInstalledIdes();
+    if (!ides.length) {
+      const err = new Error('未检测到已安装的 IDE');
+      err.code = 'NO_IDE';
+      return rejectOpen(err);
+    }
+    const chosen = (ideId && ides.find((i) => i.id === ideId)) || ides[0];
+    const targetLine = Number(line) > 0 ? Math.floor(Number(line)) : 0;
+    const isVscodeFamily = ['antigravity-ide', 'antigravity-code', 'antigravity', 'cursor', 'vscode', 'vscode-insiders', 'trae', 'windsurf', 'kiro'].includes(chosen.id);
+    const isJetbrains = ['webstorm', 'idea', 'pycharm', 'goland'].includes(chosen.id);
+    const isColonLine = chosen.id === 'sublime' || chosen.id === 'zed';
+    const fileWithLine = targetLine > 0 ? `${absFile}:${targetLine}` : absFile;
+    const okPayload = {
+      ideId: chosen.id,
+      ideName: chosen.name,
+      message: `已在 ${chosen.name} 中打开`,
+    };
+
+    if (process.platform === 'darwin') {
+      const cleanEnv = {
+        HOME: homedir(),
+        PATH: '/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin',
+        USER: process.env.USER || '',
+        LOGNAME: process.env.LOGNAME || process.env.USER || '',
+        TMPDIR: process.env.TMPDIR || '/tmp',
+      };
+      if (chosen.cliPath && isVscodeFamily) {
+        const cliArgs = targetLine > 0 ? [rootAbs, '-g', fileWithLine] : [rootAbs, absFile];
+        execFile(chosen.cliPath, cliArgs, { env: cleanEnv, timeout: 15000 }, (err) => {
+          if (err) {
+            execFile('/usr/bin/open', ['-a', chosen.path, rootAbs, absFile], { env: cleanEnv }, (openErr) =>
+              (openErr ? rejectOpen(openErr) : resolveOpen(okPayload)));
+          } else {
+            resolveOpen(okPayload);
+          }
+        });
+        return;
+      }
+      if (chosen.cliPath && isColonLine) {
+        execFile(chosen.cliPath, [rootAbs, fileWithLine], { env: cleanEnv, timeout: 15000 }, (err) => (err ? rejectOpen(err) : resolveOpen(okPayload)));
+        return;
+      }
+      if (isJetbrains) {
+        const jbArgs = targetLine > 0
+          ? ['-a', chosen.path, '--args', rootAbs, '--line', String(targetLine), absFile]
+          : ['-a', chosen.path, '--args', rootAbs, absFile];
+        execFile('/usr/bin/open', jbArgs, { env: cleanEnv }, (err) =>
+          (err ? rejectOpen(err) : resolveOpen(okPayload)));
+        return;
+      }
+      execFile('/usr/bin/open', ['-a', chosen.path, rootAbs, absFile], { env: cleanEnv }, (err) => (err ? rejectOpen(err) : resolveOpen(okPayload)));
+      return;
+    }
+
+    const cliArgs = isVscodeFamily
+      ? (targetLine > 0 ? [rootAbs, '-g', fileWithLine] : [rootAbs, absFile])
+      : isJetbrains
+        ? (targetLine > 0 ? [rootAbs, '--line', String(targetLine), absFile] : [rootAbs, absFile])
+        : isColonLine
+          ? [rootAbs, fileWithLine]
+          : [rootAbs, absFile];
+
+    if (process.platform === 'win32') {
+      let settled = false;
+      const done = (payload) => {
+        if (!settled) {
+          settled = true;
+          resolveOpen(payload);
+        }
+      };
+      const quoted = cliArgs.map((a) => `"${String(a).replace(/"/g, '\\"')}"`).join(' ');
+      const child = /\.(cmd|bat)$/i.test(chosen.path)
+        ? spawn('cmd.exe', ['/d', '/s', '/c', `"${chosen.path}" ${quoted}`], { detached: true, stdio: 'ignore', windowsHide: true })
+        : spawn(chosen.path, cliArgs, { detached: true, stdio: 'ignore', windowsHide: true });
+      child.on('error', (err) => {
+        if (!settled) {
+          settled = true;
+          rejectOpen(err);
+        }
+      });
+      child.unref();
+      setTimeout(() => done(okPayload), 180);
+      return;
+    }
+
+    const child = spawn(chosen.path, cliArgs, { detached: true, stdio: 'ignore' });
+    child.on('error', (err) => rejectOpen(err));
+    child.unref();
+    setTimeout(() => resolveOpen(okPayload), 180);
+  });
+}
+
 function openWorktreeTarget(worktreePath, target = 'finder', ideId = '') {
   return new Promise((resolveOpen, rejectOpen) => {
     if (!worktreePath || !existsSync(worktreePath)) {
@@ -3587,7 +3695,7 @@ function parsePorcelainBlame(stdout, currentUser) {
       if (curHash && curFinalLine > 0) {
         if (!commits[curHash] && meta) {
           const isUncommitted = /^0+$/.test(curHash);
-          const author = isUncommitted ? (currentUser?.name || '你') : (meta.author || 'Unknown');
+          const author = isUncommitted ? (currentUser?.name || 'Unknown') : (meta.author || 'Unknown');
           const authorMail = isUncommitted ? (currentUser?.email || '') : (meta.authorMail || '');
           commits[curHash] = {
             hash: curHash,
@@ -6351,6 +6459,19 @@ app.api('/api/worktree/open', async (data) => {
     return { ok: true, message };
   } catch (err) {
     return { ok: false, error: err.message };
+  }
+}, 'POST');
+
+app.api('/api/open-file-ide', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    const file = String(data.file || '').trim();
+    const line = Number(data.line) || 0;
+    const ideId = String(data.ideId || '').trim();
+    const res = await openFileInIde(repoRoot, file, line, ideId);
+    return { ok: true, ...res };
+  } catch (err) {
+    return { ok: false, noIde: err?.code === 'NO_IDE', error: err.message };
   }
 }, 'POST');
 
