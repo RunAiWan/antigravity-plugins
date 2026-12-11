@@ -4,6 +4,30 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Git 分支</title>
+  <script>
+    (function () {
+      try {
+        var sp = new URLSearchParams(location.search);
+        if (sp.get('compare') !== '1') return;
+        var root = document.documentElement;
+        root.classList.add('gb-compare-standalone');
+        var bg = sp.get('bg');
+        var fg = sp.get('fg');
+        if (bg) root.style.setProperty('--gb-bg', bg);
+        if (fg) root.style.setProperty('--gb-fg', fg);
+        var isLight = false;
+        if (bg) {
+          var m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+          if (m) isLight = (Number(m[1]) * 299 + Number(m[2]) * 587 + Number(m[3]) * 114) / 1000 > 140;
+          else if (/^#([0-9a-f]{6})$/i.test(bg)) {
+            var h = bg.slice(1);
+            isLight = (parseInt(h.slice(0, 2), 16) * 299 + parseInt(h.slice(2, 4), 16) * 587 + parseInt(h.slice(4, 6), 16) * 114) / 1000 > 140;
+          }
+        }
+        root.classList.toggle('gb-compare-light', isLight);
+      } catch (e) {}
+    })();
+  </script>
   <script src="/preload.js"></script>
   <style>
     :root {
@@ -468,15 +492,30 @@
     #diffCompareModal {
       padding: 0;
     }
+    html.gb-compare-standalone,
+    html.gb-compare-standalone body {
+      background: #181818;
+      color-scheme: dark;
+      overflow: hidden;
+    }
+    html.gb-compare-standalone.gb-compare-light,
+    html.gb-compare-standalone.gb-compare-light body {
+      background: #F8F8F8;
+      color-scheme: light;
+    }
+    html.gb-compare-standalone .app,
+    html.gb-compare-standalone #subreposDock,
     body.gb-compare-standalone .app,
     body.gb-compare-standalone #subreposDock {
       display: none !important;
     }
+    html.gb-compare-standalone #diffCompareModal,
     body.gb-compare-standalone #diffCompareModal {
       background: transparent;
       backdrop-filter: none;
       transition: none;
     }
+    html.gb-compare-standalone .gb-diff-modal,
     body.gb-compare-standalone .gb-diff-modal {
       transition: none;
       transform: none;
@@ -573,6 +612,9 @@
     .gb-diff-body.unified {
       border-radius: var(--gb-radius-sm);
       padding: 6px 0;
+    }
+    .gb-sbs-chunk {
+      contain: layout style;
     }
     .gb-sbs-row {
       display: grid;
@@ -6387,14 +6429,39 @@
         return rows;
       }
 
-      function focusHunk(nextIdx) {
+      let chunkObserver = null;
+      let ensureChunkRow = null;
+
+      function cleanupChunkObserver() {
+        if (chunkObserver) {
+          try { chunkObserver.disconnect(); } catch {}
+          chunkObserver = null;
+        }
+        ensureChunkRow = null;
+      }
+
+      function focusHunk(nextIdx, { instant = false } = {}) {
         if (!hunkLines.length || !bodyEl) return;
         hunkIdx = ((nextIdx % hunkLines.length) + hunkLines.length) % hunkLines.length;
         bodyEl.querySelectorAll('.is-hunk-focus').forEach((el) => el.classList.remove('is-hunk-focus'));
         const target = hunkLines[hunkIdx];
+        if (target && !target.el && typeof target.idx === 'number' && ensureChunkRow) {
+          target.el = ensureChunkRow(target.idx);
+        }
         if (target?.el) {
           target.el.classList.add('is-hunk-focus');
-          target.el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          if (instant) {
+            if (bodyEl.clientHeight > 0) {
+              const bodyRect = bodyEl.getBoundingClientRect();
+              const targetRect = target.el.getBoundingClientRect();
+              const top = bodyEl.scrollTop + (targetRect.top - bodyRect.top) - Math.max(0, (bodyEl.clientHeight - targetRect.height) / 2);
+              bodyEl.scrollTop = Math.max(0, top);
+            } else {
+              target.el.scrollIntoView({ block: 'center', behavior: 'instant' });
+            }
+          } else {
+            target.el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          }
         }
         if (hunkCounterEl) hunkCounterEl.textContent = `第 ${hunkIdx + 1} / ${hunkLines.length} 处改动`;
       }
@@ -6421,15 +6488,15 @@
         return m ? m[1] : '';
       }
 
-      function createSyntaxHighlighter(ext) {
+      function createSyntaxHighlighter(ext, initState = null) {
         const isSfc = /^(vue|html|htm)$/.test(ext);
         const isPureMarkup = /^(xml|svg|jsx|tsx)$/.test(ext);
         const isMd = /^(md|markdown)$/.test(ext);
         const isHashCmt = /^(py|sh|bash|zsh|yml|yaml|toml|conf|ini|env)$/.test(ext);
-        let section = isSfc ? 'template' : (/^(css|scss|less)$/.test(ext) ? 'style' : (isPureMarkup ? 'template' : 'script'));
-        let blockCmt = null; // '/*' | '<!--'
+        let section = initState?.section ?? (isSfc ? 'template' : (/^(css|scss|less)$/.test(ext) ? 'style' : (isPureMarkup ? 'template' : 'script')));
+        let blockCmt = initState?.blockCmt ?? null; // '/*' | '<!--'
 
-        return function highlightLine(line) {
+        function highlightLine(line) {
           const src = String(line ?? '');
           if (!src) return '';
           const span = (cls, text) => `<span class="${cls}">${escapeHtml(text)}</span>`;
@@ -6627,11 +6694,104 @@
 
           section = nextSection;
           return out;
+        }
+        highlightLine.getState = () => ({ section, blockCmt });
+        highlightLine.setState = (st) => {
+          if (!st) return;
+          section = st.section;
+          blockCmt = st.blockCmt;
         };
+        return highlightLine;
+      }
+
+      function computeChunkEntryStates(rows, ext, chunkSize) {
+        const isSfc = /^(vue|html|htm)$/.test(ext);
+        const isPureMarkup = /^(xml|svg|jsx|tsx)$/.test(ext);
+        const initSec = isSfc ? 'template' : (/^(css|scss|less)$/.test(ext) ? 'style' : (isPureMarkup ? 'template' : 'script'));
+        const stepLine = (st, src) => {
+          if (!src) return;
+          let nextSec = st.section;
+          if (isSfc) {
+            if (/^\s*<script\b/i.test(src) && !/<\/script>/i.test(src)) nextSec = 'script';
+            else if (/^\s*<\/script>/i.test(src)) { st.section = 'template'; nextSec = 'template'; }
+            else if (/^\s*<style\b/i.test(src) && !/<\/style>/i.test(src)) nextSec = 'style';
+            else if (/^\s*<\/style>/i.test(src)) { st.section = 'template'; nextSec = 'template'; }
+          }
+          if (st.blockCmt === '<!--') {
+            if (src.includes('-->')) st.blockCmt = null;
+          } else if (st.blockCmt === '/*') {
+            if (src.includes('*/')) st.blockCmt = null;
+          } else {
+            const isMarkup = (isSfc && st.section === 'template') || isPureMarkup;
+            if (isMarkup) {
+              const openIdx = src.indexOf('<!--');
+              if (openIdx >= 0 && src.indexOf('-->', openIdx + 4) < 0) st.blockCmt = '<!--';
+            } else {
+              const openIdx = src.indexOf('/*');
+              if (openIdx >= 0 && src.indexOf('*/', openIdx + 2) < 0) {
+                const slIdx = src.indexOf('//');
+                if (slIdx < 0 || openIdx < slIdx) st.blockCmt = '/*';
+              }
+            }
+          }
+          st.section = nextSec;
+        };
+        const leftSt = { section: initSec, blockCmt: null };
+        const rightSt = { section: initSec, blockCmt: null };
+        const states = [];
+        for (let i = 0; i < rows.length; i += 1) {
+          if (i % chunkSize === 0) {
+            states.push({
+              left: { section: leftSt.section, blockCmt: leftSt.blockCmt },
+              right: { section: rightSt.section, blockCmt: rightSt.blockCmt },
+            });
+          }
+          const r = rows[i];
+          if (r.kind === 'eq' && leftSt.section === rightSt.section && leftSt.blockCmt === rightSt.blockCmt) {
+            if (r.leftNo !== null) {
+              stepLine(leftSt, r.left);
+              rightSt.section = leftSt.section;
+              rightSt.blockCmt = leftSt.blockCmt;
+            }
+          } else {
+            if (r.leftNo !== null) stepLine(leftSt, r.left);
+            if (r.rightNo !== null) stepLine(rightSt, r.right);
+          }
+        }
+        return states;
+      }
+
+      function renderSbsRowsSlice(rows, startIdx, endIdx, hlLeft, hlRight) {
+        const parts = [];
+        for (let i = startIdx; i < endIdx; i += 1) {
+          const r = rows[i];
+          const leftCls = r.kind === 'del' || r.kind === 'mod' ? 'is-del' : (r.leftNo === null ? 'is-empty' : '');
+          const rightCls = r.kind === 'add' || r.kind === 'mod' ? 'is-add' : (r.rightNo === null ? 'is-empty' : '');
+          let leftHtml = '';
+          let rightHtml = '';
+          if (r.kind === 'eq' && r.leftNo !== null && r.rightNo !== null) {
+            const ls = hlLeft.getState();
+            const rs = hlRight.getState();
+            if (ls.section === rs.section && ls.blockCmt === rs.blockCmt) {
+              leftHtml = hlLeft(r.left);
+              rightHtml = leftHtml;
+              hlRight.setState(hlLeft.getState());
+            } else {
+              leftHtml = hlLeft(r.left);
+              rightHtml = hlRight(r.right);
+            }
+          } else {
+            leftHtml = r.leftNo === null ? '' : hlLeft(r.left);
+            rightHtml = r.rightNo === null ? '' : hlRight(r.right);
+          }
+          parts.push(`<div class="gb-sbs-row" data-row-idx="${i}"><div class="gb-sbs-cell ${leftCls}"><span class="gb-sbs-ln">${r.leftNo ?? ''}</span><span class="gb-sbs-code">${leftHtml}</span></div><div class="gb-sbs-cell ${rightCls}"><span class="gb-sbs-ln">${r.rightNo ?? ''}</span><span class="gb-sbs-code">${rightHtml}</span></div></div>`);
+        }
+        return parts.join('');
       }
 
       function renderCompareBody() {
         if (!ctx?.data || !bodyEl) return;
+        cleanupChunkObserver();
         const d = ctx.data;
         const diffBox = modal?.querySelector('.gb-diff-modal');
         if (diffBox && d.editorSettings) {
@@ -6651,12 +6811,14 @@
         hunkIdx = 0;
 
         if (d.isBinary) {
+          bodyEl.scrollTop = 0;
           bodyEl.innerHTML = '<div class="empty" style="padding:36px">二进制文件，暂不支持文本对比</div>';
           if (hunkCounterEl) hunkCounterEl.textContent = '';
           return;
         }
 
         if (isUnified) {
+          bodyEl.scrollTop = 0;
           bodyEl.innerHTML = renderDiffHtml(d.diff || '（无文本差异）');
           const targets = Array.from(bodyEl.querySelectorAll('.diff-hunk'));
           hunkLines = targets.map((el) => ({ el, line: d.firstLine || 1 }));
@@ -6665,10 +6827,14 @@
         }
 
         const rows = computeSideBySideRows(d.leftText, d.rightText);
+        if (!rows.length) {
+          bodyEl.scrollTop = 0;
+          bodyEl.innerHTML = '<div class="empty" style="padding:36px">文件内容完全一致</div>';
+          if (hunkCounterEl) hunkCounterEl.textContent = '无差异';
+          return;
+        }
+
         const fileExt = getFileExt(ctx.file);
-        const hlLeft = createSyntaxHighlighter(fileExt);
-        const hlRight = createSyntaxHighlighter(fileExt);
-        let html = '';
         let prevChanged = false;
         const hunkFirstRowIndices = [];
         for (let i = 0; i < rows.length; i += 1) {
@@ -6678,30 +6844,110 @@
             hunkFirstRowIndices.push({ idx: i, line: r.rightNo || r.leftNo || 1 });
           }
           prevChanged = isChanged;
-          const leftCls = r.kind === 'del' || r.kind === 'mod' ? 'is-del' : (r.leftNo === null ? 'is-empty' : '');
-          const rightCls = r.kind === 'add' || r.kind === 'mod' ? 'is-add' : (r.rightNo === null ? 'is-empty' : '');
-          html += `<div class="gb-sbs-row" data-row-idx="${i}">
-            <div class="gb-sbs-cell ${leftCls}">
-              <span class="gb-sbs-ln">${r.leftNo ?? ''}</span>
-              <span class="gb-sbs-code">${r.leftNo === null ? '' : hlLeft(r.left)}</span>
-            </div>
-            <div class="gb-sbs-cell ${rightCls}">
-              <span class="gb-sbs-ln">${r.rightNo ?? ''}</span>
-              <span class="gb-sbs-code">${r.rightNo === null ? '' : hlRight(r.right)}</span>
-            </div>
-          </div>`;
+        }
+
+        const CHUNK_SIZE = 60;
+        if (rows.length <= 240) {
+          const hlLeft = createSyntaxHighlighter(fileExt);
+          const hlRight = createSyntaxHighlighter(fileExt);
+          let html = renderSbsRowsSlice(rows, 0, rows.length, hlLeft, hlRight);
+          if (d.truncated) {
+            html += '<div class="diff-line diff-meta" style="padding:8px 12px">文件较大，已截断至前 256 KB 展示</div>';
+          }
+          bodyEl.scrollTop = 0;
+          bodyEl.innerHTML = html;
+          hunkLines = hunkFirstRowIndices
+            .map((h) => ({ idx: h.idx, el: bodyEl.querySelector(`.gb-sbs-row[data-row-idx="${h.idx}"]`), line: h.line }))
+            .filter((h) => h.el);
+          if (hunkLines.length) {
+            focusHunk(0, { instant: true });
+          } else if (hunkCounterEl) {
+            hunkCounterEl.textContent = '无差异';
+          }
+          return;
+        }
+
+        // 大文件分块懒渲染：首屏只渲染改动行附近窗口，其余块随滚动按需高亮，避免数万 DOM 卡顿
+        const chunkCount = Math.ceil(rows.length / CHUNK_SIZE);
+        const chunkStates = computeChunkEntryStates(rows, fileExt, CHUNK_SIZE);
+        const EST_ROW_H = 20;
+        const shellParts = [];
+        for (let c = 0; c < chunkCount; c += 1) {
+          const start = c * CHUNK_SIZE;
+          const len = Math.min(CHUNK_SIZE, rows.length - start);
+          shellParts.push(`<div class="gb-sbs-chunk" data-chunk="${c}" style="min-height:${len * EST_ROW_H}px"></div>`);
         }
         if (d.truncated) {
-          html += '<div class="diff-line diff-meta" style="padding:8px 12px">文件较大，已截断至前 256 KB 展示</div>';
+          shellParts.push('<div class="diff-line diff-meta" style="padding:8px 12px">文件较大，已截断至前 256 KB 展示</div>');
         }
-        bodyEl.innerHTML = html || '<div class="empty" style="padding:36px">文件内容完全一致</div>';
-        hunkLines = hunkFirstRowIndices
-          .map((h) => ({ el: bodyEl.querySelector(`.gb-sbs-row[data-row-idx="${h.idx}"]`), line: h.line }))
-          .filter((h) => h.el);
+        bodyEl.scrollTop = 0;
+        bodyEl.innerHTML = shellParts.join('');
+
+        const chunkEls = Array.from(bodyEl.querySelectorAll('.gb-sbs-chunk'));
+        const materialized = new Uint8Array(chunkCount);
+
+        const materializeChunk = (c, { anchorScroll = false } = {}) => {
+          if (c < 0 || c >= chunkCount || materialized[c]) return;
+          const el = chunkEls[c];
+          if (!el) return;
+          materialized[c] = 1;
+          const start = c * CHUNK_SIZE;
+          const end = Math.min(rows.length, start + CHUNK_SIZE);
+          const st = chunkStates[c];
+          const hlLeft = createSyntaxHighlighter(fileExt, st?.left);
+          const hlRight = createSyntaxHighlighter(fileExt, st?.right);
+          const chunkHtml = renderSbsRowsSlice(rows, start, end, hlLeft, hlRight);
+          if (anchorScroll) {
+            const prevTop = el.offsetTop;
+            const prevH = el.offsetHeight;
+            el.innerHTML = chunkHtml;
+            el.style.minHeight = '';
+            if (prevTop + prevH <= bodyEl.scrollTop + 4) {
+              const delta = el.offsetHeight - prevH;
+              if (delta !== 0) bodyEl.scrollTop += delta;
+            }
+          } else {
+            el.innerHTML = chunkHtml;
+            el.style.minHeight = '';
+          }
+          if (chunkObserver) chunkObserver.unobserve(el);
+        };
+
+        ensureChunkRow = (rowIdx) => {
+          const c = Math.floor(rowIdx / CHUNK_SIZE);
+          materializeChunk(c - 1);
+          materializeChunk(c);
+          materializeChunk(c + 1);
+          return bodyEl.querySelector(`.gb-sbs-row[data-row-idx="${rowIdx}"]`);
+        };
+
+        hunkLines = hunkFirstRowIndices.map((h) => ({ idx: h.idx, el: null, line: h.line }));
         if (hunkLines.length) {
-          requestAnimationFrame(() => focusHunk(0));
-        } else if (hunkCounterEl) {
-          hunkCounterEl.textContent = '无差异';
+          focusHunk(0, { instant: true });
+        } else {
+          materializeChunk(0);
+          materializeChunk(1);
+          materializeChunk(2);
+          if (hunkCounterEl) hunkCounterEl.textContent = '无差异';
+        }
+
+        if (typeof IntersectionObserver !== 'undefined') {
+          chunkObserver = new IntersectionObserver((entries) => {
+            for (const entry of entries) {
+              if (!entry.isIntersecting) continue;
+              const c = Number(entry.target.dataset.chunk);
+              if (Number.isFinite(c) && !materialized[c]) {
+                materializeChunk(c, { anchorScroll: true });
+              }
+            }
+          }, { root: bodyEl, rootMargin: '700px 0px' });
+          for (let c = 0; c < chunkCount; c += 1) {
+            if (!materialized[c] && chunkEls[c]) {
+              chunkObserver.observe(chunkEls[c]);
+            }
+          }
+        } else {
+          for (let c = 0; c < chunkCount; c += 1) materializeChunk(c);
         }
       }
 
@@ -6724,9 +6970,28 @@
           }
         } catch {}
         diffBox.classList.toggle('is-light', isLight);
+        if (isStandaloneCompare) {
+          document.documentElement.classList.toggle('gb-compare-light', isLight);
+        }
+      }
+
+      const isStandaloneCompare = new URLSearchParams(location.search).get('compare') === '1';
+      let openSeq = 0;
+
+      function notifyHostReady(reqId) {
+        if (!isStandaloneCompare) return;
+        requestAnimationFrame(() => {
+          try {
+            window.parent.postMessage({ type: 'gb-compare-ready', reqId }, '*');
+          } catch {}
+        });
       }
 
       async function openCompare(params) {
+        const mySeq = ++openSeq;
+        const reqId = params.reqId;
+        if (params.bg) document.documentElement.style.setProperty('--gb-bg', params.bg);
+        if (params.fg) document.documentElement.style.setProperty('--gb-fg', params.fg);
         syncDiffThemeClass();
         ctx = {
           workspace: params.workspace || state.activeWorkspace,
@@ -6747,24 +7012,45 @@
           btnConflictView.classList.toggle('hidden', !ctx.conflict);
           btnConflictView.textContent = ctx.conflictView === 'ours-theirs' ? '切换：Ours vs 工作区' : '切换：Ours vs Theirs';
         }
-        if (bodyEl) bodyEl.innerHTML = '<div class="empty" style="padding:36px">正在加载文件对比…</div>';
-        if (hunkCounterEl) hunkCounterEl.textContent = '';
-        modal?.classList.remove('hidden');
+
+        const alreadyVisibleInPane = !isStandaloneCompare && modal && !modal.classList.contains('hidden');
+        let slowTimer = null;
+        if (alreadyVisibleInPane) {
+          if (bodyEl) bodyEl.innerHTML = '<div class="empty" style="padding:36px">正在加载文件对比…</div>';
+          if (hunkCounterEl) hunkCounterEl.textContent = '';
+        } else {
+          if (isStandaloneCompare) modal?.classList.remove('hidden');
+          slowTimer = setTimeout(() => {
+            if (mySeq !== openSeq) return;
+            if (bodyEl) bodyEl.innerHTML = '<div class="empty" style="padding:36px">正在加载文件对比…</div>';
+            if (hunkCounterEl) hunkCounterEl.textContent = '';
+            modal?.classList.remove('hidden');
+          }, 260);
+        }
 
         try {
           const res = await apiGet(`/api/file-compare?workspace=${encodeURIComponent(ctx.workspace)}&file=${encodeURIComponent(ctx.file)}&staged=${ctx.staged ? '1' : '0'}&untracked=${ctx.untracked ? '1' : '0'}&conflict=${ctx.conflict ? '1' : '0'}&conflictView=${ctx.conflictView}`);
+          if (mySeq !== openSeq) return;
+          if (slowTimer) { clearTimeout(slowTimer); slowTimer = null; }
           if (!res?.ok) {
             if (bodyEl) bodyEl.innerHTML = `<div class="empty" style="padding:36px">${escapeHtml(res?.error || '加载对比失败')}</div>`;
+            modal?.classList.remove('hidden');
+            notifyHostReady(reqId);
             return;
           }
           ctx.data = res;
+          if (isStandaloneCompare) modal?.classList.remove('hidden');
           renderCompareBody();
+          modal?.classList.remove('hidden');
+          notifyHostReady(reqId);
         } catch (err) {
+          if (mySeq !== openSeq) return;
+          if (slowTimer) { clearTimeout(slowTimer); slowTimer = null; }
           if (bodyEl) bodyEl.innerHTML = `<div class="empty" style="padding:36px">${escapeHtml(err?.message || '加载对比失败')}</div>`;
+          modal?.classList.remove('hidden');
+          notifyHostReady(reqId);
         }
       }
-
-      const isStandaloneCompare = new URLSearchParams(location.search).get('compare') === '1';
 
       function close() {
         if (isStandaloneCompare) {
@@ -6780,19 +7066,27 @@
         }
         try {
           const u = new URL(location.href);
+          const payload = {
+            workspace: params.workspace || state.activeWorkspace || '',
+            file: params.file || '',
+            staged: Boolean(params.staged),
+            untracked: Boolean(params.untracked),
+            conflict: Boolean(params.conflict),
+            conflictView: params.conflictView || 'ours-working',
+          };
           u.searchParams.set('compare', '1');
-          u.searchParams.set('workspace', params.workspace || state.activeWorkspace || '');
-          u.searchParams.set('file', params.file || '');
-          u.searchParams.set('staged', params.staged ? '1' : '0');
-          u.searchParams.set('untracked', params.untracked ? '1' : '0');
-          u.searchParams.set('conflict', params.conflict ? '1' : '0');
-          u.searchParams.set('conflictView', params.conflictView || 'ours-working');
+          u.searchParams.set('workspace', payload.workspace);
+          u.searchParams.set('file', payload.file);
+          u.searchParams.set('staged', payload.staged ? '1' : '0');
+          u.searchParams.set('untracked', payload.untracked ? '1' : '0');
+          u.searchParams.set('conflict', payload.conflict ? '1' : '0');
+          u.searchParams.set('conflictView', payload.conflictView);
           const cs = getComputedStyle(document.documentElement);
           const bg = cs.getPropertyValue('--gb-bg').trim();
           const fg = cs.getPropertyValue('--gb-fg').trim();
-          if (bg) u.searchParams.set('bg', bg);
-          if (fg) u.searchParams.set('fg', fg);
-          const res = await apiPost('/api/compare/open-host', { compareUrl: u.toString() });
+          if (bg) { u.searchParams.set('bg', bg); payload.bg = bg; }
+          if (fg) { u.searchParams.set('fg', fg); payload.fg = fg; }
+          const res = await apiPost('/api/compare/open-host', { compareUrl: u.toString(), params: payload });
           if (res?.ok) return;
         } catch {}
         return openCompare(params);
@@ -7870,43 +8164,47 @@
       }
     }
 
-    // 直接监听原生 workspace-change（绕过 preload 去重过滤），确保切回主分支会话时面板立即同步
-    window.addEventListener('message', (event) => {
-      if (event.data?.type === 'workspace-change') {
-        const nextUris = event.data?.payload?.workspaceUris;
-        if (Array.isArray(nextUris)) {
-          syncFromHostWorkspaces(nextUris);
-        }
-      }
-    });
+    const isStandaloneComparePage = new URLSearchParams(location.search).get('compare') === '1';
 
-    // 如果刚从工作树新建/切入会话跳转过来，保持停留在「工作树」标签
-    const initPendingTab = consumePendingTab();
-    if (initPendingTab && ['local', 'remote', 'worktrees', 'changes', 'stash', 'commits'].includes(initPendingTab)) {
-      switchTab(initPendingTab);
+    if (!isStandaloneComparePage) {
+      // 直接监听原生 workspace-change（绕过 preload 去重过滤），确保切回主分支会话时面板立即同步
+      window.addEventListener('message', (event) => {
+        if (event.data?.type === 'workspace-change') {
+          const nextUris = event.data?.payload?.workspaceUris;
+          if (Array.isArray(nextUris)) {
+            syncFromHostWorkspaces(nextUris);
+          }
+        }
+      });
+
+      // 如果刚从工作树新建/切入会话跳转过来，保持停留在「工作树」标签
+      const initPendingTab = consumePendingTab();
+      if (initPendingTab && ['local', 'remote', 'worktrees', 'changes', 'stash', 'commits'].includes(initPendingTab)) {
+        switchTab(initPendingTab);
+      }
+
+      // Subscribe to Antigravity workspace changes
+      window.sidecar.onWorkspaceChange((uris) => {
+        syncFromHostWorkspaces(uris);
+      });
+
+      // Auto-refresh: single adaptive ETag polling (Windows 10s / macOS 3s) + throttled refresh on window focus / tab visible
+      setInterval(() => loadState(true), isWinPlatform() ? 10000 : 3000);
+      window.addEventListener('focus', () => {
+        if (Date.now() - state.lastLoadAt >= 2000) loadState(true);
+      });
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          const primary = state.workspaces[0] || '';
+          const isViewingSub = state.subRepos.some((s) => normalizeWsPath(s.path) === normalizeWsPath(state.activeWorkspace));
+          if (primary && !isViewingSub && normalizeWsPath(primary) !== normalizeWsPath(state.activeWorkspace)) {
+            syncFromHostWorkspaces(state.workspaces);
+          } else if (Date.now() - state.lastLoadAt >= 2000) {
+            loadState(true);
+          }
+        }
+      });
     }
-
-    // Subscribe to Antigravity workspace changes
-    window.sidecar.onWorkspaceChange((uris) => {
-      syncFromHostWorkspaces(uris);
-    });
-
-    // Auto-refresh: single adaptive ETag polling (Windows 10s / macOS 3s) + throttled refresh on window focus / tab visible
-    setInterval(() => loadState(true), isWinPlatform() ? 10000 : 3000);
-    window.addEventListener('focus', () => {
-      if (Date.now() - state.lastLoadAt >= 2000) loadState(true);
-    });
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
-        const primary = state.workspaces[0] || '';
-        const isViewingSub = state.subRepos.some((s) => normalizeWsPath(s.path) === normalizeWsPath(state.activeWorkspace));
-        if (primary && !isViewingSub && normalizeWsPath(primary) !== normalizeWsPath(state.activeWorkspace)) {
-          syncFromHostWorkspaces(state.workspaces);
-        } else if (Date.now() - state.lastLoadAt >= 2000) {
-          loadState(true);
-        }
-      }
-    });
 
     // Branch more menu & File context menu
     (() => {
@@ -8497,11 +8795,26 @@
     (function bootStandaloneCompareIfNeeded() {
       const sp = new URLSearchParams(location.search);
       if (sp.get('compare') !== '1') return;
+      document.documentElement.classList.add('gb-compare-standalone');
       document.body.classList.add('gb-compare-standalone');
       const bg = sp.get('bg');
       const fg = sp.get('fg');
       if (bg) document.documentElement.style.setProperty('--gb-bg', bg);
       if (fg) document.documentElement.style.setProperty('--gb-fg', fg);
+
+      window.addEventListener('message', (e) => {
+        const d = e.data;
+        if (!d || typeof d !== 'object') return;
+        if (d.type === 'gb-open-compare' && d.params) {
+          diffCompareCtrl.openCompare({
+            ...d.params,
+            reqId: d.reqId,
+          });
+        }
+      });
+
+      try { window.parent.postMessage({ type: 'gb-compare-booted' }, '*'); } catch {}
+
       diffCompareCtrl.openCompare({
         workspace: sp.get('workspace') || '',
         file: sp.get('file') || '',
@@ -8509,6 +8822,9 @@
         untracked: sp.get('untracked') === '1',
         conflict: sp.get('conflict') === '1',
         conflictView: sp.get('conflictView') || 'ours-working',
+        bg: bg || '',
+        fg: fg || '',
+        reqId: sp.get('reqId') || '',
       });
     })();
   </script>

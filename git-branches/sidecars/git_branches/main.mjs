@@ -3413,7 +3413,13 @@ app.api('/api/file-change-line', async (data) => {
   }
 }, 'GET');
 
+let ideEditorSettingsCache = null;
+let ideEditorSettingsCacheAt = 0;
 function readIdeEditorSettings() {
+  const now = Date.now();
+  if (ideEditorSettingsCache && now - ideEditorSettingsCacheAt < 15000) {
+    return ideEditorSettingsCache;
+  }
   const res = { tabSize: 2, wordWrap: 'on', fontSize: 12 };
   for (const p of getIdeUserSettingsPaths()) {
     try {
@@ -3434,6 +3440,8 @@ function readIdeEditorSettings() {
       break;
     } catch {}
   }
+  ideEditorSettingsCache = res;
+  ideEditorSettingsCacheAt = now;
   return res;
 }
 
@@ -3459,14 +3467,17 @@ app.api('/api/file-compare', async (data) => {
     let firstLine = 1;
 
     if (conflict) {
-      const ours = await readGitBlobSafe(repoRoot, `:2:${gitFile}`);
+      const [ours, diffRes, theirs] = await Promise.all([
+        readGitBlobSafe(repoRoot, `:2:${gitFile}`),
+        runGit(repoRoot, ['diff', '--', file]),
+        conflictView === 'ours-theirs' ? readGitBlobSafe(repoRoot, `:3:${gitFile}`) : Promise.resolve(null),
+      ]);
       const headFallback = ours.ok ? ours : await readGitBlobSafe(repoRoot, `HEAD:${gitFile}`);
       leftTitle = '当前分支 (HEAD / Ours)';
       leftText = headFallback.text || '';
       if (conflictView === 'ours-theirs') {
-        const theirs = await readGitBlobSafe(repoRoot, `:3:${gitFile}`);
         rightTitle = '传入分支 (Theirs)';
-        rightText = theirs.text || '';
+        rightText = theirs?.text || '';
       } else {
         const wt = readWorktreeFileSafe(repoRoot, file, maxBytes);
         isBinary = wt.isBinary;
@@ -3475,9 +3486,8 @@ app.api('/api/file-compare', async (data) => {
         rightText = wt.text || '';
         firstLine = findFirstConflictMarkerLine(rightText);
       }
-      const { stdout } = await runGit(repoRoot, ['diff', '--', file]);
-      diff = stdout;
-      if (conflictView === 'ours-theirs') firstLine = parseFirstChangedLineFromDiff(stdout);
+      diff = diffRes.stdout;
+      if (conflictView === 'ours-theirs') firstLine = parseFirstChangedLineFromDiff(diff);
     } else if (untracked) {
       const wt = readWorktreeFileSafe(repoRoot, file, maxBytes);
       isBinary = wt.isBinary;
@@ -3490,17 +3500,22 @@ app.api('/api/file-compare', async (data) => {
       diff = `@@ 新建未跟踪文件: ${file} @@\n${lines}`;
       firstLine = 1;
     } else if (staged) {
-      const headBlob = await readGitBlobSafe(repoRoot, `HEAD:${gitFile}`);
-      const indexBlob = await readGitBlobSafe(repoRoot, `:0:${gitFile}`);
+      const [headBlob, indexBlob, diffRes] = await Promise.all([
+        readGitBlobSafe(repoRoot, `HEAD:${gitFile}`),
+        readGitBlobSafe(repoRoot, `:0:${gitFile}`),
+        runGit(repoRoot, ['diff', '--cached', '--', file]),
+      ]);
       leftTitle = headBlob.ok ? '原始文件 (HEAD)' : '原始文件 (新建)';
       rightTitle = indexBlob.ok ? '已暂存 (Staged)' : '已删除';
       leftText = headBlob.text || '';
       rightText = indexBlob.text || '';
-      const { stdout } = await runGit(repoRoot, ['diff', '--cached', '--', file]);
-      diff = stdout;
-      firstLine = parseFirstChangedLineFromDiff(stdout);
+      diff = diffRes.stdout;
+      firstLine = parseFirstChangedLineFromDiff(diff);
     } else {
-      const indexBlob = await readGitBlobSafe(repoRoot, `:0:${gitFile}`);
+      const [indexBlob, diffRes] = await Promise.all([
+        readGitBlobSafe(repoRoot, `:0:${gitFile}`),
+        runGit(repoRoot, ['diff', '--', file]),
+      ]);
       const headBlob = indexBlob.ok ? indexBlob : await readGitBlobSafe(repoRoot, `HEAD:${gitFile}`);
       const wt = readWorktreeFileSafe(repoRoot, file, maxBytes);
       isBinary = wt.isBinary;
@@ -3509,9 +3524,8 @@ app.api('/api/file-compare', async (data) => {
       rightTitle = wt.exists ? '修改后 (工作区)' : '已删除 (工作区)';
       leftText = headBlob.text || '';
       rightText = wt.text || '';
-      const { stdout } = await runGit(repoRoot, ['diff', '--', file]);
-      diff = stdout;
-      firstLine = parseFirstChangedLineFromDiff(stdout);
+      diff = diffRes.stdout;
+      firstLine = parseFirstChangedLineFromDiff(diff);
     }
 
     if (!isBinary && (leftText.includes('\x00') || rightText.includes('\x00'))) {
@@ -6653,7 +6667,12 @@ ensureIdeWorktreeDetectionDisabled();
 function resolveAntigravityPortFile() {
   if (process.platform === 'win32') {
     const appData = process.env.APPDATA || join(homedir(), 'AppData', 'Roaming');
-    return join(appData, 'Antigravity', 'DevToolsActivePort');
+    const roamingPath = join(appData, 'Antigravity', 'DevToolsActivePort');
+    if (existsSync(roamingPath)) return roamingPath;
+    const localAppData = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local');
+    const localPath = join(localAppData, 'Antigravity', 'DevToolsActivePort');
+    if (existsSync(localPath)) return localPath;
+    return roamingPath;
   }
   if (process.platform === 'linux') {
     const cfg = process.env.XDG_CONFIG_HOME || join(homedir(), '.config');
@@ -6774,9 +6793,44 @@ function connectCdpWs(wsUrl, timeoutMs = 1800) {
   });
 }
 
-function buildHostCompareScript(compareUrl) {
+function buildHostCompareScript(compareUrl, compareParams = null) {
   return `(() => {
     const URL_STR = ${JSON.stringify(compareUrl)};
+    const PARAMS = ${JSON.stringify(compareParams)};
+    const VERSION = 2;
+
+    const parseUrlObj = (u) => {
+      try { return new URL(u); } catch { return null; }
+    };
+    const isLightBg = (bg) => {
+      if (!bg) return false;
+      const m = String(bg).match(/rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)/i);
+      if (m) return (Number(m[1]) * 299 + Number(m[2]) * 587 + Number(m[3]) * 114) / 1000 > 140;
+      if (/^#([0-9a-f]{6})$/i.test(bg)) {
+        const h = bg.slice(1);
+        return (parseInt(h.slice(0, 2), 16) * 299 + parseInt(h.slice(2, 4), 16) * 587 + parseInt(h.slice(4, 6), 16) * 114) / 1000 > 140;
+      }
+      return false;
+    };
+
+    const parsed = parseUrlObj(URL_STR);
+    const sp = parsed?.searchParams;
+    const bgParam = PARAMS?.bg || sp?.get('bg') || '';
+    const lightMode = isLightBg(bgParam);
+    const boxBg = lightMode ? '#F8F8F8' : '#181818';
+    const colorScheme = lightMode ? 'light' : 'dark';
+    const targetOriginPath = parsed ? (parsed.origin + parsed.pathname) : '';
+    const resolvedParams = PARAMS || {
+      workspace: sp?.get('workspace') || '',
+      file: sp?.get('file') || '',
+      staged: sp?.get('staged') === '1',
+      untracked: sp?.get('untracked') === '1',
+      conflict: sp?.get('conflict') === '1',
+      conflictView: sp?.get('conflictView') || 'ours-working',
+      bg: bgParam,
+      fg: sp?.get('fg') || '',
+    };
+
     let st = document.getElementById('gb-host-compare-style');
     if (!st) {
       st = document.createElement('style');
@@ -6788,8 +6842,7 @@ function buildHostCompareScript(compareUrl) {
           position: fixed;
           inset: 0;
           z-index: 99998;
-          background: rgba(0, 0, 0, 0.56);
-          backdrop-filter: blur(4px);
+          background: rgba(0, 0, 0, 0.58);
           display: flex;
           align-items: center;
           justify-content: center;
@@ -6797,13 +6850,14 @@ function buildHostCompareScript(compareUrl) {
           opacity: 0;
           visibility: hidden;
           pointer-events: none;
-          transition: opacity 0.2s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0.2s;
+          will-change: opacity;
+          transition: opacity 0.12s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0.12s;
         }
         #gb-host-compare-mask.open {
           opacity: 1;
           visibility: visible;
           pointer-events: auto;
-          transition: opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s;
+          transition: opacity 0.14s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s;
         }
         #gb-host-compare-box {
           width: min(1560px, 96vw);
@@ -6812,13 +6866,16 @@ function buildHostCompareScript(compareUrl) {
           border: 1px solid rgba(128, 128, 128, 0.28);
           box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52);
           overflow: hidden;
-          background: #101014;
-          transform: translateY(10px) scale(0.96);
+          background: \${boxBg};
+          color-scheme: \${colorScheme};
+          transform: translate3d(0, 6px, 0);
           opacity: 0;
-          transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+          will-change: transform, opacity;
+          backface-visibility: hidden;
+          transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.12s cubic-bezier(0.22, 1, 0.36, 1);
         }
         #gb-host-compare-mask.open #gb-host-compare-box {
-          transform: translateY(0) scale(1);
+          transform: translate3d(0, 0, 0);
           opacity: 1;
         }
         #gb-host-compare-frame {
@@ -6826,31 +6883,76 @@ function buildHostCompareScript(compareUrl) {
           height: 100%;
           border: none;
           display: block;
+          background: \${boxBg};
+          color-scheme: \${colorScheme};
         }
       \`;
 
+    let stateObj = window.__gbHostCompareState;
+    if (!stateObj || stateObj.version !== VERSION) {
+      const oldMask = document.getElementById('gb-host-compare-mask');
+      if (oldMask) oldMask.remove();
+      if (stateObj?.onMessage) window.removeEventListener('message', stateObj.onMessage);
+      if (stateObj?.onKeydown) window.removeEventListener('keydown', stateObj.onKeydown);
+      if (stateObj?.fallbackTimer) clearTimeout(stateObj.fallbackTimer);
+      stateObj = {
+        version: VERSION,
+        booted: false,
+        loadedOriginPath: '',
+        pendingReqId: 0,
+        fallbackTimer: null,
+        onMessage: null,
+        onKeydown: null,
+      };
+      window.__gbHostCompareState = stateObj;
+    }
+
     let mask = document.getElementById('gb-host-compare-mask');
     let frame = document.getElementById('gb-host-compare-frame');
+    const closeModal = () => {
+      stateObj.pendingReqId += 1;
+      if (stateObj.fallbackTimer) {
+        clearTimeout(stateObj.fallbackTimer);
+        stateObj.fallbackTimer = null;
+      }
+      mask?.classList.remove('open');
+    };
+    const revealIfCurrent = (reqId) => {
+      if (reqId !== undefined && reqId !== '' && String(reqId) !== String(stateObj.pendingReqId)) return;
+      if (stateObj.fallbackTimer) {
+        clearTimeout(stateObj.fallbackTimer);
+        stateObj.fallbackTimer = null;
+      }
+      if (mask && !mask.classList.contains('open')) {
+        mask.classList.add('open');
+      }
+      try { frame?.contentWindow?.focus?.(); } catch {}
+    };
+
     if (!mask) {
       mask = document.createElement('div');
       mask.id = 'gb-host-compare-mask';
-      mask.innerHTML = '<div id="gb-host-compare-box"><iframe id="gb-host-compare-frame"></iframe></div>';
+      mask.innerHTML = '<div id="gb-host-compare-box"><iframe id="gb-host-compare-frame" allowtransparency="true"></iframe></div>';
       document.body.appendChild(mask);
       frame = document.getElementById('gb-host-compare-frame');
 
-      const closeModal = () => {
-        mask.classList.remove('open');
-      };
       mask.addEventListener('mousedown', (e) => {
         if (e.target === mask) closeModal();
       });
-      window.addEventListener('keydown', (e) => {
+      stateObj.onKeydown = (e) => {
         if (e.key === 'Escape' && mask.classList.contains('open')) closeModal();
-      });
-      window.addEventListener('message', (e) => {
+      };
+      window.addEventListener('keydown', stateObj.onKeydown);
+
+      stateObj.onMessage = (e) => {
         const d = e.data;
         if (!d || typeof d !== 'object') return;
-        if (d.type === 'gb-close-host-compare') {
+        if (d.type === 'gb-compare-booted') {
+          stateObj.booted = true;
+        } else if (d.type === 'gb-compare-ready') {
+          stateObj.booted = true;
+          revealIfCurrent(d.reqId);
+        } else if (d.type === 'gb-close-host-compare') {
           closeModal();
         } else if (d.type === 'gb-open-file-editor') {
           closeModal();
@@ -6861,65 +6963,122 @@ function buildHostCompareScript(compareUrl) {
             sidecarFrame.contentWindow.postMessage(d, '*');
           }
         }
-      });
+      };
+      window.addEventListener('message', stateObj.onMessage);
     }
-    if (frame) frame.src = URL_STR;
-    requestAnimationFrame(() => mask.classList.add('open'));
+
+    const reqId = ++stateObj.pendingReqId;
+    if (stateObj.fallbackTimer) {
+      clearTimeout(stateObj.fallbackTimer);
+      stateObj.fallbackTimer = null;
+    }
+
+    const canReuse = Boolean(
+      frame &&
+      frame.contentWindow &&
+      stateObj.booted &&
+      targetOriginPath &&
+      stateObj.loadedOriginPath === targetOriginPath
+    );
+
+    if (canReuse) {
+      try {
+        frame.contentWindow.postMessage({ type: 'gb-open-compare', reqId, params: resolvedParams }, '*');
+        stateObj.fallbackTimer = setTimeout(() => revealIfCurrent(reqId), 450);
+        return true;
+      } catch {}
+    }
+
+    stateObj.booted = false;
+    stateObj.loadedOriginPath = targetOriginPath;
+    if (frame) {
+      let nextUrl = URL_STR;
+      if (parsed) {
+        parsed.searchParams.set('reqId', String(reqId));
+        nextUrl = parsed.toString();
+      }
+      frame.src = nextUrl;
+    }
+    stateObj.fallbackTimer = setTimeout(() => revealIfCurrent(reqId), 650);
     return true;
   })()`;
 }
 
+let cachedCompareCdpWsUrl = '';
+
 app.api('/api/compare/open-host', async (data) => {
   try {
     const compareUrl = String(data?.compareUrl || '').trim();
+    const compareParams = data?.params && typeof data.params === 'object' ? data.params : null;
     if (!compareUrl) return { ok: false, fallback: true };
     const portFile = resolveAntigravityPortFile();
     if (!existsSync(portFile)) return { ok: false, fallback: true };
     const cdpPort = readFileSync(portFile, 'utf8').trim().split(/\r?\n/)[0].trim();
     if (!cdpPort) return { ok: false, fallback: true };
 
+    const evalScript = buildHostCompareScript(compareUrl, compareParams);
     const res = await fetch(`http://127.0.0.1:${cdpPort}/json`, { signal: AbortSignal.timeout(1500) });
     const targets = await res.json();
-    const pages = Array.isArray(targets)
-      ? targets.filter((t) => t.type === 'page' && t.webSocketDebuggerUrl && (t.url || '').startsWith('https://127.0.0.1'))
+    const allPages = Array.isArray(targets)
+      ? targets.filter((t) => t.type === 'page' && t.webSocketDebuggerUrl && !String(t.url || '').startsWith('devtools://'))
       : [];
+    const pages = [
+      ...allPages.filter((t) => /^https?:\/\/(127\.0\.0\.1|localhost)\b/i.test(t.url || '')),
+      ...allPages.filter((t) => !/^https?:\/\/(127\.0\.0\.1|localhost)\b/i.test(t.url || '')),
+    ];
     if (!pages.length) return { ok: false, fallback: true };
 
-    let targetPage = null;
-    for (const page of pages) {
-      const ws = await connectCdpWs(page.webSocketDebuggerUrl, 1800);
-      try {
-        const probe = await ws.call('Runtime.evaluate', {
-          expression: `!!Array.from(document.querySelectorAll('iframe')).find((f) => f.src && f.src.includes('git-branches'))`,
-          returnByValue: true,
-        });
-        if (probe?.result?.value) {
-          targetPage = page;
-          await ws.call('Runtime.evaluate', {
-            expression: buildHostCompareScript(compareUrl),
-            returnByValue: true,
-          });
+    // 单窗口且缓存命中时，直接单次连接注入，跳过探测步骤
+    if (pages.length === 1 && cachedCompareCdpWsUrl && pages[0].webSocketDebuggerUrl === cachedCompareCdpWsUrl) {
+      const ws = await connectCdpWs(cachedCompareCdpWsUrl, 1800).catch(() => null);
+      if (ws) {
+        try {
+          await ws.call('Runtime.evaluate', { expression: evalScript, returnByValue: true });
           ws.close();
           return { ok: true };
+        } catch {
+          ws.close();
+          cachedCompareCdpWsUrl = '';
         }
-      } catch {}
-      ws.close();
-    }
-
-    if (!targetPage && pages[0]) {
-      const ws = await connectCdpWs(pages[0].webSocketDebuggerUrl, 1800);
-      try {
-        await ws.call('Runtime.evaluate', {
-          expression: buildHostCompareScript(compareUrl),
-          returnByValue: true,
-        });
-        ws.close();
-        return { ok: true };
-      } catch {
-        ws.close();
       }
     }
-    return { ok: false, fallback: true };
+
+    // 多窗口并行探测，优先命中聚焦且包含 git-branches 侧栏的宿主窗口
+    const probes = await Promise.all(pages.map(async (page) => {
+      let ws = null;
+      try {
+        ws = await connectCdpWs(page.webSocketDebuggerUrl, 1500);
+        const probe = await ws.call('Runtime.evaluate', {
+          expression: `(() => ({ has: !!Array.from(document.querySelectorAll('iframe')).find((f) => f.src && f.src.includes('git-branches')), focused: document.hasFocus() }))()`,
+          returnByValue: true,
+        });
+        const val = probe?.result?.value || {};
+        return { page, ws, has: Boolean(val.has), focused: Boolean(val.focused) };
+      } catch {
+        try { ws?.close(); } catch {}
+        return { page, ws: null, has: false, focused: false };
+      }
+    }));
+
+    const picked =
+      probes.find((p) => p.ws && p.has && p.focused) ||
+      probes.find((p) => p.ws && p.has) ||
+      probes.find((p) => p.ws);
+
+    let ok = false;
+    if (picked?.ws) {
+      try {
+        await picked.ws.call('Runtime.evaluate', { expression: evalScript, returnByValue: true });
+        cachedCompareCdpWsUrl = picked.page.webSocketDebuggerUrl;
+        ok = true;
+      } catch {
+        cachedCompareCdpWsUrl = '';
+      }
+    }
+    for (const p of probes) {
+      try { p.ws?.close(); } catch {}
+    }
+    return ok ? { ok: true } : { ok: false, fallback: true };
   } catch {
     return { ok: false, fallback: true };
   }
