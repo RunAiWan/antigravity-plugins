@@ -158,15 +158,20 @@ $d="$HOME\.antigravity-plugins"; if(Test-Path "$d\.git"){git -C $d pull}else{git
 
 ### 详细配置步骤（在 CC Switch 配好，打开 Antigravity 即用）
 
-> 完整配置与 CC Switch 手动参数对照表、日常维护及排障 FAQ 请见 👉 **[`ai-gateway-bridge/README.md`](./ai-gateway-bridge/README.md)**
+> 完整图文教程（含 CC Switch 手动参数对照表、日常维护及排障 FAQ）请见 👉 **[`ai-gateway-bridge/README.md`](./ai-gateway-bridge/README.md)**
 
 1. **安装并启用插件**：执行上方「方式 A」一行命令（或加 `--only=ai-gateway-bridge` 仅装该插件），安装后重启 Antigravity 并在插件管理中确认启用 **「AI 协议转换」**。
-2. **填上游网关与 API Key（「网关配置」标签页）**：若已在 CC Switch 配过任意网关渠道（Claude / Codex / AGY），首次打开会自动读取，也可点 **「从 CC Switch 一键导入」**；否则手填上游网关地址（如 `https://your-ai-gateway.example.com`）与个人 API Key，点 **「保存并测试连接」**，确认顶部绿点亮起。
-3. **测试可用并一键同步到 CC Switch**：在 **「模型与测可用」** 点 **「⚡ 一键全测」** 确认可用模型 → 切到 **「接入 AGY」** 选好渠道名称与默认模型 → 点击 **「🚀 一键同步到 AGY」**（自动写入 `http://127.0.0.1:18910` + `genai` 协议 + 合规模型参数）。
-4. **在 CC Switch 激活该渠道（关键）**：**完全退出并重新打开一次 CC Switch** → 切到顶部 **`AGY`** 标签页 → 点击**启用/切换**为刚同步的渠道（CC Switch 会将配置写入 `~/.gemini/config/config.json`）。
+2. **填上游网关与 API Key（「网关配置」标签页）**：若已在 CC Switch 配过任意网关渠道（Claude Code / Codex / Antigravity），首次打开会自动读取，也可点 **「从 CC Switch 一键导入」**；否则手填上游网关地址（如 `https://your-ai-gateway.example.com`）与个人 API Key，点 **「保存并测试连接」**，确认顶部绿点亮起。
+3. **测试可用并一键同步到 CC Switch**：在 **「模型与测可用」** 点 **「⚡ 一键全测」** 确认可用模型 → 切到 **「接入 AGY」** 选好渠道名称与默认模型 → 点击 **「🚀 一键同步到 AGY」**（自动写入 `http://127.0.0.1:18910` + `Gemini 原生（genai）` 协议 + 合规模型参数与 `支持图片输入`）。
+4. **在 CC Switch 切换启用该供应商（关键）**：**完全退出并重新打开一次 CC Switch** → 左侧「应用」选 **`Antigravity`** → 连接模式选 **`直连`** → 点击刚同步的供应商右侧 **`▷`（切换）** 按钮使其变为蓝色 **`• 使用中`**（CC Switch 会自动将配置写入 `~/.gemini/config/config.json`）。
 5. **开启「后台独立常驻」实现开箱即用（推荐）**：回到插件 **「网关配置 → 后台运行模式」** 点击 **「开启后台独立常驻」**（开机自启，无需每次手动开插件）→ **重启一次 Antigravity** 即可直接使用全部模型与看图能力；之后每次直接打开 Antigravity 就能开聊！
-6. **手动配置 CC Switch（核对参考）**：如在 CC Switch 的 `AGY` 页手动配置，填写 Base URL = `http://127.0.0.1:18910`（走 `genai` 不带 `/v1`）、API Key = 你的上游 Key（或 `sk-bridge`）、协议 = `genai`，且每个模型满足 `上下文 ≥ 2×最大输出`；详见 [`ai-gateway-bridge/README.md`](./ai-gateway-bridge/README.md#三在-cc-switch-中手动配置--核对参数)。
+6. **手动配置 CC Switch（核对参考）**：如在 CC Switch 的 `Antigravity` 页点 **`+ 添加供应商`** 或 **`✎`（编辑）** 手动配置，填写 `请求地址` = `http://127.0.0.1:18910`（⚠️ 不带 `/v1`）、`协议` = **`Gemini 原生（genai）`**、`API Key` = 上游 Key（或 `sk-bridge`），展开模型参数确认 `上下文窗口 ≥ 2 × 输出上限` 且开启 **`支持图片输入`**；详见 [`ai-gateway-bridge/README.md`](./ai-gateway-bridge/README.md#三在-cc-switch-中手动配置--核对参数)。
 7. **日常调思考等级**：直接点任意模型右侧下拉框切换档位，选择即生效，无需再同步或重启。
+
+<p align="center">
+  <img src="./docs/cc-switch-agy-list.png" alt="CC Switch 选择 Antigravity 与直连模式并切换启用本地桥接供应商" width="49%" />
+  <img src="./docs/cc-switch-agy-config.png" alt="CC Switch 编辑页面：请求地址、Gemini 原生 genai 协议与模型上下文/图片输入配置" width="49%" />
+</p>
 
 ---
 
