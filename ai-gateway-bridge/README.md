@@ -108,9 +108,40 @@ Antigravity ──(读取 ~/.gemini/config/config.json，由 CC Switch 切换写
 
 ---
 
-## 三、在 CC Switch 中手动配置 / 核对参数
+## 三、不打开 Antigravity 时如何在 CC Switch 预配置（含手动参数对照）
 
-如果你不想使用一键同步，或想点供应商卡片右侧的 **`✎`（编辑）** 核对参数是否正确（手动新建时点右上角 **`+ 添加供应商`**），可对照下方截图与参数表：
+如果你**还没有打开 Antigravity**（比如新设备刚装好，想先在 CC Switch 配好、切过去，然后一打开 Antigravity 就直接用），或想点供应商卡片右侧 **`✎`（编辑）** 核对参数，按下面步骤操作：
+
+### 第 1 步：让本地桥接 `18910` 拿到上游网关配置（二选一）
+先通过上方「方式 A」命令安装 `ai-gateway-bridge` 插件（全程命令行，无需打开 Antigravity），然后二选一：
+
+- **方式 A（最省事，前提：CC Switch 的 `Claude Code` / `Codex` 等其它应用中已配过上游网关）**：
+  - 无需额外写任何配置，直接跳到下方第 2 步在 CC Switch 里手动添加供应商；之后打开 Antigravity 时，插件会自动从 CC Switch 的其它渠道读取上游地址与 Key 并拉起 `18910` 端口。
+  - *注意*：此方式在打开 Antigravity 前 `18910` 尚未监听，第 2 步的「模型 ID」需先点 **`+ 手动添加`** 填写（此时点「获取模型列表」会连不上）。
+- **方式 B（彻底不打开 Antigravity，且在 CC Switch 中可直接点「获取模型列表」）**：
+  1. 新建文件 `~/.ai-gateway-bridge/config.json`（Windows 为 `%USERPROFILE%\.ai-gateway-bridge\config.json`）：
+     ```json
+     {
+       "upstreamBase": "https://your-ai-gateway.example.com",
+       "apiKey": "你的上游网关Key",
+       "host": "127.0.0.1",
+       "port": 18910,
+       "autoStart": true,
+       "keepRunningInBackground": true
+     }
+     ```
+  2. 命令行一键拉起**后台独立常驻**（之后开机自启，无需先打开 Antigravity）：
+     - **macOS / Linux**：
+       ```bash
+       node -e "import(process.env.HOME+'/.gemini/config/plugins/ai-gateway-bridge/sidecars/ai_gateway_bridge/daemon_manager.mjs').then(m=>m.installAndStartDaemon({host:'127.0.0.1',port:18910})).then(r=>console.log('已启动:',r))"
+       ```
+     - **Windows（PowerShell）**：
+       ```powershell
+       node -e "import('file:///'+process.env.USERPROFILE.replace(/\\/g,'/')+'/.gemini/config/plugins/ai-gateway-bridge/sidecars/ai_gateway_bridge/daemon_manager.mjs').then(m=>m.installAndStartDaemon({host:'127.0.0.1',port:18910})).then(r=>console.log('已启动:',r))"
+       ```
+
+### 第 2 步：在 CC Switch 中添加 / 核对 `Antigravity` 供应商
+打开 **CC Switch** → 左侧 **「应用」** 点击 **`Antigravity`** → 顶部连接模式选 **`直连`** → 点右上角 **`+ 添加供应商`**（或点已有卡片右侧 **`✎` 编辑**），对照下图与参数表填写：
 
 <p align="center">
   <img src="../docs/cc-switch-agy-config.png" alt="CC Switch Antigravity 供应商编辑页面配置示例（请求地址、Gemini 原生 genai 协议与模型上下文/图片输入参数）" width="760" />
@@ -119,15 +150,18 @@ Antigravity ──(读取 ~/.gemini/config/config.json，由 CC Switch 切换写
 | CC Switch 编辑页字段 | 推荐填法与说明 |
 | :--- | :--- |
 | **名称 `*`** | 自定义便于识别的名称，例如 `AI 协议转换` |
-| **API Key `*`** | 填你的上游网关个人 Key（或填 `sk-bridge`，桥接会自动使用本机 `~/.ai-gateway-bridge/config.json` 中已保存的 Key） |
+| **API Key `*`** | 填你的上游网关个人 Key（走方式 B 时也可填 `sk-bridge`，桥接会自动使用 `~/.ai-gateway-bridge/config.json` 中已保存的 Key） |
 | **请求地址** | `http://127.0.0.1:18910`（⚠️ 填到端口即可，**不要加 `/v1`**，Antigravity 会按协议自动拼接 `/v1beta` 或 `/v1`） |
 | **协议** | 下拉选择 **`Gemini 原生（genai）`**（强烈推荐，完整支持聊天传图与 `read_file` 看图） |
-| **模型 ID** | 点击 **`获取模型列表`** 自动拉取，或 **`+ 手动添加`**；第 1 行带 **`默认`** 标识（点某行右侧 **`↑`** 可设为默认） |
-| **模型高级参数**（点模型左侧 **`>`** 展开） | • **上下文窗口 / 输出上限**：非 Gemini / GPT / Claude 系列模型（如 Qwen / GLM / Kimi / DeepSeek）**必须填写**，且满足 **`上下文窗口 ≥ 2 × 输出上限`**（例如 `1000000` / `65536`）<br>• **支持图片输入**：支持看图的模型**务必打开橙色开关**（否则 Antigravity 会拦截非 Gemini/Claude/GPT 模型的读图）<br>• **思考等级**：`直连` 模式下非 Gemini 4 模型建议直接在「AI 协议转换」插件面板行内切换思考等级（即选即生效） |
+| **模型 ID** | 走方式 B 可直接点 **`获取模型列表`** 自动拉取，走方式 A 点 **`+ 手动添加`**；第 1 行带 **`默认`** 标识（点某行右侧 **`↑`** 可设为默认） |
+| **模型高级参数**（点模型左侧 **`>`** 展开） | • **上下文窗口 / 输出上限**：非 Gemini / GPT / Claude 系列模型（如 Qwen / GLM / Kimi / DeepSeek）**必须填写**，且满足 **`上下文窗口 ≥ 2 × 输出上限`**（例如 `1000000` / `65536` 或 `200000` / `65536`）<br>• **支持图片输入**：支持看图的模型**务必打开橙色开关**（否则 Antigravity 会拦截非 Gemini/Claude/GPT 模型的读图）<br>• **思考等级**：`直连` 模式下非 Gemini 4 模型建议直接在「AI 协议转换」插件面板行内切换思考等级（即选即生效） |
 
-配置完成后点击右下角 **`保存`** → 回到列表页点击该供应商右侧 **`▷`（切换）** 启用 → **重启一次 Antigravity** 即可生效。
+### 第 3 步：切换启用，打开 Antigravity 直接使用
+点击右下角 **`保存`** → 回到 `Antigravity` 列表页点击该供应商右侧 **`▷`（切换）** 启用为蓝色 **`• 使用中`**（CC Switch 自动写入 `~/.gemini/config/config.json`）→ **直接打开 Antigravity 即可使用**。
 
-> **接入其它 OpenAI 兼容客户端（非 AGY）**：只需将 Base URL 填为 `http://127.0.0.1:18910/v1`，API Key 填上游 Key（或 `sk-bridge`），即可直接兼容 `/v1/chat/completions` 与 `/v1/responses`。
+> **补充说明**：
+> - **不装插件直连上游网关**：如果压根不经本地桥接，把「请求地址」改成上游网关真实地址即可；但上游中**仅支持 Anthropic (`/v1/messages`) 的模型**会无法使用，且选 `OpenAI 兼容` 时读图能力受限。
+> - **接入其它 OpenAI 兼容客户端（非 AGY）**：将 Base URL 填为 `http://127.0.0.1:18910/v1`，API Key 填上游 Key（或 `sk-bridge`），即可直接兼容 `/v1/chat/completions` 与 `/v1/responses`。
 
 ---
 
