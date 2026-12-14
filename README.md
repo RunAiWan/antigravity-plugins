@@ -6,7 +6,7 @@
 
 1. **`git-branches`（Git 分支）**：可视化管理 Git 分支、**Git Worktree（工作树）**、代码 Diff、AI 生成提交说明、合并冲突（含 AI 解冲突与工作树隔离解冲突）、贮藏（Stash）、提交历史与一键建 MR。
 2. **`ghostty-terminal`（悬浮 / 侧栏终端）**：在顶栏提供随用随收的**悬浮终端**与多标签交互式终端（macOS 走 PTY + zsh/bash，Windows 走零依赖 ConPTY + PowerShell/CMD），并支持一键唤起外部终端。
-3. **`ai-gateway-bridge`（AI 协议转换）**：本地零依赖协议桥接，将上游 AI 网关中**仅支持 Anthropic（`/v1/messages`）协议**的模型实时转换为 **OpenAI Chat Completions**，让 Antigravity（AGY）/ CC Switch 可直接使用；支持流式 SSE、思考链、工具调用、一键批量测可用与一键同步 CC Switch，可选后台独立常驻（关闭 Antigravity 后继续服务）。
+3. **`ai-gateway-bridge`（AI 协议转换）**：本地零依赖协议桥接，将上游 AI 网关中的 **Anthropic（`/v1/messages`）** 与 **OpenAI** 模型实时转换为 **Google GenAI（`genai`）** 与 **OpenAI Chat Completions** 双协议，让 Antigravity（AGY）/ CC Switch 无缝使用全部模型并完整支持**聊天传图与 `read_file` 看图**；支持流式 SSE、思考链、行内思考等级热切换、工具调用、一键批量测可用、一键同步 CC Switch 与后台独立常驻（开机自启，打开 Antigravity 即可直接使用）。
 
 ---
 
@@ -147,20 +147,26 @@ $d="$HOME\.antigravity-plugins"; if(Test-Path "$d\.git"){git -C $d pull}else{git
   <img src="./docs/ai-gateway-bridge-models.png" alt="ai-gateway-bridge 模型列表、批量测可用与行内思考等级切换界面" width="380" />
 </p>
 
-面向企业 / 团队自建 AI 网关（如 NewAPI / OneAPI 类分发网关）的本地协议桥接插件：很多网关上的国产模型（Qwen / GLM / Kimi / DeepSeek 等）只开放 **Anthropic `/v1/messages`** 协议，而 Antigravity（AGY）/ CC Switch 需要 **OpenAI Chat Completions**，直连会报「模型协议不支持 / No available channel」。本插件在本地 `127.0.0.1:18910` 起一个零依赖转换层自动搞定：
+面向企业 / 团队自建 AI 网关（如 NewAPI / OneAPI 类分发网关）的本地协议桥接插件：很多网关上的模型只开放 **Anthropic `/v1/messages`** 协议，或直连 OpenAI 协议时在 Antigravity 中无法看图。本插件在本地 `127.0.0.1:18910` 起一个零依赖双协议转换层（**Google GenAI `genai` + OpenAI Chat Completions**），一键打通 Antigravity（AGY）与 CC Switch，并完整支持**聊天粘贴截图与 `read_file` 看图**：
 
-- **按模型自动分流**：读取网关 `/v1/models` 的 `supported_endpoint_types`，仅支持 Anthropic 的模型自动双向转换（完整支持流式 SSE、思考链 `reasoning_content`、`tools` / 多轮 `tool_result`、图片输入、`reasoning_effort` 映射、Token 统计）；原生支持 OpenAI 的模型直接透传（同时兼容 `/v1/chat/completions` 与 `/v1/responses`）。
+- **按模型自动分流 + 原生 GenAI 多模态**：读取网关 `/v1/models` 的 `supported_endpoint_types`，仅支持 Anthropic 的模型自动双向转换（完整支持流式 SSE、思考链 `thought` / `reasoning_content`、`tools` / 多轮多模态 `tool_result`、图片、`reasoning_effort`、Token 统计）；支持 OpenAI 的模型支持 GenAI 转换与原生透传（同时兼容 `/v1/chat/completions` 与 `/v1/responses`）。
 - **行内思考等级即选即生效**：每个模型名称右侧直接提供思考等级下拉框（`跟随客户端` / `关闭思考` / `low 2K` / `medium 8K` / `high 16K` / `xhigh 24K` / `max 32K`），**点选即自动保存并立即对下一条请求生效**，无需重启插件或 CC Switch（协议转换与原生透传模型均生效），完整兼容深/浅色主题与 Windows。
 - **能力标签与一键批量测可用**：模型卡片直观展示 `默认` 标识、上下文/推理/图片能力标签，支持按关键词筛选；点击 **「⚡ 一键全测」** 并发检测全部模型，直观展示 可用 / 额度超限 / 鉴权失败 / 超时。
-- **一键接入 AGY / CC Switch**：自动备份 `~/.cc-switch/cc-switch.db` 后写入本地桥接地址与全部模型（自动将默认模型置顶第一位，并满足 AGY「上下文 ≥ 2×输出」硬规则）；若已在 CC Switch 配过网关渠道，支持**一键导入**地址与 Key；未装 CC Switch 也可直接复制本地地址 `http://127.0.0.1:18910/v1` 手动配置。
-- **后台独立常驻（可选）**：在「网关配置 → 后台运行模式」一键开启后，桥接服务脱离 Antigravity 独立后台运行（macOS LaunchAgent / Windows 无黑框启动项 / Linux systemd --user，均开机自启、异常保活），关闭 Antigravity 后其它客户端仍可继续使用；随时可一键关闭并卸载。
+- **一键接入 AGY / CC Switch**：自动备份 `~/.cc-switch/cc-switch.db` 后写入本地桥接地址 `http://127.0.0.1:18910`、协议 `genai` 与全部模型（自动将默认模型置顶第一位，补齐 `supportsImages: true` 并满足 AGY「上下文 ≥ 2×输出」硬规则）；若已在 CC Switch 配过网关渠道，支持**一键导入**地址与 Key。
+- **后台独立常驻（推荐开启）**：在「网关配置 → 后台运行模式」一键开启后，桥接服务脱离 Antigravity 独立后台运行（macOS LaunchAgent / Windows 无黑框启动项 / Linux systemd --user，均开机自启、异常保活），**以后直接打开 Antigravity 即可开聊，无需先展开插件**；关闭 Antigravity 后其它客户端仍可继续使用，随时可一键关闭卸载。
 - **隐私安全**：插件本体不含任何密钥；API Key 仅保存在本机 `~/.ai-gateway-bridge/config.json`（权限 600）。
 
-### 配置与使用步骤（30 秒上手）
-1. **安装插件**：执行上方「方式 A」一行命令（或加 `--only=ai-gateway-bridge` 仅装该插件），安装后重启 Antigravity 并在插件管理中确认启用 **「AI 协议转换」**。
-2. **填网关与 Key**：打开右侧 **「AI 协议转换」** 面板 → 进入 **「网关配置」**，若已在 CC Switch 配过网关直接点 **「从 CC Switch 一键导入」**（首次打开也会自动识别）；否则手填网关地址与个人 API Key，点 **「保存并测试连接」**。
-3. **测试并同步 AGY**：在 **「模型与测可用」** 点 **「⚡ 一键全测」** 确认模型可用 → 切到 **「接入 AGY」** 选好默认模型并点 **「一键同步到 AGY」** → **重启一次 CC Switch 并切换到该渠道** 即可使用。
-4. **日常调思考等级**：直接点任意模型右侧下拉框切换档位，选择即生效，无需再同步或重启（仅修改默认模型或端口时才需重新同步一次 AGY）。
+### 详细配置步骤（在 CC Switch 配好，打开 Antigravity 即用）
+
+> 完整配置与 CC Switch 手动参数对照表、日常维护及排障 FAQ 请见 👉 **[`ai-gateway-bridge/README.md`](./ai-gateway-bridge/README.md)**
+
+1. **安装并启用插件**：执行上方「方式 A」一行命令（或加 `--only=ai-gateway-bridge` 仅装该插件），安装后重启 Antigravity 并在插件管理中确认启用 **「AI 协议转换」**。
+2. **填上游网关与 API Key（「网关配置」标签页）**：若已在 CC Switch 配过任意网关渠道（Claude / Codex / AGY），首次打开会自动读取，也可点 **「从 CC Switch 一键导入」**；否则手填上游网关地址（如 `https://your-ai-gateway.example.com`）与个人 API Key，点 **「保存并测试连接」**，确认顶部绿点亮起。
+3. **测试可用并一键同步到 CC Switch**：在 **「模型与测可用」** 点 **「⚡ 一键全测」** 确认可用模型 → 切到 **「接入 AGY」** 选好渠道名称与默认模型 → 点击 **「🚀 一键同步到 AGY」**（自动写入 `http://127.0.0.1:18910` + `genai` 协议 + 合规模型参数）。
+4. **在 CC Switch 激活该渠道（关键）**：**完全退出并重新打开一次 CC Switch** → 切到顶部 **`AGY`** 标签页 → 点击**启用/切换**为刚同步的渠道（CC Switch 会将配置写入 `~/.gemini/config/config.json`）。
+5. **开启「后台独立常驻」实现开箱即用（推荐）**：回到插件 **「网关配置 → 后台运行模式」** 点击 **「开启后台独立常驻」**（开机自启，无需每次手动开插件）→ **重启一次 Antigravity** 即可直接使用全部模型与看图能力；之后每次直接打开 Antigravity 就能开聊！
+6. **手动配置 CC Switch（核对参考）**：如在 CC Switch 的 `AGY` 页手动配置，填写 Base URL = `http://127.0.0.1:18910`（走 `genai` 不带 `/v1`）、API Key = 你的上游 Key（或 `sk-bridge`）、协议 = `genai`，且每个模型满足 `上下文 ≥ 2×最大输出`；详见 [`ai-gateway-bridge/README.md`](./ai-gateway-bridge/README.md#三在-cc-switch-中手动配置--核对参数)。
+7. **日常调思考等级**：直接点任意模型右侧下拉框切换档位，选择即生效，无需再同步或重启。
 
 ---
 
