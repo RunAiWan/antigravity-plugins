@@ -567,7 +567,7 @@
     <div class="row" style="flex-shrink:0;">
       <input id="modelSearch" type="text" placeholder="搜索模型 ID、协议或能力（如 推理 / 图片 / 1M）..." style="flex:1; min-width:120px;" />
       <button id="btnBatchTest" class="btn-primary btn-sm" title="并发测试当前列表内所有模型可用性">⚡ 一键全测</button>
-      <button id="btnRefreshModels" class="btn-sm">刷新</button>
+      <button id="btnRefreshModels" class="btn-sm" title="强制向上游网关重新拉取最新模型列表（跳过 5 分钟缓存）">刷新</button>
     </div>
 
     <div id="modelList" class="model-list">
@@ -1505,7 +1505,7 @@
     } catch (e) { showToast(e.message, 'err'); }
   });
 
-  $('btnRefreshModels').addEventListener('click', () => loadModels(true));
+  $('btnRefreshModels').addEventListener('click', () => loadModels(true, true));
 
   $('btnSaveCfg').addEventListener('click', async () => {
     const btn = $('btnSaveCfg');
@@ -1593,26 +1593,63 @@
     $('logsModal').classList.add('open');
     await loadLogs();
   });
-  $('btnReloadLogs').addEventListener('click', loadLogs);
+  $('btnReloadLogs').addEventListener('click', async () => {
+    const btn = $('btnReloadLogs');
+    btn.disabled = true; btn.textContent = '刷新中...';
+    try {
+      await loadLogs();
+      showToast('日志已刷新');
+    } catch (e) {
+      showToast(e.message, 'err');
+    } finally {
+      btn.disabled = false; btn.textContent = '刷新';
+    }
+  });
   $('btnCloseLogs').addEventListener('click', () => $('logsModal').classList.remove('open'));
   $('logsModal').addEventListener('click', e => { if (e.target === $('logsModal')) $('logsModal').classList.remove('open'); });
 
-  async function loadModels(force = false) {
+  async function loadModels(force = false, notify = false) {
     if (!state.overview?.config?.hasApiKey) {
       state.models = [];
       renderModels();
+      if (notify) showToast('请先在「网关配置」填写或导入 API Key', 'err');
       return;
+    }
+    const btn = $('btnRefreshModels');
+    const prevIds = new Set(state.models.map(m => m.id));
+    if (notify && btn) {
+      btn.disabled = true;
+      btn.textContent = '刷新中...';
     }
     try {
       const res = await api('/api/models', 'POST', { force });
-      state.models = res.models || [];
+      const nextList = res.models || [];
+      state.models = nextList;
       if (res.status) state.overview.status = res.status;
       renderHeader();
       renderModels();
       renderCcSwitch();
+      if (notify) {
+        const nextIds = new Set(nextList.map(m => m.id));
+        const added = nextList.filter(m => !prevIds.has(m.id)).length;
+        const removed = [...prevIds].filter(id => !nextIds.has(id)).length;
+        if (added > 0 || removed > 0) {
+          const diffParts = [];
+          if (added > 0) diffParts.push(`新增 ${added}`);
+          if (removed > 0) diffParts.push(`移除 ${removed}`);
+          showToast(`已刷新模型列表：共 ${nextList.length} 个（${diffParts.join(' / ')}）`);
+        } else {
+          showToast(`已刷新模型列表（共 ${nextList.length} 个，已是最新）`);
+        }
+      }
     } catch (e) {
       $('modelList').innerHTML = `<div class="empty">${esc(e.message)}</div>`;
       showToast(e.message, 'err');
+    } finally {
+      if (notify && btn) {
+        btn.disabled = false;
+        btn.textContent = '刷新';
+      }
     }
   }
 

@@ -1,5 +1,10 @@
 # 更新日志 (Changelog)
 
+## v1.6.4 (2026-12-14)
+- `ghostty-terminal`：修复 Antigravity 2.40+ 主窗口地址协议改为 `http://127.0.0.1` 后状态栏「终端」按钮消失的问题，兼容 `http` / `https`、`127.0.0.1` / `localhost` 及未来自定义协议兜底探测
+- `ghostty-terminal`：全面加固状态栏「终端」按钮常驻稳定性——新增 4 级可见优先 DOM 锚点（含 `pane-titlebar-toolbar` / `title-menu-bar` 常驻容器兜底）、rAF 防抖监听 + 2.5s 周期自愈、Sidecar 端口/Token 变更热同步，以及深浅主题自适应高亮态
+- `ghostty-terminal`：强化 Windows 兼容——多路径（`APPDATA` / `LOCALAPPDATA`）按修改时间探活 `DevToolsActivePort` 自动跳过残留死端口、强制 IPv4 连接规避 `localhost` 解析 `::1` 拒连、补全 64-bit WebSocket 帧头与 101 握手校验及防重入轮询锁
+
 ## v1.6.3 (2026-12-11)
 - 点击行展示真实作者 Blame、支持在 IDE 中以项目工作区打开文件并优化生成按钮 Loading 对齐
 

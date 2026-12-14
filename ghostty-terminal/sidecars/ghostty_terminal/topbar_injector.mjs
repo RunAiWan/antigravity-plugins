@@ -4,25 +4,46 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
-function resolvePortFile() {
+function resolvePortFiles() {
+  const candidates = [];
   if (process.platform === 'win32') {
     const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
-    return path.join(appData, 'Antigravity', 'DevToolsActivePort');
-  }
-  if (process.platform === 'linux') {
+    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+    candidates.push(
+      path.join(appData, 'Antigravity', 'DevToolsActivePort'),
+      path.join(localAppData, 'Antigravity', 'DevToolsActivePort'),
+    );
+  } else if (process.platform === 'linux') {
     const cfg = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
-    return path.join(cfg, 'Antigravity', 'DevToolsActivePort');
+    candidates.push(
+      path.join(cfg, 'Antigravity', 'DevToolsActivePort'),
+      path.join(os.homedir(), '.config', 'Antigravity', 'DevToolsActivePort'),
+    );
+  } else {
+    candidates.push(path.join(os.homedir(), 'Library/Application Support/Antigravity/DevToolsActivePort'));
   }
-  return path.join(os.homedir(), 'Library/Application Support/Antigravity/DevToolsActivePort');
+
+  const seen = new Set();
+  const existing = [];
+  for (const file of candidates) {
+    if (!file || seen.has(file)) continue;
+    seen.add(file);
+    try {
+      const st = fs.statSync(file);
+      if (st.isFile()) existing.push({ file, mtimeMs: st.mtimeMs || 0 });
+    } catch {}
+  }
+  existing.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return existing.map((x) => x.file);
 }
 
-const PORT_FILE = resolvePortFile();
-const INJECT_VERSION = '14';
+const INJECT_VERSION = '15';
 
 function connectWS(wsUrl) {
   const u = new URL(wsUrl);
+  const host = u.hostname === 'localhost' ? '127.0.0.1' : u.hostname;
   return new Promise((resolve, reject) => {
-    const sock = net.createConnection(Number(u.port), u.hostname);
+    const sock = net.createConnection({ host, port: Number(u.port) });
     const key = crypto.randomBytes(16).toString('base64');
     let upgraded = false;
     let buf = Buffer.alloc(0);
@@ -47,6 +68,13 @@ function connectWS(wsUrl) {
       if (!upgraded) {
         const idx = buf.indexOf('\r\n\r\n');
         if (idx === -1) return;
+        const headText = buf.subarray(0, idx).toString('utf8');
+        if (!/^HTTP\/1\.1\s+101\b/i.test(headText)) {
+          clearTimeout(timer);
+          sock.destroy();
+          reject(new Error('WS upgrade failed'));
+          return;
+        }
         upgraded = true;
         clearTimeout(timer);
         buf = buf.subarray(idx + 4);
@@ -55,9 +83,17 @@ function connectWS(wsUrl) {
             const id = nextId++;
             const payload = Buffer.from(JSON.stringify({ id, method, params }), 'utf8');
             const mask = crypto.randomBytes(4);
-            const hdr = payload.length < 126
-              ? Buffer.from([0x81, 0x80 | payload.length])
-              : Buffer.from([0x81, 0x80 | 126, (payload.length >> 8) & 255, payload.length & 255]);
+            let hdr;
+            if (payload.length < 126) {
+              hdr = Buffer.from([0x81, 0x80 | payload.length]);
+            } else if (payload.length < 65536) {
+              hdr = Buffer.from([0x81, 0x80 | 126, (payload.length >> 8) & 255, payload.length & 255]);
+            } else {
+              hdr = Buffer.alloc(10);
+              hdr[0] = 0x81;
+              hdr[1] = 0x80 | 127;
+              hdr.writeBigUInt64BE(BigInt(payload.length), 2);
+            }
             const masked = Buffer.alloc(payload.length);
             for (let i = 0; i < payload.length; i++) masked[i] = payload[i] ^ mask[i & 3];
             sock.write(Buffer.concat([hdr, mask, masked]));
@@ -567,7 +603,7 @@ function buildInjectScript(port, token) {
           iframe.setAttribute('src', nextUrl);
         }
         box.classList.add('open');
-        if (btn) btn.style.backgroundColor = 'rgba(255, 255, 255, 0.1)';
+        if (btn) btn.style.backgroundColor = 'color-mix(in srgb, currentColor 12%, transparent)';
         setTimeout(() => {
           try { iframe.contentWindow?.focus?.(); } catch {}
         }, 50);
@@ -580,23 +616,38 @@ function buildInjectScript(port, token) {
     const FALLBACK_BTN_CLASS =
       'agy-button agy-button-sm inline-flex items-center font-medium transition-colors select-none outline-none cursor-pointer justify-center disabled:opacity-50 bg-transparent text-muted-foreground hover:text-foreground hover:bg-secondary focus-visible:text-foreground focus-visible:bg-secondary h-7 text-base rounded-md gap-1.5 px-2 whitespace-nowrap !text-compact !font-normal text-secondary-foreground';
 
+    function isElVisible(el) {
+      if (!el || !el.isConnected) return false;
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    }
+
+    function pickVisible(list) {
+      return list.find((el) => isElVisible(el)) || list[0] || null;
+    }
+
     function findAnchor() {
-      const openIde =
-        document.querySelector('button[data-testid="open-editor-single"]') ||
-        Array.from(document.querySelectorAll('button, [role="button"]')).find((b) => {
+      const openIdeCandidates = [
+        ...document.querySelectorAll('button[data-testid="open-editor-single"]'),
+        ...Array.from(document.querySelectorAll('button, [role="button"]')).filter((b) => {
+          if (b.id === 'gt-topbar-term-btn') return false;
           const t = b.textContent || '';
           return t.includes('打开 IDE') || t.includes('Open IDE');
-        });
+        }),
+      ];
+      const openIde = pickVisible(openIdeCandidates);
       if (openIde && openIde.parentElement) {
-        return { parent: openIde.parentElement, className: openIde.className };
+        return { parent: openIde.parentElement, className: openIde.className || FALLBACK_BTN_CLASS };
       }
 
       // 「打开 IDE」按钮未渲染时（如面板较窄、无工作区或页面切换过渡期），
       // 回退到同一对话顶栏工具组中的常驻按钮（更多操作 / 切换概览面板）
-      const toolbarBtn =
-        document.querySelector('button[data-testid="titlebar-more-actions"]') ||
-        document.querySelector('button[data-testid="toggle-overview-panel"]') ||
-        Array.from(document.querySelectorAll('button, [role="button"]')).find((b) => {
+      const toolbarBtnCandidates = [
+        ...document.querySelectorAll('button[data-testid="titlebar-more-actions"], button[data-testid="toggle-overview-panel"]'),
+        ...Array.from(document.querySelectorAll('button, [role="button"]')).filter((b) => {
+          if (b.id === 'gt-topbar-term-btn') return false;
           const a = (b.getAttribute && (b.getAttribute('aria-label') || b.getAttribute('title'))) || '';
           return (
             a.includes('更多操作') ||
@@ -604,9 +655,23 @@ function buildInjectScript(port, token) {
             a.includes('切换概览面板') ||
             a.includes('Toggle overview')
           );
-        });
+        }),
+      ];
+      const toolbarBtn = pickVisible(toolbarBtnCandidates);
       if (toolbarBtn && toolbarBtn.parentElement) {
         return { parent: toolbarBtn.parentElement, className: FALLBACK_BTN_CLASS };
+      }
+
+      // 第三层兜底：直接定位顶栏工具区容器（兼容无工作区首页、窄窗、或未来按钮文案变更）
+      const toolbarHost = pickVisible([
+        ...document.querySelectorAll('[data-testid="pane-titlebar-toolbar"]'),
+        ...document.querySelectorAll('[data-testid="title-menu-bar"]'),
+      ]);
+      if (toolbarHost) {
+        const innerGroup = Array.from(toolbarHost.children).find(
+          (c) => c.tagName === 'DIV' && isElVisible(c),
+        );
+        return { parent: innerGroup || toolbarHost, className: FALLBACK_BTN_CLASS };
       }
       return null;
     }
@@ -620,7 +685,7 @@ function buildInjectScript(port, token) {
         if (existing.parentElement !== parent) {
           parent.insertBefore(existing, parent.firstChild);
         }
-        return true;
+        return isElVisible(existing);
       }
 
       const btn = document.createElement('button');
@@ -629,6 +694,7 @@ function buildInjectScript(port, token) {
       btn.title = '打开/收起悬浮终端';
       btn.setAttribute('data-no-drag', '');
       btn.className = anchor.className;
+      btn.style.flexShrink = '0';
       btn.innerHTML = \`
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0">
           <polyline points="4 17 10 11 4 5"></polyline>
@@ -676,66 +742,131 @@ function buildInjectScript(port, token) {
         closePopover();
       }
     };
-    const obs = new MutationObserver(() => {
-      if (!document.getElementById('gt-topbar-term-btn')) {
+    const ensureMounted = () => {
+      const btn = document.getElementById('gt-topbar-term-btn');
+      if (!btn || !btn.isConnected || !isElVisible(btn)) {
         mountTopbarButton();
       }
       onRouteCheck();
-    });
+    };
+    let rafId = 0;
+    const scheduleCheck = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        ensureMounted();
+      });
+    };
+    const obs = new MutationObserver(scheduleCheck);
     obs.observe(document.body, { childList: true, subtree: true });
-    window.addEventListener('popstate', onRouteCheck);
+    const guardTimer = setInterval(ensureMounted, 2500);
+    window.addEventListener('popstate', scheduleCheck);
+    window.addEventListener('resize', scheduleCheck);
     window.__agyGhosttyTopbarCleanup = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      clearInterval(guardTimer);
       obs.disconnect();
-      window.removeEventListener('popstate', onRouteCheck);
+      window.removeEventListener('popstate', scheduleCheck);
+      window.removeEventListener('resize', scheduleCheck);
       document.getElementById('gt-float-box')?.__gtCleanupInteraction?.();
     };
     return 'installed';
   })()`;
 }
 
-export function startTopbarInjector(port, token) {
-  async function tick() {
-    if (!fs.existsSync(PORT_FILE)) return;
+function isExcludedTargetUrl(url) {
+  const u = String(url || '').trim().toLowerCase();
+  if (!u) return true;
+  return (
+    u.startsWith('devtools://') ||
+    u.startsWith('data:') ||
+    u.startsWith('about:') ||
+    u.startsWith('chrome-extension://') ||
+    u.startsWith('plugin://') ||
+    u.startsWith('blob:')
+  );
+}
+
+async function fetchActiveTargets() {
+  const portFiles = resolvePortFiles();
+  const seenPorts = new Set();
+  for (const portFile of portFiles) {
     let cdpPort = '';
     try {
-      cdpPort = fs.readFileSync(PORT_FILE, 'utf8').trim().split(/\r?\n/)[0].trim();
+      cdpPort = fs.readFileSync(portFile, 'utf8').trim().split(/\r?\n/)[0].trim();
     } catch {
-      return;
+      continue;
     }
-    if (!cdpPort) return;
+    if (!cdpPort || !/^\d+$/.test(cdpPort) || seenPorts.has(cdpPort)) continue;
+    seenPorts.add(cdpPort);
 
-    let targets = [];
     try {
-      const res = await fetch(`http://127.0.0.1:${cdpPort}/json`);
-      targets = await res.json();
+      const res = await fetch(`http://127.0.0.1:${cdpPort}/json`, {
+        signal: AbortSignal.timeout(1500),
+      });
+      if (!res.ok) continue;
+      const targets = await res.json();
+      if (Array.isArray(targets)) return targets;
     } catch {
-      return;
+      // 当前文件可能是残留死端口，继续尝试下一个候选文件
     }
+  }
+  return [];
+}
 
-    const pages = targets.filter(
-      (t) => t.type === 'page' && t.webSocketDebuggerUrl && (t.url || '').startsWith('https://127.0.0.1'),
-    );
+export function startTopbarInjector(port, token) {
+  const expectedFallbackUrl = `plugin://ghostty-terminal--ghostty_terminal-${port}/?token=${encodeURIComponent(token || '')}`;
+  let ticking = false;
 
-    for (const page of pages) {
-      try {
-        const ws = await connectWS(page.webSocketDebuggerUrl);
-        const probe = await ws.call('Runtime.evaluate', {
-          expression: `window.__agyGhosttyTopbarVer === ${JSON.stringify(INJECT_VERSION)} && !!document.getElementById('gt-topbar-term-btn')`,
-          returnByValue: true,
-        });
-        if (!probe?.result?.value) {
-          await ws.call('Runtime.evaluate', {
-            expression: buildInjectScript(port, token),
+  async function tick() {
+    if (ticking) return;
+    ticking = true;
+    try {
+      const targets = await fetchActiveTargets();
+      if (!targets.length) return;
+
+      const allPages = targets.filter(
+        (t) => t.type === 'page' && t.webSocketDebuggerUrl && !isExcludedTargetUrl(t.url),
+      );
+      const localHttpPages = allPages.filter((t) =>
+        /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])\b/i.test(t.url || ''),
+      );
+      const pages = localHttpPages.length ? localHttpPages : allPages;
+
+      for (const page of pages) {
+        let ws = null;
+        try {
+          ws = await connectWS(page.webSocketDebuggerUrl);
+          const probe = await ws.call('Runtime.evaluate', {
+            expression: `(() => {
+              const btn = document.getElementById('gt-topbar-term-btn');
+              if (!btn || !btn.isConnected) return false;
+              const r = btn.getBoundingClientRect();
+              return window.__agyGhosttyTopbarVer === ${JSON.stringify(INJECT_VERSION)}
+                && window.__agyGhosttyFallbackUrl === ${JSON.stringify(expectedFallbackUrl)}
+                && r.width > 0 && r.height > 0;
+            })()`,
             returnByValue: true,
           });
+          if (!probe?.result?.value) {
+            await ws.call('Runtime.evaluate', {
+              expression: buildInjectScript(port, token),
+              returnByValue: true,
+            });
+          }
+        } catch {
+          // retry on next tick
+        } finally {
+          try { ws?.close(); } catch {}
         }
-        ws.close();
-      } catch {
-        // retry on next tick
       }
+    } finally {
+      ticking = false;
     }
   }
 
   tick();
-  setInterval(tick, 4000);
+  setTimeout(tick, 1200);
+  setTimeout(tick, 2800);
+  setInterval(tick, 3000);
 }
