@@ -3184,14 +3184,6 @@
       gap: 10px;
       align-items: center;
     }
-    .wt-card-path {
-      font-family: var(--gb-font-mono);
-      font-size: 11.5px;
-      color: var(--gb-subtle);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
     .current-card.is-worktree {
       border-color: color-mix(in srgb, var(--gb-info) 48%, transparent);
       background: color-mix(in srgb, var(--gb-info) 8%, var(--gb-card));
@@ -3650,6 +3642,68 @@
       color: color-mix(in srgb, var(--gb-danger) 85%, var(--gb-fg));
       border-color: color-mix(in srgb, var(--gb-danger) 45%, transparent);
     }
+    .input-clear-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+      width: 100%;
+    }
+    .input-clear-wrap:has(> input.hidden) {
+      display: none;
+    }
+    .gb-key-wrap .input-clear-wrap,
+    .gb-mp-toolbar .input-clear-wrap {
+      flex: 1;
+      min-width: 0;
+    }
+    .gb-find-bar .input-clear-wrap {
+      width: 190px;
+      flex-shrink: 0;
+    }
+    .input-clear-wrap > input {
+      width: 100%;
+      padding-right: 26px !important;
+    }
+    .input-clear-wrap > input::-ms-clear,
+    .input-clear-wrap > input::-ms-reveal,
+    .input-clear-wrap > input::-webkit-search-cancel-button {
+      display: none;
+    }
+    .input-clear-btn,
+    .textarea-clear-btn {
+      position: absolute;
+      right: 5px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 18px;
+      height: 18px;
+      padding: 0;
+      border: none;
+      border-radius: 50%;
+      background: color-mix(in srgb, var(--gb-fg) 10%, transparent);
+      color: var(--gb-muted);
+      font-size: 12px;
+      line-height: 1;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background-color 0.12s var(--gb-ease), color 0.12s var(--gb-ease);
+    }
+    .textarea-clear-btn {
+      top: 32px;
+      right: 10px;
+      transform: none;
+    }
+    .input-clear-btn:hover,
+    .textarea-clear-btn:hover {
+      background: color-mix(in srgb, var(--gb-danger) 18%, transparent);
+      color: color-mix(in srgb, var(--gb-danger) 85%, var(--gb-fg));
+    }
+    .input-clear-btn.hidden,
+    .textarea-clear-btn.hidden {
+      display: none;
+    }
   </style>
 </head>
 <body>
@@ -3763,7 +3817,10 @@
         </select>
       </div>
       <div class="field-row">
-        <input class="input" id="mrTitleInput" placeholder="MR 标题（留空则自动从 Commit 提取）" autocomplete="off" />
+        <div class="input-clear-wrap">
+          <input class="input" id="mrTitleInput" placeholder="MR 标题（留空则自动从 Commit 提取）" autocomplete="off" />
+          <button type="button" class="input-clear-btn hidden" data-auto-clear aria-label="清空">×</button>
+        </div>
       </div>
       <div class="panel-actions">
         <span class="field-label" id="mrSourceHint"></span>
@@ -3787,7 +3844,10 @@
           <span id="mrPromptText">⚠️ 检测到需要确认的交互提示：</span>
           <div class="mr-targets hidden" id="mrJenkinsChoices" style="margin:4px 0"></div>
           <div class="merge-banner-actions">
-            <input class="input" id="mrPromptInput" style="width:190px;height:26px;padding:2px 8px;font-size:12px" placeholder="输入内容后回车，留空回车跳过" autocomplete="off" />
+            <div class="input-clear-wrap" style="width:190px;flex-shrink:0">
+              <input class="input" id="mrPromptInput" style="height:26px;padding:2px 8px;font-size:12px" placeholder="输入内容后回车，留空回车跳过" autocomplete="off" />
+              <button type="button" class="input-clear-btn hidden" data-auto-clear aria-label="清空">×</button>
+            </div>
             <button class="btn btn-sm btn-primary" id="btnMrPromptSend">发送</button>
             <button class="btn btn-sm btn-primary hidden" id="btnMrJenkinsConfirm">确认构建</button>
             <button class="btn btn-sm btn-danger" id="btnMrCloseAllConflicts">关闭全部 (a)</button>
@@ -3808,7 +3868,10 @@
     <div class="panel-box hidden" id="createBox">
       <div class="field-row">
         <label class="field-label" for="newBranchName">新分支名称（在当前工作区原地创建，不新建工作树目录）</label>
-        <input class="input" id="newBranchName" placeholder="例如：feat/order-rule 或 fix/bug-123" autocomplete="off" />
+        <div class="input-clear-wrap">
+          <input class="input" id="newBranchName" placeholder="例如：feat/order-rule 或 fix/bug-123" autocomplete="off" />
+          <button type="button" class="input-clear-btn hidden" data-auto-clear aria-label="清空">×</button>
+        </div>
       </div>
       <div class="field-row">
         <label class="field-label" for="baseBranchSelect">基于分支（基线）</label>
@@ -3845,7 +3908,10 @@
         </div>
         <div class="field-row" id="wtNewBranchRow">
           <label class="field-label" for="wtNewBranchInput">新分支名称</label>
-          <input class="input" id="wtNewBranchInput" placeholder="例如：feat/xxx 或 fix/bug-123" autocomplete="off" />
+          <div class="input-clear-wrap">
+            <input class="input" id="wtNewBranchInput" placeholder="例如：feat/xxx 或 fix/bug-123" autocomplete="off" />
+            <button type="button" class="input-clear-btn hidden" id="wtNewBranchClear" aria-label="清空新分支名称">×</button>
+          </div>
         </div>
         <div class="field-row">
           <label class="field-label" id="wtBaseLabel" for="wtBaseSelect">基于分支（基线）</label>
@@ -3859,12 +3925,15 @@
               <span class="wt-zt-select-main" id="wtZentaoLabel">选择要绑定的禅道任务（留空不绑定）</span>
               <span class="zt-caret"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 6 8 10 12 6"/></svg></span>
             </button>
-            <button type="button" class="wt-zt-clear-btn hidden" id="wtZentaoClear" title="清空已选禅道任务">×</button>
+            <button type="button" class="wt-zt-clear-btn hidden" id="wtZentaoClear" aria-label="清空已选禅道任务">×</button>
           </div>
         </div>
         <div class="field-row">
           <label class="field-label" for="wtDirInput">目录名称（留空自动生成）</label>
-          <input class="input" id="wtDirInput" placeholder="留空自动按分支名生成" autocomplete="off" />
+          <div class="input-clear-wrap">
+            <input class="input" id="wtDirInput" placeholder="留空自动按分支名生成" autocomplete="off" />
+            <button type="button" class="input-clear-btn hidden" id="wtDirClear" aria-label="清空目录名称">×</button>
+          </div>
           <div class="wt-path-preview" id="wtPathPreview">路径预览：-</div>
         </div>
         <div class="wt-opts">
@@ -3876,6 +3945,10 @@
             <input type="checkbox" id="wtOpenSession" checked />
             创建后自动切入会话
           </label>
+          <label class="checkbox-label hidden" id="wtTriggerPlanWrap" title="创建并切入新会话后，自动拉取关联禅道任务与需求内容发送给 AI 制定任务计划（仅整理方案，不改代码）">
+            <input type="checkbox" id="wtTriggerTaskPlan" />
+            立即触发任务计划
+          </label>
           <label class="checkbox-label hidden" id="wtCarryWrap" title="自动 stash 当前工作区未提交更改并恢复到新工作树，原工作区恢复干净">
             <input type="checkbox" id="wtCarryChanges" />
             <span id="wtCarryLabel">带走当前未提交改动</span>
@@ -3884,6 +3957,7 @@
         <div class="panel-actions">
           <span class="field-label" id="wtModeHint">适合并行开发新需求</span>
           <div class="panel-actions-right">
+            <button class="btn btn-sm hidden" type="button" id="btnClearWtForm">清空</button>
             <button class="btn btn-sm" id="btnCancelWt">取消</button>
             <button class="btn btn-primary btn-sm" id="btnDoCreateWt">一键创建</button>
           </div>
@@ -3916,6 +3990,7 @@
         <div class="commit-input-wrap">
           <textarea class="textarea" id="commitMsg" placeholder="消息（⌘Enter 提交）"></textarea>
           <button class="gen-btn" id="btnGenMsg" title="根据改动自动生成提交说明">✨ 生成</button>
+          <button type="button" class="textarea-clear-btn hidden" data-auto-clear aria-label="清空">×</button>
         </div>
         <div class="panel-actions">
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
@@ -3937,7 +4012,10 @@
       </div>
 
       <!-- 搜索框 -->
-      <input class="search-input" id="searchInput" placeholder="搜索分支名或提交说明…" />
+      <div class="input-clear-wrap" id="searchInputWrap">
+        <input class="search-input" id="searchInput" placeholder="搜索分支名或提交说明…" />
+        <button type="button" class="input-clear-btn hidden" data-auto-clear aria-label="清空">×</button>
+      </div>
 
       <!-- 主列表区 -->
       <div class="list" id="listContainer">
@@ -3981,12 +4059,18 @@
             </div>
             <div class="field-row">
               <label class="field-label" for="aiCustomBaseUrl">Base URL</label>
-              <input class="input" id="aiCustomBaseUrl" placeholder="https://api.anthropic.com" autocomplete="off" />
+              <div class="input-clear-wrap">
+                <input class="input" id="aiCustomBaseUrl" placeholder="https://api.anthropic.com" autocomplete="off" />
+                <button type="button" class="input-clear-btn hidden" data-auto-clear aria-label="清空">×</button>
+              </div>
             </div>
             <div class="field-row">
               <label class="field-label" for="aiCustomApiKey">API Key</label>
               <div class="gb-key-wrap">
-                <input class="input" id="aiCustomApiKey" type="password" placeholder="输入 API Key" autocomplete="off" />
+                <div class="input-clear-wrap">
+                  <input class="input" id="aiCustomApiKey" type="password" placeholder="输入 API Key" autocomplete="off" />
+                  <button type="button" class="input-clear-btn hidden" data-auto-clear aria-label="清空">×</button>
+                </div>
                 <button type="button" class="btn btn-xs" id="btnToggleApiKeyVis" title="显示/隐藏 API Key">👁</button>
               </div>
               <div class="gb-hint hidden" id="aiSavedKeyHint"></div>
@@ -4007,7 +4091,10 @@
                 <label class="field-label" for="aiCustomModels">模型名称（多个用英文逗号分隔）</label>
                 <button type="button" class="btn btn-xs" id="btnFetchCustomModels" title="从上游 /v1/models 获取模型列表并勾选">↓ 获取模型列表</button>
               </div>
-              <input class="input" id="aiCustomModels" placeholder="例如：claude-sonnet-4-20250514, qwen3.8-flash" autocomplete="off" />
+              <div class="input-clear-wrap">
+                <input class="input" id="aiCustomModels" placeholder="例如：claude-sonnet-4-20250514, qwen3.8-flash" autocomplete="off" />
+                <button type="button" class="input-clear-btn hidden" data-auto-clear aria-label="清空">×</button>
+              </div>
             </div>
             <div class="gb-hint">
               仅保存在本机 <code>~/.gemini/git-branches-ai.json</code>（权限 0600），不会修改 Claude Code 配置。
@@ -4041,7 +4128,10 @@
         </div>
       </div>
       <div class="gb-mp-toolbar">
-        <input class="input" id="aiModelPickerSearch" placeholder="搜索模型..." autocomplete="off" />
+        <div class="input-clear-wrap">
+          <input class="input" id="aiModelPickerSearch" placeholder="搜索模型..." autocomplete="off" />
+          <button type="button" class="input-clear-btn hidden" data-auto-clear aria-label="清空">×</button>
+        </div>
         <button type="button" class="btn btn-xs" id="btnModelPickerSelectAll">全选</button>
         <button type="button" class="btn btn-xs" id="btnModelPickerSelectNone">全不选</button>
       </div>
@@ -4102,13 +4192,19 @@
             </div>
           </div>
           <div class="gb-history-search">
-            <input type="text" id="diffHistorySearchInput" placeholder="搜索提交信息 / 作者 / Hash..." autocomplete="off" />
+            <div class="input-clear-wrap">
+              <input type="text" id="diffHistorySearchInput" placeholder="搜索提交信息 / 作者 / Hash..." autocomplete="off" />
+              <button type="button" class="input-clear-btn hidden" data-auto-clear aria-label="清空">×</button>
+            </div>
           </div>
           <div class="gb-history-list" id="diffHistoryList"></div>
         </aside>
         <div class="gb-diff-main">
           <div class="gb-find-bar hidden" id="diffFindBar">
-            <input type="text" id="diffFindInput" placeholder="查找代码..." autocomplete="off" />
+            <div class="input-clear-wrap">
+              <input type="text" id="diffFindInput" placeholder="查找代码..." autocomplete="off" />
+              <button type="button" class="input-clear-btn hidden" data-auto-clear aria-label="清空">×</button>
+            </div>
             <button type="button" class="btn btn-xs gb-diff-toggle" id="btnDiffFindCase" title="区分大小写">Aa</button>
             <span class="gb-find-count" id="diffFindCount">0 / 0</span>
             <button type="button" class="btn btn-xs" id="btnDiffFindPrev" title="上一处 (Shift+Enter)">▲</button>
@@ -4137,7 +4233,10 @@
       <div class="gb-blame-popover hidden" id="diffBlamePopover"></div>
       <div class="gb-ref-menu hidden" id="diffRefMenu">
         <div class="gb-ref-menu-search">
-          <input type="text" id="diffRefMenuInput" placeholder="筛选分支或提交..." autocomplete="off" />
+          <div class="input-clear-wrap">
+            <input type="text" id="diffRefMenuInput" placeholder="筛选分支或提交..." autocomplete="off" />
+            <button type="button" class="input-clear-btn hidden" data-auto-clear aria-label="清空">×</button>
+          </div>
         </div>
         <div class="gb-ref-menu-list" id="diffRefMenuList"></div>
       </div>
@@ -4664,7 +4763,7 @@
       return p;
     }
 
-    async function openWorktreeSession(wtPath, branchHint = '', forceNew = false) {
+    async function openWorktreeSession(wtPath, branchHint = '', forceNew = false, triggerTaskPlan = false) {
       if (!wtPath) return false;
       try {
         const wtKey = normalizeWsPath(wtPath);
@@ -4684,6 +4783,7 @@
           branch: branchHint,
           forceNew,
           bypassCache,
+          triggerTaskPlan: Boolean(triggerTaskPlan),
           mainRepoRoot: state.repo?.mainRepoRoot || '',
           isMain: matchedWt ? Boolean(matchedWt.isMain) : undefined,
         });
@@ -5066,6 +5166,7 @@
       $('btnToggleCreate')?.classList.toggle('btn-primary', state.tab !== 'worktrees');
       renderList();
       renderSubreposDock();
+      window.__gbSyncClearBtns?.();
     }
 
     function renderFileItem(f, isStagedGroup, targetWorkspace = state.activeWorkspace) {
@@ -5237,13 +5338,14 @@
             const isConfirmFetchMerge = matchPending('confirm-fetch-merge', b.name);
             const isPushBranch = matchPending('push-branch', b.name);
             const hasRemoteTrack = Boolean(b.upstream && !b.gone);
+            const bZtBind = repo.zentaoAvailable && b.name ? getZentaoBindingForBranch(repo, b.name) : null;
             let actionsHtml = '';
             if (b.isCurrent) {
               actionsHtml = '<span class="badge badge-green">当前</span>';
             } else if (b.worktreePath) {
               actionsHtml = `
                 <button class="btn btn-sm btn-primary" data-act="switch-workspace" data-workspace="${escapeHtml(b.worktreePath)}" data-tip="切入该分支所在的工作树及对应会话窗口">切入</button>
-                <button class="btn btn-sm" data-act="wt-new-session" data-wt-path="${escapeHtml(b.worktreePath)}" data-branch="${escapeHtml(b.name)}" data-tip="在该分支工作树下创建新会话窗口">+会话</button>
+                ${renderNewSessionBtnHtml(b.worktreePath, b.name, bZtBind)}
                 <button class="btn btn-sm btn-more" data-act="open-branch-menu" data-menu-kind="local-worktree" ${wsAttr} data-wt-path="${escapeHtml(b.worktreePath)}" data-branch="${escapeHtml(b.name)}" data-ahead="${b.ahead || 0}" data-upstream="${escapeHtml(b.upstream || '')}" data-gone="${b.gone ? '1' : '0'}" title="更多操作（复制分支名、拉取、打开目录/终端）">更多</button>`;
             } else if (isForceDel || isForceDelRemote) {
               actionsHtml = `<button class="btn btn-sm btn-danger" data-act="${isForceDelRemote ? 'confirm-force-del-remote' : 'confirm-force-del'}" ${wsAttr} data-branch="${escapeHtml(b.name)}" data-tip="使用 git branch -D 强制删除未完全合并的分支">强制删除</button>
@@ -5345,7 +5447,9 @@
 
       if (tab === 'worktrees') {
         const allWts = repo.worktrees || [];
-        const rows = allWts.filter((w) => !q || w.name.toLowerCase().includes(q) || (w.branch || '').toLowerCase().includes(q) || w.path.toLowerCase().includes(q) || matchesZentaoQuery(getZentaoBindingForBranch(repo, w.branch), q));
+        const rows = allWts
+          .filter((w) => !q || w.name.toLowerCase().includes(q) || (w.branch || '').toLowerCase().includes(q) || w.path.toLowerCase().includes(q) || matchesZentaoQuery(getZentaoBindingForBranch(repo, w.branch), q))
+          .sort((a, b) => Number(Boolean(b.isActive)) - Number(Boolean(a.isActive)));
         const hasPrunable = allWts.some((w) => w.prunable || !w.exists);
         const mergedCleanable = allWts.filter((w) => (
           !w.isMain
@@ -5430,6 +5534,7 @@
             }
           }
 
+          const ztBind = repo.zentaoAvailable && wt.branch ? getZentaoBindingForBranch(repo, wt.branch) : null;
           const canFinishConflict = Boolean(wt.conflictTarget?.targetEnv && wt.exists && !wt.isMerging && wt.changesCount === 0);
           let actionsHtml = '';
           if (isRemoveForce || isRemoveForceDelBranch || isRemoveForceDelRemote) {
@@ -5468,7 +5573,7 @@
             actionsHtml = `
               ${canFinishConflict ? `<button class="btn btn-sm btn-green" data-act="wt-ask-conflict-finish" data-wt-path="${escapeHtml(wt.path)}" data-target-env="${escapeHtml(wt.conflictTarget.targetEnv)}" data-tip="推送合并结果到 origin/${escapeHtml(wt.conflictTarget.targetEnv)} 并销毁临时工作树（需二次确认）">推送至 ${escapeHtml(wt.conflictTarget.targetEnv)} 并销毁</button>` : ''}
               ${!wt.isActive && wt.exists ? `<button class="btn btn-sm btn-primary" data-act="switch-workspace" data-workspace="${escapeHtml(wt.path)}" data-tip="切入此工作树并自动切换/创建对应会话窗口">切入</button>` : ''}
-              ${wt.exists ? `<button class="btn btn-sm" data-act="wt-new-session" data-wt-path="${escapeHtml(wt.path)}" data-branch="${escapeHtml(wt.branch || '')}" data-tip="为该工作树新建一个 Antigravity 会话窗口">+会话</button>` : ''}
+              ${wt.exists ? renderNewSessionBtnHtml(wt.path, wt.branch || '', ztBind) : ''}
               ${wt.exists ? `<button class="btn btn-sm" data-act="wt-open-ide" data-wt-path="${escapeHtml(wt.path)}" data-tip="选择本地已安装的 IDE 打开该工作树目录" style="display:inline-flex;align-items:center;gap:3px">IDE <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 6 8 10 12 6"/></svg></button>` : ''}
               <button class="btn btn-sm btn-more" data-act="open-branch-menu" data-menu-kind="worktree" ${wsAttr} data-wt-path="${escapeHtml(wt.path)}" data-wt-name="${escapeHtml(wt.name)}" data-branch="${escapeHtml(wt.branch || '')}" data-is-main="${wt.isMain ? '1' : '0'}" data-exists="${wt.exists ? '1' : '0'}" data-has-nm="${wt.hasNodeModules ? '1' : '0'}" data-nm-mode="${escapeHtml(nmMode)}" data-deps-cloning="${wt.depsCloning ? '1' : '0'}" data-is-conflict="${isConflictWt ? '1' : '0'}" data-has-remote="${wt.hasRemote ? '1' : '0'}" data-unpushed="${wt.unpushedCount || 0}" data-remote-temp="${escapeHtml(wt.remoteTempBranch || '')}" title="更多操作（终端、访达/目录、依赖、移除）">更多</button>`;
           }
@@ -5478,7 +5583,6 @@
             : (wt.name && wt.name !== titleBranch
               ? `<span class="item-name-text">${escapeHtml(titleBranch)}</span><span style="font-size:11px;color:var(--gb-subtle);font-weight:400;flex-shrink:1;overflow:hidden;text-overflow:ellipsis">(${escapeHtml(wt.name)})</span>`
               : `<span class="item-name-text">${escapeHtml(titleBranch)}</span>`);
-          const ztBind = repo.zentaoAvailable && wt.branch ? getZentaoBindingForBranch(repo, wt.branch) : null;
           const wtZentaoRow = repo.zentaoAvailable && wt.branch
             ? `<div class="zt-row">${renderZentaoControlHtml({ branch: wt.branch, worktreePath: wt.path, workspace: targetWorkspace, binding: ztBind, compact: false, showUnbound: true })}</div>`
             : '';
@@ -5489,7 +5593,6 @@
                   ${wt.isActive ? '<span class="branch-dot"></span>' : ''}
                   ${cardTitleHtml}
                 </div>
-                <div class="wt-card-path" title="${escapeHtml(wt.path)}">${escapeHtml(wt.path)}</div>
                 <div class="item-sub" title="${escapeHtml(wt.subject)}">${escapeHtml(wt.shortHash || '-')} · ${escapeHtml(wt.relTime || '-')} · ${escapeHtml(wt.subject || '')}</div>
               </div>
               <div class="item-actions" style="flex-wrap:wrap;justify-content:flex-end">${actionsHtml}</div>
@@ -5659,6 +5762,7 @@
               <div class="commit-input-wrap">
                 <textarea class="textarea" data-sub-commit-msg ${wsAttr} placeholder="子仓库提交说明…">${escapeHtml(commitMsg)}</textarea>
                 <button class="gen-btn" data-act="sub-gen-msg" ${wsAttr} title="根据子仓库改动自动生成提交说明">✨ 生成</button>
+                <button type="button" class="textarea-clear-btn${commitMsg ? '' : ' hidden'}" data-auto-clear aria-label="清空">×</button>
               </div>
               <div class="panel-actions">
                 <label class="checkbox-label">
@@ -5674,7 +5778,7 @@
           : '';
 
         const searchSection = (tab !== 'changes' && tab !== 'stash')
-          ? `<input class="search-input" data-sub-search ${wsAttr} value="${escapeHtml(query)}" placeholder="搜索子仓库分支或提交说明…" />`
+          ? `<div class="input-clear-wrap"><input class="search-input" data-sub-search ${wsAttr} value="${escapeHtml(query)}" placeholder="搜索子仓库分支或提交说明…" /><button type="button" class="input-clear-btn${query ? '' : ' hidden'}" data-auto-clear aria-label="清空">×</button></div>`
           : '';
 
         const listHtml = renderRepoTabBody(sub, {
@@ -5926,6 +6030,7 @@
 
     function autoResizeCommitMsg() {
       const el = $('commitMsg');
+      window.__gbSyncClearBtns?.(el?.parentElement);
       if (!el || el.offsetParent === null) return;
       el.style.height = 'auto';
       const next = Math.min(Math.max(el.scrollHeight + 2, 54), 220);
@@ -6224,6 +6329,7 @@
         const el = $(id);
         if (el) el.disabled = flag;
       });
+      window.__gbSyncClearBtns?.($('mrBox'));
     }
 
     $('btnCancelMr').addEventListener('click', () => {
@@ -7079,6 +7185,7 @@
         claudeHint?.classList.remove('gb-no-trans');
         customBox?.classList.remove('gb-no-trans');
         modal.classList.remove('hidden');
+        window.__gbSyncClearBtns?.(modal);
       }
 
       function closeAiConfigModal() {
@@ -9814,6 +9921,7 @@
     function refreshListsUI() {
       renderList();
       renderSubreposDock();
+      window.__gbSyncClearBtns?.();
     }
 
     async function handleRepoDblClick(e) {
@@ -10024,9 +10132,20 @@
         if (act === 'wt-new-session') {
           const wtPath = btn.dataset.wtPath || '';
           const wtBranch = btn.dataset.branch || '';
+          const ztId = Number(btn.dataset.ztId || 0) || 0;
+          if (ztId > 0 && window.__gbShowSessionPicker) {
+            window.__gbShowSessionPicker(btn, {
+              wtPath,
+              branch: wtBranch,
+              ztId,
+              ztType: btn.dataset.ztType || 'task',
+              ztTitle: btn.dataset.ztTitle || '',
+            });
+            return;
+          }
           setBusy(true, btn);
           try {
-            await openWorktreeSession(wtPath, wtBranch, true);
+            await openWorktreeSession(wtPath, wtBranch, true, false);
           } finally {
             setBusy(false);
           }
@@ -10586,6 +10705,47 @@
       }
     }
 
+    function isZentaoPlanEligible(item) {
+      if (!item || !item.id) return false;
+      const type = String(item.type || item.itemType || 'task').toLowerCase() === 'bug' ? 'bug' : 'task';
+      const st = String(item.status || '').trim().toLowerCase();
+      return type === 'bug' ? st === 'active' : (st === 'doing' || st === 'wait');
+    }
+
+    function renderNewSessionBtnHtml(wtPath, branch, ztBind) {
+      const eligible = isZentaoPlanEligible(ztBind);
+      if (eligible) {
+        const idTag = ztBind.type === 'bug' ? `Bug #${ztBind.id}` : `#${ztBind.id}`;
+        return `<button class="btn btn-sm" data-act="wt-new-session" data-wt-path="${escapeHtml(wtPath)}" data-branch="${escapeHtml(branch || '')}" data-zt-id="${escapeHtml(String(ztBind.id))}" data-zt-type="${escapeHtml(ztBind.type || 'task')}" data-zt-title="${escapeHtml(ztBind.title || '')}" data-tip="选择新建空白会话，或带入禅道 ${escapeHtml(idTag)} 立即触发任务计划" style="display:inline-flex;align-items:center;gap:3px">+会话 <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 6 8 10 12 6"/></svg></button>`;
+      }
+      return `<button class="btn btn-sm" data-act="wt-new-session" data-wt-path="${escapeHtml(wtPath)}" data-branch="${escapeHtml(branch || '')}" data-tip="为该工作树新建一个 Antigravity 会话窗口">+会话</button>`;
+    }
+
+    function syncWtTriggerPlanOption() {
+      const wrap = $('wtTriggerPlanWrap');
+      const chk = $('wtTriggerTaskPlan');
+      if (!wrap || !chk) return;
+      const openSession = Boolean($('wtOpenSession')?.checked);
+      const canTrigger = Boolean(
+        state.repo?.zentaoAvailable
+        && state.wtMode !== 'detach'
+        && openSession
+        && isZentaoPlanEligible(state.wtZentaoItem)
+      );
+      wrap.classList.toggle('hidden', !canTrigger);
+      if (!canTrigger) chk.checked = false;
+    }
+
+    function syncWtClearBtns() {
+      const hasBranch = Boolean(($('wtNewBranchInput')?.value || '').length);
+      const hasDir = Boolean(($('wtDirInput')?.value || '').length);
+      const hasZt = Boolean(state.wtZentaoItem);
+      $('wtNewBranchClear')?.classList.toggle('hidden', !hasBranch);
+      $('wtDirClear')?.classList.toggle('hidden', !hasDir);
+      $('btnClearWtForm')?.classList.toggle('hidden', !(hasBranch || hasDir || hasZt));
+      syncWtTriggerPlanOption();
+    }
+
     function updateWtPreview() {
       const mainRoot = state.repo?.mainRepoRoot || state.repo?.repoRoot || '';
       const mainName = state.repo?.mainRepoName || state.repo?.repoName || 'repo';
@@ -10598,6 +10758,7 @@
       const slug = sanitizeClientSlug(rawSlug);
       $('wtPathPreview').textContent = `路径预览：${parentDir}${sep}${mainName}-worktrees${sep}${slug}`;
       updateWtBaseWarn();
+      syncWtClearBtns();
     }
 
     function renderWtZentaoField() {
@@ -10608,7 +10769,10 @@
       if (!row || !btn || !lbl || !clr) return;
       const show = Boolean(state.repo?.zentaoAvailable && state.wtMode !== 'detach');
       row.classList.toggle('hidden', !show);
-      if (!show) return;
+      if (!show) {
+        syncWtClearBtns();
+        return;
+      }
       const it = state.wtZentaoItem;
       if (!it) {
         btn.classList.add('is-empty');
@@ -10622,6 +10786,7 @@
         lbl.innerHTML = `<span class="zt-id-tag" style="${isBug ? 'color:color-mix(in srgb, var(--gb-red) 82%, var(--gb-fg))' : ''}">${escapeHtml(idText)}</span><span class="zt-title">${escapeHtml(it.title || idText)}</span>${it.statusLabel ? `<span class="zt-status${statusCls}">${escapeHtml(it.statusLabel)}</span>` : ''}`;
         clr.classList.remove('hidden');
       }
+      syncWtClearBtns();
     }
 
     function setWtMode(mode) {
@@ -10694,6 +10859,28 @@
     });
     $('wtNewBranchInput').addEventListener('input', updateWtPreview);
     $('wtDirInput').addEventListener('input', updateWtPreview);
+    $('wtOpenSession')?.addEventListener('change', syncWtTriggerPlanOption);
+    $('wtNewBranchClear')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      $('wtNewBranchInput').value = '';
+      updateWtPreview();
+      $('wtNewBranchInput').focus();
+    });
+    $('wtDirClear')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      $('wtDirInput').value = '';
+      updateWtPreview();
+      $('wtDirInput').focus();
+    });
+    $('btnClearWtForm')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      $('wtNewBranchInput').value = '';
+      $('wtDirInput').value = '';
+      state.wtZentaoItem = null;
+      renderWtZentaoField();
+      updateWtPreview();
+      if (state.wtMode === 'new-branch') $('wtNewBranchInput').focus();
+    });
     $('wtBaseSelect').addEventListener('change', () => {
       updateWtPreview();
       if (state.wtMode === 'existing') {
@@ -10774,6 +10961,11 @@
       const dirName = $('wtDirInput').value.trim();
       const linkDeps = $('wtLinkDeps').checked;
       const openSession = $('wtOpenSession').checked;
+      const triggerTaskPlan = Boolean(
+        openSession
+        && $('wtTriggerTaskPlan')?.checked
+        && !$('wtTriggerPlanWrap')?.classList.contains('hidden')
+      );
       const carryChanges = Boolean($('wtCarryChanges')?.checked && !$('wtCarryWrap')?.classList.contains('hidden'));
 
       if (mode === 'new-branch' && !newBranch) {
@@ -10796,6 +10988,7 @@
           fetchFirst: true,
           linkDeps,
           openSession,
+          triggerTaskPlan,
           carryChanges,
           zentaoItem: mode !== 'detach' ? state.wtZentaoItem : null,
         });
@@ -10803,6 +10996,7 @@
         $('wtNewBranchInput').value = '';
         $('wtDirInput').value = '';
         state.wtZentaoItem = null;
+        if ($('wtTriggerTaskPlan')) $('wtTriggerTaskPlan').checked = false;
         renderWtZentaoField();
         if ($('wtCarryChanges')) $('wtCarryChanges').checked = false;
         state.wtFormOpen = false;
@@ -10852,7 +11046,6 @@
         '.zt-opt-meta',
         '.zt-picker-branch',
         '.item-name-text',
-        '.wt-card-path',
         '.item-sub',
         '.branch-title',
         '.repo-name',
@@ -11578,6 +11771,80 @@
       $('listContainer').addEventListener('scroll', hideIdeMenu);
     })();
 
+    // New session action dropdown (when branch is bound to an active/wait ZenTao task)
+    (() => {
+      const sessMenu = document.createElement('div');
+      sessMenu.id = 'sessionActionMenu';
+      sessMenu.className = 'ctx-menu hidden';
+      document.body.appendChild(sessMenu);
+      let activeBtn = null;
+      let activeCtx = null;
+
+      function hideSessionMenu() {
+        sessMenu.classList.add('hidden');
+        activeBtn = null;
+        activeCtx = null;
+      }
+
+      function showSessionPicker(anchorEl, ctx) {
+        if (!ctx?.wtPath) return;
+        if (!sessMenu.classList.contains('hidden') && activeBtn === anchorEl) {
+          hideSessionMenu();
+          return;
+        }
+        activeBtn = anchorEl;
+        activeCtx = ctx;
+        const idTag = ctx.ztType === 'bug' ? `Bug #${ctx.ztId}` : `#${ctx.ztId}`;
+        sessMenu.innerHTML = `
+          <button type="button" class="ctx-item" data-sess-mode="blank">
+            <span>新建空白会话</span>
+            <span class="ctx-sub">不触发</span>
+          </button>
+          <button type="button" class="ctx-item primary" data-sess-mode="plan">
+            <span>新建会话并触发任务计划</span>
+            <span class="ctx-sub">${escapeHtml(idTag)}</span>
+          </button>
+        `;
+        sessMenu.classList.remove('hidden');
+        const rect = anchorEl.getBoundingClientRect();
+        const menuRect = sessMenu.getBoundingClientRect();
+        const pad = 8;
+        const left = Math.min(Math.max(pad, rect.right - menuRect.width), window.innerWidth - menuRect.width - pad);
+        const top = rect.bottom + 4 + menuRect.height <= window.innerHeight - pad
+          ? rect.bottom + 4
+          : Math.max(pad, rect.top - menuRect.height - 4);
+        sessMenu.style.left = `${left}px`;
+        sessMenu.style.top = `${top}px`;
+      }
+
+      window.__gbShowSessionPicker = showSessionPicker;
+
+      sessMenu.addEventListener('click', async (e) => {
+        const itemBtn = e.target.closest('.ctx-item[data-sess-mode]');
+        if (!itemBtn || !activeCtx) return;
+        const triggerPlan = itemBtn.dataset.sessMode === 'plan';
+        const { wtPath, branch } = activeCtx;
+        const triggerAnchor = activeBtn;
+        hideSessionMenu();
+        setBusy(true, triggerAnchor);
+        try {
+          await openWorktreeSession(wtPath, branch, true, triggerPlan);
+        } finally {
+          setBusy(false);
+        }
+      });
+
+      document.addEventListener('mousedown', (e) => {
+        if (!sessMenu.classList.contains('hidden') && !sessMenu.contains(e.target) && !e.target.closest('[data-act="wt-new-session"]')) {
+          hideSessionMenu();
+        }
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') hideSessionMenu();
+      });
+      $('listContainer').addEventListener('scroll', hideSessionMenu);
+    })();
+
     // ZenTao task binding picker popover
     (() => {
       const picker = document.createElement('div');
@@ -11589,7 +11856,10 @@
           <button type="button" class="btn btn-xs" id="ztPickerRefresh" data-zt-refresh="1" title="从禅道重新拉取最新任务列表">↻ 刷新</button>
         </div>
         <div class="zt-picker-controls">
-          <input class="zt-picker-search" id="ztPickerSearch" type="text" placeholder="搜索任务 ID、标题或需求号…" autocomplete="off" />
+          <div class="input-clear-wrap">
+            <input class="zt-picker-search" id="ztPickerSearch" type="text" placeholder="搜索任务 ID、标题或需求号…" autocomplete="off" />
+            <button type="button" class="input-clear-btn hidden" id="ztPickerSearchClear" aria-label="清空搜索内容">×</button>
+          </div>
           <div class="zt-picker-tabs" id="ztPickerTabs">
             <button type="button" class="zt-scope-chip active" data-zt-scope="assigned">指派给我</button>
             <button type="button" class="zt-scope-chip" data-zt-scope="all">全部</button>
@@ -11606,6 +11876,7 @@
       const branchEl = picker.querySelector('#ztPickerBranch');
       const refreshBtn = picker.querySelector('#ztPickerRefresh');
       const searchInput = picker.querySelector('#ztPickerSearch');
+      const searchClearBtn = picker.querySelector('#ztPickerSearchClear');
       const tabsEl = picker.querySelector('#ztPickerTabs');
       const warnEl = picker.querySelector('#ztPickerWarn');
       const listEl = picker.querySelector('#ztPickerList');
@@ -11631,12 +11902,22 @@
       searchInput.addEventListener('compositionend', (ev) => {
         isComposing = false;
         query = ev.target.value || '';
+        searchClearBtn?.classList.toggle('hidden', !query.length);
         renderPicker(false);
       });
       searchInput.addEventListener('input', (ev) => {
+        searchClearBtn?.classList.toggle('hidden', !(ev.target.value || '').length);
         if (isComposing || ev.isComposing) return;
         query = ev.target.value || '';
         renderPicker(false);
+      });
+      searchClearBtn?.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        query = '';
+        searchInput.value = '';
+        searchClearBtn.classList.add('hidden');
+        renderPicker(false);
+        searchInput.focus();
       });
 
       function hidePicker() {
@@ -11717,7 +11998,7 @@
 
         const filtered = itemsCache
           .filter((it) => {
-            if (scope === 'assigned') return it.scopeTag === 'assigned' || ['doing', 'wait', 'active'].includes(it.status);
+            if (scope === 'assigned') return it.scopeTag === 'assigned';
             if (scope === 'finished') return it.scopeTag === 'finished' || ['done', 'resolved', 'closed'].includes(it.status);
             if (scope === 'bug') return it.type === 'bug';
             return true;
@@ -11907,6 +12188,7 @@
         scope = 'assigned';
         isComposing = false;
         searchInput.value = '';
+        searchClearBtn?.classList.add('hidden');
         picker.classList.remove('hidden');
         renderPicker(true);
         setTimeout(() => {
@@ -12173,6 +12455,60 @@
           if (hovered !== el) el.classList.remove('sb-visible');
         }, 900));
       }, true);
+    })();
+
+    // Unified auto-clear controls for text inputs & textareas (no hover tooltips)
+    (function initClearableControls() {
+      function findField(btn) {
+        const wrap = btn?.closest('.input-clear-wrap, .commit-input-wrap');
+        return wrap ? wrap.querySelector('input, textarea') : null;
+      }
+      function syncField(field) {
+        if (!field) return;
+        const wrap = field.closest('.input-clear-wrap, .commit-input-wrap');
+        const btn = wrap?.querySelector('[data-auto-clear]');
+        if (!btn) return;
+        const show = Boolean((field.value || '').length) && !field.disabled && !field.readOnly;
+        btn.classList.toggle('hidden', !show);
+      }
+      function syncAll(root = document) {
+        const scope = root && typeof root.querySelectorAll === 'function' ? root : document;
+        scope.querySelectorAll('[data-auto-clear]').forEach((btn) => {
+          syncField(findField(btn));
+        });
+      }
+      window.__gbSyncClearBtns = syncAll;
+
+      document.addEventListener('input', (e) => {
+        if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+          syncField(e.target);
+        }
+      }, true);
+      document.addEventListener('change', (e) => {
+        if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+          syncField(e.target);
+        }
+      }, true);
+      document.addEventListener('focusin', (e) => {
+        if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+          syncField(e.target);
+        }
+      }, true);
+      document.addEventListener('click', (e) => {
+        const btn = e.target instanceof Element ? e.target.closest('[data-auto-clear]') : null;
+        if (!btn) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const field = findField(btn);
+        if (!field || field.disabled || field.readOnly) return;
+        field.value = '';
+        btn.classList.add('hidden');
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        field.dispatchEvent(new Event('change', { bubbles: true }));
+        field.focus();
+      }, true);
+
+      syncAll();
     })();
 
     (function bootStandaloneCompareIfNeeded() {
