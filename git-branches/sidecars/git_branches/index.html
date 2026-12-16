@@ -2591,7 +2591,8 @@
       border-radius: var(--gb-radius-sm);
       font-size: 11.5px;
       line-height: 1.45;
-      max-width: min(300px, calc(100vw - 16px));
+      width: max-content;
+      max-width: calc(100vw - 52px);
       white-space: pre-wrap;
       word-break: break-word;
       overflow-wrap: anywhere;
@@ -2606,6 +2607,12 @@
     .gb-tooltip.show {
       opacity: 1;
       transform: translateY(0);
+    }
+    .gb-tooltip.show.is-interactive {
+      pointer-events: auto;
+      user-select: text;
+      -webkit-user-select: text;
+      cursor: text;
     }
 
     /* Toast */
@@ -3278,11 +3285,11 @@
       font-family: var(--gb-font-mono);
       font-weight: 600;
       font-size: 11px;
-      color: color-mix(in srgb, #818cf8 78%, var(--gb-fg));
+      color: color-mix(in srgb, #6366f1 78%, var(--gb-fg));
       flex-shrink: 0;
     }
     .zt-trigger.is-bug .zt-id-tag {
-      color: color-mix(in srgb, #fb7185 82%, var(--gb-fg));
+      color: color-mix(in srgb, var(--gb-red) 82%, var(--gb-fg));
     }
     .zt-title {
       overflow: hidden;
@@ -3301,16 +3308,16 @@
       color: var(--gb-muted);
     }
     .zt-status.st-doing, .zt-status.st-active {
-      background: rgba(59, 130, 246, 0.18);
-      color: color-mix(in srgb, #60a5fa 80%, var(--gb-fg));
+      background: rgba(32, 128, 240, 0.14);
+      color: color-mix(in srgb, var(--gb-primary) 82%, var(--gb-fg));
     }
     .zt-status.st-done, .zt-status.st-resolved {
-      background: rgba(34, 197, 94, 0.16);
-      color: color-mix(in srgb, #4ade80 76%, var(--gb-fg));
+      background: rgba(24, 160, 88, 0.14);
+      color: color-mix(in srgb, var(--gb-green) 84%, var(--gb-fg));
     }
     .zt-status.st-wait, .zt-status.st-pause {
-      background: rgba(245, 158, 11, 0.16);
-      color: color-mix(in srgb, #fbbf24 78%, var(--gb-fg));
+      background: rgba(240, 160, 32, 0.14);
+      color: color-mix(in srgb, var(--gb-amber) 72%, var(--gb-fg));
     }
     .zt-caret {
       display: inline-flex;
@@ -3428,8 +3435,8 @@
     .zt-picker-warn {
       padding: 5px 10px;
       font-size: 11px;
-      color: color-mix(in srgb, #f59e0b 82%, var(--gb-fg));
-      background: rgba(245, 158, 11, 0.1);
+      color: color-mix(in srgb, var(--gb-amber) 70%, var(--gb-fg));
+      background: rgba(240, 160, 32, 0.12);
       border-bottom: 1px solid var(--gb-border);
     }
     .zt-picker-list {
@@ -3521,10 +3528,10 @@
       font-family: var(--gb-font-mono);
       font-size: 11px;
       font-weight: 600;
-      color: color-mix(in srgb, #818cf8 82%, var(--gb-fg));
+      color: color-mix(in srgb, #6366f1 78%, var(--gb-fg));
     }
     .zt-opt.is-bug .zt-opt-id {
-      color: color-mix(in srgb, #fb7185 84%, var(--gb-fg));
+      color: color-mix(in srgb, var(--gb-red) 82%, var(--gb-fg));
     }
     .zt-opt-meta {
       font-size: 10px;
@@ -3538,13 +3545,13 @@
       white-space: nowrap;
     }
     .zt-opt-meta.is-rec {
-      background: rgba(16, 185, 129, 0.18);
-      color: color-mix(in srgb, #34d399 80%, var(--gb-fg));
+      background: rgba(24, 160, 88, 0.14);
+      color: color-mix(in srgb, var(--gb-green) 84%, var(--gb-fg));
       font-weight: 600;
     }
     .zt-opt-meta.is-cur {
-      background: rgba(99, 102, 241, 0.22);
-      color: color-mix(in srgb, #a5b4fc 84%, var(--gb-fg));
+      background: color-mix(in srgb, #6366f1 16%, transparent);
+      color: color-mix(in srgb, #6366f1 78%, var(--gb-fg));
       font-weight: 600;
     }
     .zt-opt-title {
@@ -10612,7 +10619,7 @@
         const idText = isBug ? `Bug #${it.id}` : `#${it.id}`;
         const statusCls = it.status ? ` st-${escapeHtml(it.status)}` : '';
         btn.classList.remove('is-empty');
-        lbl.innerHTML = `<span class="zt-id-tag" style="${isBug ? 'color:color-mix(in srgb, #fb7185 82%, var(--gb-fg))' : ''}">${escapeHtml(idText)}</span><span class="zt-title">${escapeHtml(it.title || idText)}</span>${it.statusLabel ? `<span class="zt-status${statusCls}">${escapeHtml(it.statusLabel)}</span>` : ''}`;
+        lbl.innerHTML = `<span class="zt-id-tag" style="${isBug ? 'color:color-mix(in srgb, var(--gb-red) 82%, var(--gb-fg))' : ''}">${escapeHtml(idText)}</span><span class="zt-title">${escapeHtml(it.title || idText)}</span>${it.statusLabel ? `<span class="zt-status${statusCls}">${escapeHtml(it.statusLabel)}</span>` : ''}`;
         clr.classList.remove('hidden');
       }
     }
@@ -10902,7 +10909,7 @@
           if (measureEl !== overflowEl) stripOverflowTitle(measureEl);
           if (isOverflowing(measureEl)) {
             const text = (measureEl.textContent || measureEl.getAttribute('data-overflow-tip') || '').trim();
-            if (text) return { anchorEl: overflowEl, text, delayMs: OVERFLOW_TIP_DELAY_MS };
+            if (text) return { anchorEl: overflowEl, text, delayMs: OVERFLOW_TIP_DELAY_MS, interactive: true };
           }
           // 文本完整显示时，如果该节点本身不是其他说明按钮，直接不弹提示
           const expl = startEl.closest('[data-tip], button[title]');
@@ -10915,21 +10922,40 @@
         const explTarget = startEl.closest('[data-tip], button[title]');
         if (explTarget) {
           const text = getExplanatoryTipText(explTarget);
-          if (text) return { anchorEl: explTarget, text, delayMs: 0 };
+          if (text) return { anchorEl: explTarget, text, delayMs: 0, interactive: false };
         }
         return null;
       }
 
-      function showTip(anchorEl, text) {
+      function showTip(anchorEl, text, interactive = false) {
         if (!anchorEl || !text) return hideTip();
         clearTimeout(showTimer);
         clearTimeout(hideTimer);
         pendingEl = null;
         activeEl = anchorEl;
         tipEl.textContent = text;
+        tipEl.classList.toggle('is-interactive', Boolean(interactive));
+        tipEl.style.width = '';
         tipEl.style.left = '0px';
         tipEl.style.top = '0px';
         tipEl.classList.add('show');
+
+        // 换行后按实际最长行宽度收紧气泡，消除长词换行导致的右侧大段空白
+        try {
+          const range = document.createRange();
+          range.selectNodeContents(tipEl);
+          const rects = Array.from(range.getClientRects());
+          if (rects.length > 1) {
+            const maxLineW = rects.reduce((m, r) => Math.max(m, r.width), 0);
+            const cs = getComputedStyle(tipEl);
+            const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0)
+              + (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0);
+            const tightW = Math.ceil(maxLineW + padX + 4);
+            if (tightW > 40 && tightW < tipEl.offsetWidth - 4) {
+              tipEl.style.width = `${tightW}px`;
+            }
+          }
+        } catch {}
 
         const rect = anchorEl.getBoundingClientRect();
         const tw = tipEl.offsetWidth;
@@ -10947,10 +10973,30 @@
         clearTimeout(hideTimer);
         pendingEl = null;
         activeEl = null;
-        tipEl.classList.remove('show');
+        tipEl.classList.remove('show', 'is-interactive');
       }
 
+      function scheduleHide(delayMs = 160) {
+        clearTimeout(hideTimer);
+        hideTimer = setTimeout(hideTip, delayMs);
+      }
+
+      tipEl.addEventListener('mouseenter', () => {
+        clearTimeout(hideTimer);
+      });
+      tipEl.addEventListener('mouseleave', (e) => {
+        if (!activeEl) return;
+        const nextResolved = resolveTooltip(e.relatedTarget);
+        if (!nextResolved || nextResolved.anchorEl !== activeEl) {
+          scheduleHide(120);
+        }
+      });
+
       document.addEventListener('mouseover', (e) => {
+        if (tipEl.contains(e.target)) {
+          clearTimeout(hideTimer);
+          return;
+        }
         const resolved = resolveTooltip(e.target);
         if (resolved) {
           clearTimeout(hideTimer);
@@ -10960,17 +11006,21 @@
             clearTimeout(showTimer);
             if (activeEl && activeEl !== resolved.anchorEl) {
               activeEl = null;
-              tipEl.classList.remove('show');
+              tipEl.classList.remove('show', 'is-interactive');
             }
             pendingEl = resolved.anchorEl;
             showTimer = setTimeout(() => {
               if (pendingEl === resolved.anchorEl) {
-                showTip(resolved.anchorEl, resolved.text);
+                showTip(resolved.anchorEl, resolved.text, resolved.interactive);
               }
             }, resolved.delayMs);
           } else {
-            showTip(resolved.anchorEl, resolved.text);
+            showTip(resolved.anchorEl, resolved.text, resolved.interactive);
           }
+        } else if (activeEl && tipEl.classList.contains('is-interactive')) {
+          clearTimeout(showTimer);
+          pendingEl = null;
+          scheduleHide(180);
         } else if (activeEl || pendingEl) {
           hideTip();
         }
@@ -10978,16 +11028,22 @@
 
       document.addEventListener('mouseout', (e) => {
         if (!activeEl && !pendingEl) return;
+        if (e.relatedTarget && tipEl.contains(e.relatedTarget)) {
+          clearTimeout(hideTimer);
+          return;
+        }
         const nextResolved = resolveTooltip(e.relatedTarget);
         if (!nextResolved) {
           clearTimeout(showTimer);
           pendingEl = null;
-          clearTimeout(hideTimer);
-          hideTimer = setTimeout(hideTip, 60);
+          scheduleHide(tipEl.classList.contains('is-interactive') ? 180 : 60);
         }
       });
 
-      document.addEventListener('mousedown', hideTip, true);
+      document.addEventListener('mousedown', (e) => {
+        if (tipEl.contains(e.target)) return;
+        hideTip();
+      }, true);
       document.addEventListener('scroll', hideTip, true);
     })();
 
