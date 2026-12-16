@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import http from 'node:http';
 import net from 'node:net';
 import { execFile, spawn } from 'node:child_process';
-import { constants as fsConstants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, promises as fsp, readdirSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { constants as fsConstants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, promises as fsp, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep, toNamespacedPath } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -42,8 +42,8 @@ function uriToPath(input) {
 
 function samePath(a, b) {
   if (!a || !b) return false;
-  const na = resolve(a).normalize('NFC');
-  const nb = resolve(b).normalize('NFC');
+  const na = resolve(stripWinLongPrefix(uriToPath(String(a)))).normalize('NFC');
+  const nb = resolve(stripWinLongPrefix(uriToPath(String(b)))).normalize('NFC');
   return process.platform === 'win32' ? na.toLowerCase() === nb.toLowerCase() : na === nb;
 }
 
@@ -166,9 +166,12 @@ async function runGit(cwd, args, timeoutMs = 30000) {
 }
 
 function inferMainRepoFromWorktreePath(p) {
-  const m = String(p || '').replace(/[/\\]+$/, '').match(/^(.*)[/\\]([^/\\]+)-worktrees[/\\][^/\\]+$/);
+  const clean = stripWinLongPrefix(uriToPath(String(p || ''))).replace(/[/\\]+$/, '');
+  const m = clean.match(/^(.*)[/\\]([^/\\]+)-worktrees[/\\][^/\\]+$/);
   if (m && m[1] && m[2]) {
-    const candidate = join(m[1], m[2]);
+    // Windows 盘符根目录（如 D:\repo-worktrees\feat -> m[1] === "D:"），需补全反斜杠避免变成相对路径 D:repo
+    const parentBase = /^[a-zA-Z]:$/.test(m[1]) ? `${m[1]}\\` : m[1];
+    const candidate = join(parentBase, m[2]);
     if (existsSync(candidate)) return candidate;
   }
   return '';
@@ -1768,13 +1771,29 @@ async function ensureConversationForWorkspace(wtPath, titleHint = '', forceNew =
       createPayload.title = finalTitle;
     }
 
+    let zentaoPrompted = false;
+    let zentaoItem = null;
+    if (!options.isConflict && typeof options.resolveInitialPrompt === 'function') {
+      const promptMeta = await options.resolveInitialPrompt().catch(() => null);
+      if (promptMeta?.prompt) {
+        createPayload.prompt = [{ text: promptMeta.prompt }];
+        createPayload.model = 'pro';
+        createPayload.tags = ['zentao'];
+        if (!createPayload.title && promptMeta.title) {
+          createPayload.title = promptMeta.title;
+        }
+        zentaoPrompted = true;
+        zentaoItem = promptMeta.item || null;
+      }
+    }
+
     const createRes = await callAntigravityLs('product.v1.ConversationService/CreateConversation', createPayload);
     const conversationId = createRes?.conversation?.id;
     if (!conversationId) {
       throw new Error('创建 Antigravity 会话失败');
     }
     workspaceSessionCache.set(sessKey, { ts: Date.now(), projectId, conversationId });
-    return { projectId, conversationId, created: true, cached: false };
+    return { projectId, conversationId, created: true, cached: false, zentaoPrompted, zentaoItem };
   };
 
   if (!forceNew && !bypassCache) {
@@ -2658,6 +2677,10 @@ async function getRepoState(workspaceInput, prevEtag = '', opts = {}) {
   for (const wt of worktrees) {
     hash.update('\0').update(`${wt.path}|${wt.branch}|${wt.shortHash}|${wt.changesCount}|${wt.conflictsCount}|${wt.unpushedCount}|${wt.isMergedToMain ? 1 : 0}|${wt.isMerging ? 1 : 0}|${wt.hasNodeModules ? 1 : 0}|${wt.nodeModulesMode || ''}|${wt.depsCloning ? 1 : 0}|${wt.prunable ? 1 : 0}|${wt.conflictTarget?.targetEnv || ''}`);
   }
+  const mainRepoRoot = worktrees[0]?.path || repoRoot;
+  const ztBindings = computeZentaoBindingsForRepo(mainRepoRoot);
+  const ztSig = Object.keys(ztBindings).sort().map((k) => `${k}=${ztBindings[k].key}:${ztBindings[k].status || ''}:${ztBindings[k].title || ''}`).join('|');
+  hash.update('\0').update(ztSig);
   const etag = hash.digest('hex').slice(0, 16);
 
   if (prevEtag && prevEtag === etag) {
@@ -2677,7 +2700,6 @@ async function getRepoState(workspaceInput, prevEtag = '', opts = {}) {
 
   const mrScriptPath = findMrScriptPath(repoRoot);
   const modsName = detectMrModsName(repoRoot, submodulesRaw);
-  const mainRepoRoot = worktrees[0]?.path || repoRoot;
   const mainRepoName = basename(mainRepoRoot);
   const repoNorm = resolve(repoRoot);
   const branchWtMap = new Map();
@@ -2690,6 +2712,7 @@ async function getRepoState(workspaceInput, prevEtag = '', opts = {}) {
     ...b,
     worktreePath: branchWtMap.get(b.name) || '',
   }));
+  const zentaoAvailable = isZentaoWorkbenchAvailable();
 
   return {
     ok: true,
@@ -2705,6 +2728,8 @@ async function getRepoState(workspaceInput, prevEtag = '', opts = {}) {
     hasMrScript: Boolean(mrScriptPath),
     hasMods: Boolean(modsName),
     modsName,
+    zentaoAvailable,
+    zentaoBindings: ztBindings,
     submodules: submodulesRaw.map(({ rawStatus, ...rest }) => rest),
     ...parts,
   };
@@ -2829,6 +2854,1009 @@ function findClaudeBin() {
     if (c && existsSync(c)) return c;
   }
   return 'claude';
+}
+
+// ==================== ZenTao Task Binding Integration ====================
+const ZENTAO_BINDINGS_FILE = join(homedir(), '.gemini', 'git-branches-zentao.json');
+const ZT_TASK_STATUS_LABELS = {
+  wait: '未开始',
+  doing: '进行中',
+  done: '已完成',
+  pause: '已暂停',
+  cancel: '已取消',
+  closed: '已关闭',
+};
+const ZT_BUG_STATUS_LABELS = {
+  active: '激活',
+  resolved: '已解决',
+  closed: '已关闭',
+};
+
+let zentaoLiveCache = {
+  at: 0,
+  items: [],
+  baseUrl: '',
+  warning: '',
+  finishedPage: 0,
+  finishedPageTotal: 0,
+  finishedTotal: 0,
+};
+
+let ztDataDirCache = { checkedAt: 0, dir: '' };
+const ztJsonFileCache = new Map(); // filePath -> { checkedAt, mtimeMs, size, data }
+const ztHttpOfflineUntil = new Map(); // port -> timestamp ms
+
+function normZtRepoKey(p) {
+  if (!p) return '';
+  const raw = stripWinLongPrefix(uriToPath(String(p)));
+  const cleaned = resolve(raw).replace(/\\/g, '/').replace(/\/+$/, '');
+  return process.platform === 'win32' ? cleaned.toLowerCase() : cleaned;
+}
+
+function ztBindingKey(mainRepoRoot, branchName) {
+  return `${normZtRepoKey(mainRepoRoot)}::${String(branchName || '').trim()}`;
+}
+
+function resolveZentaoDataDir(forceRecheck = false) {
+  const now = Date.now();
+  const ttl = ztDataDirCache.dir ? 15000 : 5000;
+  if (!forceRecheck && ztDataDirCache.checkedAt && now - ztDataDirCache.checkedAt < ttl) {
+    if (!ztDataDirCache.dir || existsSync(join(ztDataDirCache.dir, 'state.json'))) {
+      return ztDataDirCache.dir;
+    }
+  }
+  const candidates = [];
+  if (process.env.ZENTAO_DATA_DIR) candidates.push(resolve(stripWinLongPrefix(process.env.ZENTAO_DATA_DIR)));
+  if (process.env.PLUGIN_DATA) {
+    const pd = resolve(stripWinLongPrefix(process.env.PLUGIN_DATA));
+    candidates.push(pd);
+    candidates.push(join(dirname(pd), 'zentao-workbench'));
+  }
+  candidates.push(join(homedir(), '.gemini', 'antigravity', 'plugin_data', 'zentao-workbench'));
+  if (process.platform === 'win32') {
+    if (process.env.APPDATA) candidates.push(join(process.env.APPDATA, 'Antigravity', 'plugin_data', 'zentao-workbench'));
+    if (process.env.LOCALAPPDATA) candidates.push(join(process.env.LOCALAPPDATA, 'Antigravity', 'plugin_data', 'zentao-workbench'));
+  }
+  candidates.push(join(homedir(), '.gemini', 'config', 'plugins', 'zentao-workbench', '.data'));
+  let found = '';
+  for (const dir of candidates) {
+    if (dir && existsSync(join(dir, 'state.json'))) {
+      found = dir;
+      break;
+    }
+  }
+  ztDataDirCache = { checkedAt: now, dir: found };
+  return found;
+}
+
+function isZentaoWorkbenchAvailable() {
+  if (resolveZentaoDataDir()) return true;
+  if (existsSync(ZENTAO_BINDINGS_FILE)) return true;
+  return false;
+}
+
+function readJsonSafe(filePath, { bypassCache = false } = {}) {
+  if (!filePath) return null;
+  const now = Date.now();
+  const cached = ztJsonFileCache.get(filePath);
+  // Windows NTFS + Defender 下避免高频轮询重复 stat/read 100KB+ JSON
+  const statCooldownMs = process.platform === 'win32' ? 1500 : 300;
+  if (!bypassCache && cached && now - cached.checkedAt < statCooldownMs) {
+    return cached.data;
+  }
+  try {
+    const st = statSync(filePath);
+    if (!bypassCache && cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+      cached.checkedAt = now;
+      return cached.data;
+    }
+    const data = JSON.parse(readFileSync(filePath, 'utf-8'));
+    ztJsonFileCache.set(filePath, { checkedAt: now, mtimeMs: st.mtimeMs, size: st.size, data });
+    return data;
+  } catch {
+    ztJsonFileCache.delete(filePath);
+    return null;
+  }
+}
+
+function writeJsonFileSafe(filePath, payload) {
+  const jsonText = JSON.stringify(payload, null, 2);
+  const writeOpts = process.platform === 'win32' ? { encoding: 'utf-8' } : { encoding: 'utf-8', mode: 0o600 };
+  mkdirSync(dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    writeFileSync(tmpPath, jsonText, writeOpts);
+    // Windows 下防杀毒软件/并发读取短暂占锁导致 EPERM/EBUSY，做小步重试原子替换
+    let renamed = false;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        renameSync(tmpPath, filePath);
+        renamed = true;
+        break;
+      } catch (err) {
+        if (process.platform !== 'win32' || !['EPERM', 'EBUSY', 'EACCES'].includes(err?.code)) {
+          break;
+        }
+        // 短暂自旋等待句柄释放（<= 25ms）
+        const until = Date.now() + 15 * (attempt + 1);
+        while (Date.now() < until) {}
+      }
+    }
+    if (!renamed) {
+      try { unlinkSync(tmpPath); } catch {}
+      writeFileSync(filePath, jsonText, writeOpts);
+    }
+    ztJsonFileCache.delete(filePath);
+    return true;
+  } catch {
+    try { unlinkSync(tmpPath); } catch {}
+    try {
+      writeFileSync(filePath, jsonText, writeOpts);
+      ztJsonFileCache.delete(filePath);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function readLocalZentaoBindingsStore(opts = {}) {
+  const data = readJsonSafe(ZENTAO_BINDINGS_FILE, opts);
+  return {
+    version: 1,
+    bindings: data?.bindings && typeof data.bindings === 'object' ? data.bindings : {},
+    unbound: data?.unbound && typeof data.unbound === 'object' ? data.unbound : {},
+  };
+}
+
+function writeLocalZentaoBindingsStore(store) {
+  writeJsonFileSafe(ZENTAO_BINDINGS_FILE, store);
+}
+
+function readZentaoWorkbenchSnapshot() {
+  const dataDir = resolveZentaoDataDir();
+  if (!dataDir) {
+    return { available: false, dataDir: '', state: null, cache: null, baseUrl: '', httpPort: 18765, loggedIn: false };
+  }
+  const state = readJsonSafe(join(dataDir, 'state.json'));
+  const cache = readJsonSafe(join(dataDir, 'workspace-cache.json'));
+  const baseUrl = String(state?.auth?.baseUrl || '').trim().replace(/\/+$/, '');
+  const httpPort = Number(state?.settings?.httpPort || 18765);
+  const loggedIn = Boolean(state?.auth?.token || state?.auth?.zentaosid);
+  return { available: Boolean(state), dataDir, state, cache, baseUrl, httpPort, loggedIn };
+}
+
+function normalizeZtItem(raw, fallbackType = 'task', baseUrl = '') {
+  if (!raw || typeof raw !== 'object') return null;
+  const type = String(raw.itemType || raw.type || fallbackType).toLowerCase() === 'bug' ? 'bug' : 'task';
+  const id = Number(raw.id);
+  if (!Number.isFinite(id) || id <= 0) return null;
+  const status = String(raw.status || '').trim();
+  const statusMap = type === 'bug' ? ZT_BUG_STATUS_LABELS : ZT_TASK_STATUS_LABELS;
+  const statusLabel = String(raw.statusLabel || statusMap[status] || status || '').trim();
+  const title = String(raw.title || raw.name || (type === 'bug' ? `Bug #${id}` : `任务 #${id}`)).trim();
+  const cleanBase = String(baseUrl || '').trim().replace(/\/+$/, '');
+  const url = String(raw.url || (cleanBase ? `${cleanBase}/${type}-view-${id}.html` : '')).trim();
+  return {
+    key: `${type}:${id}`,
+    type,
+    id,
+    title,
+    status,
+    statusLabel,
+    story: Number(raw.story || 0) || 0,
+    storyTitle: String(raw.storyTitle || '').trim(),
+    url,
+    scopeTag: String(raw.scopeTag || '').trim(),
+  };
+}
+
+function buildCacheItemIndex(cache, baseUrl) {
+  const map = new Map();
+  for (const t of Array.isArray(cache?.tasks) ? cache.tasks : []) {
+    const it = normalizeZtItem(t, 'task', baseUrl);
+    if (it) map.set(it.key, it);
+  }
+  for (const b of Array.isArray(cache?.bugs) ? cache.bugs : []) {
+    const it = normalizeZtItem(b, 'bug', baseUrl);
+    if (it) map.set(it.key, it);
+  }
+  return map;
+}
+
+function wfBelongsToMainRepo(wf, mainRepoRoot) {
+  if (!wf || !mainRepoRoot) return false;
+  if (wf.repoPath && samePath(wf.repoPath, mainRepoRoot)) return true;
+  if (wf.worktreePath) {
+    if (samePath(wf.worktreePath, mainRepoRoot)) return true;
+    const inferred = inferMainRepoFromWorktreePath(wf.worktreePath);
+    if (inferred && samePath(inferred, mainRepoRoot)) return true;
+  }
+  return false;
+}
+
+function computeZentaoBindingsForRepo(mainRepoRoot) {
+  const result = {};
+  if (!mainRepoRoot) return result;
+  const repoKeyPrefix = `${normZtRepoKey(mainRepoRoot)}::`;
+  const snap = readZentaoWorkbenchSnapshot();
+  const localStore = readLocalZentaoBindingsStore();
+  const cacheMap = buildCacheItemIndex(snap.cache, snap.baseUrl);
+
+  // 1. Pull bindings from zentao-workbench/state.json workflows
+  const workflows = snap.state?.workflows && typeof snap.state.workflows === 'object' ? snap.state.workflows : {};
+  for (const [wfKey, wf] of Object.entries(workflows)) {
+    const branch = String(wf?.branchName || '').trim();
+    if (!branch) continue;
+    if (wf.repoPath || wf.worktreePath) {
+      if (!wfBelongsToMainRepo(wf, mainRepoRoot)) continue;
+    }
+    const type = String(wf.type || (wfKey.startsWith('bug:') ? 'bug' : 'task')).toLowerCase() === 'bug' ? 'bug' : 'task';
+    const id = Number(wf.id || wfKey.split(':')[1]);
+    if (!Number.isFinite(id) || id <= 0) continue;
+    const itemKey = `${type}:${id}`;
+    const bKey = `${repoKeyPrefix}${branch}`;
+    const unboundRec = localStore.unbound[bKey];
+    if (unboundRec && unboundRec.key === itemKey) {
+      const wfUpdated = wf.updatedAt ? Date.parse(wf.updatedAt) : 0;
+      const unboundAt = unboundRec.unboundAt ? Date.parse(unboundRec.unboundAt) : 0;
+      if (unboundAt >= wfUpdated) continue;
+    }
+    const cached = cacheMap.get(itemKey);
+    const briefSnap = wf.taskBrief?.detailSnapshot;
+    const merged = normalizeZtItem(
+      {
+        ...(briefSnap || {}),
+        ...(cached || {}),
+        id,
+        itemType: type,
+        title: cached?.title || briefSnap?.name || briefSnap?.title || `${type === 'bug' ? 'Bug' : '任务'} #${id}`,
+        story: cached?.story || briefSnap?.story || wf.taskBrief?.storyInfo?.storyId || 0,
+      },
+      type,
+      snap.baseUrl,
+    );
+    if (merged) {
+      result[branch] = { ...merged, source: 'workbench' };
+    }
+  }
+
+  // 2. Overlay explicit bindings saved by git-branches
+  for (const [fullKey, rec] of Object.entries(localStore.bindings)) {
+    if (!fullKey.startsWith(repoKeyPrefix) || !rec) continue;
+    const branch = fullKey.slice(repoKeyPrefix.length);
+    if (!branch) continue;
+    const cached = cacheMap.get(rec.key || `${rec.type || 'task'}:${rec.id}`);
+    const merged = normalizeZtItem(
+      {
+        ...rec,
+        ...(cached ? { title: cached.title || rec.title, status: cached.status || rec.status, statusLabel: cached.statusLabel || rec.statusLabel, story: cached.story || rec.story, url: cached.url || rec.url } : {}),
+      },
+      rec.type || 'task',
+      snap.baseUrl,
+    );
+    if (merged) {
+      result[branch] = { ...merged, source: 'local' };
+    }
+  }
+
+  return result;
+}
+
+function unwrapZentaoJsonPayload(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (typeof raw.data === 'string') {
+    try {
+      return JSON.parse(raw.data);
+    } catch {
+      return null;
+    }
+  }
+  return raw.data && typeof raw.data === 'object' ? raw.data : raw;
+}
+
+async function callZentaoWorkbenchHttp(httpPort, action, params = {}, timeoutMs = 4000, { bypassOffline = false } = {}) {
+  const basePort = Number(httpPort || 18765);
+  const now = Date.now();
+  // Windows 下连接未监听的 127.0.0.1 端口 TCP SYN 重试会卡 ~2 秒；熔断 30 秒直接走直连降级
+  const offlineUntil = ztHttpOfflineUntil.get(basePort) || 0;
+  if (!bypassOffline && offlineUntil > now) {
+    return { ok: false, error: 'offline-cached', unreachable: true };
+  }
+  const effectiveTimeout = process.platform === 'win32' && !bypassOffline
+    ? Math.min(timeoutMs, 1800)
+    : timeoutMs;
+  try {
+    const res = await fetch(`http://127.0.0.1:${basePort}/api/action`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, params }),
+      signal: AbortSignal.timeout(effectiveTimeout),
+    });
+    ztHttpOfflineUntil.delete(basePort);
+    const json = await res.json().catch(() => null);
+    if (json && json.ok) return { ok: true, data: json.data };
+    return { ok: false, error: json?.error || `HTTP ${res.status}` };
+  } catch (err) {
+    ztHttpOfflineUntil.set(basePort, Date.now() + 30000);
+    return { ok: false, error: err?.message || 'unreachable', unreachable: true };
+  }
+}
+
+async function fetchZentaoWebEndpoint(snap, endpointPath) {
+  const { baseUrl, state } = snap;
+  if (!baseUrl || !state?.auth) return { ok: false, needAuth: true };
+  const headers = {
+    Accept: 'application/json, text/plain, */*',
+    'X-Requested-With': 'XMLHttpRequest',
+    Referer: `${baseUrl}/my-work-task-assignedTo.html`,
+  };
+  if (state.auth.token) headers.Token = state.auth.token;
+  if (state.auth.zentaosid) headers.Cookie = `zentaosid=${state.auth.zentaosid}; lang=zh-cn; device=desktop`;
+
+  const res = await fetch(`${baseUrl}${endpointPath}`, {
+    method: 'GET',
+    headers,
+    redirect: 'manual',
+    signal: AbortSignal.timeout(12000),
+  });
+  const loc = res.headers.get('location') || '';
+  if ((res.status === 301 || res.status === 302) && loc.includes('user-login')) {
+    return { ok: false, needAuth: true };
+  }
+  const text = await res.text();
+  if (!text.trim().startsWith('{')) {
+    return { ok: false, needAuth: text.includes('user-login') };
+  }
+  try {
+    const parsed = JSON.parse(text);
+    return { ok: true, data: unwrapZentaoJsonPayload(parsed) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function toZentaoArray(val) {
+  if (Array.isArray(val)) return val;
+  if (val && typeof val === 'object') return Object.values(val);
+  return [];
+}
+
+async function fetchZentaoMyWorkPage(snap, mode, scope, { recPerPage = 200, pageID = 1, orderBy = 'id_desc' } = {}) {
+  const pagedEp = `/my-work-${mode}-${scope}-0-${orderBy}-0-${recPerPage}-${pageID}.json`;
+  const res = await fetchZentaoWebEndpoint(snap, pagedEp).catch(() => ({ ok: false }));
+  if (res.ok) return res;
+  if (res.needAuth) return res;
+  if (pageID === 1) {
+    return await fetchZentaoWebEndpoint(snap, `/my-work-${mode}-${scope}.json`).catch(() => ({ ok: false }));
+  }
+  return res;
+}
+
+function mergeZentaoItemLists(prevItems, nextItems) {
+  const map = new Map();
+  for (const it of prevItems || []) {
+    if (it?.key) map.set(it.key, it);
+  }
+  for (const it of nextItems || []) {
+    if (!it?.key) continue;
+    const prev = map.get(it.key);
+    if (!prev) {
+      map.set(it.key, it);
+    } else {
+      map.set(it.key, {
+        ...prev,
+        ...it,
+        scopeTag: prev.scopeTag === 'assigned' ? 'assigned' : (it.scopeTag || prev.scopeTag),
+      });
+    }
+  }
+  return Array.from(map.values());
+}
+
+async function fetchLiveZentaoItems(snap, { forceRefresh = false, loadMoreFinished = false } = {}) {
+  const now = Date.now();
+  if (!snap.loggedIn || !snap.baseUrl) {
+    return {
+      items: [],
+      warning: snap.available ? '禅道工作台尚未登录，请先在禅道工作台登录' : '',
+      finishedMeta: { loadedPages: 0, pageTotal: 0, total: 0, hasMore: false },
+    };
+  }
+
+  // 加载下一页已完成任务（每页 200 条）
+  if (loadMoreFinished && zentaoLiveCache.items.length > 0) {
+    const nextPage = (zentaoLiveCache.finishedPage || 1) + 1;
+    const pageTotal = zentaoLiveCache.finishedPageTotal || nextPage;
+    if (nextPage > pageTotal) {
+      return {
+        items: zentaoLiveCache.items,
+        warning: zentaoLiveCache.warning,
+        finishedMeta: {
+          loadedPages: zentaoLiveCache.finishedPage,
+          pageTotal: zentaoLiveCache.finishedPageTotal,
+          total: zentaoLiveCache.finishedTotal,
+          hasMore: false,
+        },
+      };
+    }
+    let curSnap = snap;
+    let res = await fetchZentaoMyWorkPage(curSnap, 'task', 'finishedBy', { recPerPage: 200, pageID: nextPage });
+    if (res?.needAuth && curSnap.httpPort) {
+      const renewed = await callZentaoWorkbenchHttp(
+        curSnap.httpPort,
+        'fetch_workspace_data',
+        { taskScope: 'assignedTo', bugScope: 'assignedTo' },
+        12000,
+      );
+      if (renewed.ok) {
+        curSnap = readZentaoWorkbenchSnapshot();
+        res = await fetchZentaoMyWorkPage(curSnap, 'task', 'finishedBy', { recPerPage: 200, pageID: nextPage });
+      }
+    }
+    if (res?.ok) {
+      const added = [];
+      for (const raw of toZentaoArray(res.data?.tasks)) {
+        const it = normalizeZtItem({ ...raw, scopeTag: 'finished' }, 'task', curSnap.baseUrl);
+        if (it) added.push(it);
+      }
+      const pager = res.data?.pager || {};
+      const nextPageTotal = Number(pager.pageTotal || zentaoLiveCache.finishedPageTotal || nextPage);
+      const nextTotal = Number(pager.recTotal || zentaoLiveCache.finishedTotal || added.length);
+      zentaoLiveCache = {
+        ...zentaoLiveCache,
+        at: Date.now(),
+        items: mergeZentaoItemLists(zentaoLiveCache.items, added),
+        finishedPage: nextPage,
+        finishedPageTotal: nextPageTotal,
+        finishedTotal: nextTotal,
+      };
+    }
+    return {
+      items: zentaoLiveCache.items,
+      warning: res?.ok ? '' : '加载更多已完成任务失败，请稍后重试',
+      finishedMeta: {
+        loadedPages: zentaoLiveCache.finishedPage,
+        pageTotal: zentaoLiveCache.finishedPageTotal,
+        total: zentaoLiveCache.finishedTotal,
+        hasMore: zentaoLiveCache.finishedPage < zentaoLiveCache.finishedPageTotal,
+      },
+    };
+  }
+
+  if (!forceRefresh && zentaoLiveCache.items.length > 0 && now - zentaoLiveCache.at < 120000) {
+    return {
+      items: zentaoLiveCache.items,
+      warning: zentaoLiveCache.warning,
+      finishedMeta: {
+        loadedPages: zentaoLiveCache.finishedPage,
+        pageTotal: zentaoLiveCache.finishedPageTotal,
+        total: zentaoLiveCache.finishedTotal,
+        hasMore: zentaoLiveCache.finishedPage < zentaoLiveCache.finishedPageTotal,
+      },
+    };
+  }
+
+  let curSnap = snap;
+  const runBatch = async (s) => {
+    const [assignedTasksRes, assignedBugsRes, finishedTasksRes, resolvedBugsRes] = await Promise.all([
+      fetchZentaoMyWorkPage(s, 'task', 'assignedTo', { recPerPage: 200, pageID: 1 }),
+      fetchZentaoMyWorkPage(s, 'bug', 'assignedTo', { recPerPage: 200, pageID: 1 }),
+      fetchZentaoMyWorkPage(s, 'task', 'finishedBy', { recPerPage: 200, pageID: 1 }),
+      fetchZentaoMyWorkPage(s, 'bug', 'resolvedBy', { recPerPage: 100, pageID: 1 }),
+    ]);
+    return { assignedTasksRes, assignedBugsRes, finishedTasksRes, resolvedBugsRes };
+  };
+
+  let batch = await runBatch(curSnap);
+  // 若禅道 Web 会话过期，尝试请本地禅道工作台自动续签后再重试一次
+  if ((batch.assignedTasksRes?.needAuth || batch.finishedTasksRes?.needAuth) && curSnap.httpPort) {
+    const renewed = await callZentaoWorkbenchHttp(
+      curSnap.httpPort,
+      'fetch_workspace_data',
+      { taskScope: 'assignedTo', bugScope: 'assignedTo' },
+      12000,
+    );
+    if (renewed.ok) {
+      curSnap = readZentaoWorkbenchSnapshot();
+      batch = await runBatch(curSnap);
+    }
+  }
+
+  const collected = [];
+  let anyOk = false;
+  let finishedPage = 0;
+  let finishedPageTotal = 0;
+  let finishedTotal = 0;
+  if (batch.assignedTasksRes?.ok) {
+    anyOk = true;
+    for (const raw of toZentaoArray(batch.assignedTasksRes.data?.tasks)) {
+      const it = normalizeZtItem({ ...raw, scopeTag: 'assigned' }, 'task', curSnap.baseUrl);
+      if (it) collected.push(it);
+    }
+  }
+  if (batch.assignedBugsRes?.ok) {
+    anyOk = true;
+    for (const raw of toZentaoArray(batch.assignedBugsRes.data?.bugs)) {
+      const it = normalizeZtItem({ ...raw, scopeTag: 'assigned' }, 'bug', curSnap.baseUrl);
+      if (it) collected.push(it);
+    }
+  }
+  if (batch.finishedTasksRes?.ok) {
+    anyOk = true;
+    const pager = batch.finishedTasksRes.data?.pager || {};
+    finishedPage = Number(pager.pageID || 1);
+    finishedPageTotal = Number(pager.pageTotal || 1);
+    finishedTotal = Number(pager.recTotal || 0);
+    for (const raw of toZentaoArray(batch.finishedTasksRes.data?.tasks)) {
+      const it = normalizeZtItem({ ...raw, scopeTag: 'finished' }, 'task', curSnap.baseUrl);
+      if (it) collected.push(it);
+    }
+  }
+  if (batch.resolvedBugsRes?.ok) {
+    anyOk = true;
+    for (const raw of toZentaoArray(batch.resolvedBugsRes.data?.bugs)) {
+      const it = normalizeZtItem({ ...raw, scopeTag: 'finished' }, 'bug', curSnap.baseUrl);
+      if (it) collected.push(it);
+    }
+  }
+
+  const warning = anyOk ? '' : '禅道在线拉取失败，当前展示本地缓存列表';
+  if (anyOk) {
+    zentaoLiveCache = {
+      at: Date.now(),
+      items: collected,
+      baseUrl: curSnap.baseUrl,
+      warning: '',
+      finishedPage,
+      finishedPageTotal,
+      finishedTotal,
+    };
+  }
+  return {
+    items: collected,
+    warning,
+    finishedMeta: {
+      loadedPages: finishedPage,
+      pageTotal: finishedPageTotal,
+      total: finishedTotal,
+      hasMore: finishedPage > 0 && finishedPage < finishedPageTotal,
+    },
+  };
+}
+
+async function lookupZentaoItemById(id, type = 'task') {
+  const numId = Number(id);
+  if (!Number.isFinite(numId) || numId <= 0) {
+    throw new Error('请输入有效的禅道任务/Bug ID');
+  }
+  const snap = readZentaoWorkbenchSnapshot();
+  if (!snap.loggedIn || !snap.baseUrl) {
+    throw new Error('尚未登录禅道，请先在禅道工作台完成登录');
+  }
+  const cleanType = type === 'bug' ? 'bug' : 'task';
+  const headers = {
+    Accept: 'application/json, text/plain, */*',
+  };
+  if (snap.state?.auth?.token) headers.Token = snap.state.auth.token;
+  if (snap.state?.auth?.zentaosid) headers.Cookie = `zentaosid=${snap.state.auth.zentaosid}; lang=zh-cn; device=desktop`;
+
+  // 1. 优先尝试 REST API v1
+  try {
+    const apiPath = cleanType === 'bug' ? `/api.php/v1/bugs/${numId}` : `/api.php/v1/tasks/${numId}`;
+    const res = await fetch(`${snap.baseUrl}${apiPath}`, { headers, signal: AbortSignal.timeout(10000) });
+    if (res.ok) {
+      const data = await res.json().catch(() => null);
+      const item = normalizeZtItem(data, cleanType, snap.baseUrl);
+      if (item) return item;
+    }
+  } catch {}
+
+  // 2. 回退 Web JSON 接口
+  const webRes = await fetchZentaoWebEndpoint(snap, `/${cleanType}-view-${numId}.json`).catch(() => ({ ok: false }));
+  if (webRes.ok && webRes.data) {
+    const raw = webRes.data[cleanType] || webRes.data;
+    const item = normalizeZtItem(raw, cleanType, snap.baseUrl);
+    if (item) return item;
+  }
+
+  // 3. 回退禅道工作台本地 HTTP
+  if (snap.httpPort) {
+    const wb = await callZentaoWorkbenchHttp(snap.httpPort, 'get_item_detail', { type: cleanType, id: numId }, 10000);
+    if (wb.ok && wb.data?.detail) {
+      const item = normalizeZtItem(wb.data.detail, cleanType, snap.baseUrl);
+      if (item) return item;
+    }
+  }
+
+  throw new Error(`未在禅道中找到 ${cleanType === 'bug' ? 'Bug' : '任务'} #${numId}`);
+}
+
+function mutateZentaoWorkbenchStateFile(mutator) {
+  const dataDir = resolveZentaoDataDir();
+  if (!dataDir) return false;
+  const statePath = join(dataDir, 'state.json');
+  const state = readJsonSafe(statePath, { bypassCache: true });
+  if (!state || typeof state !== 'object') return false;
+  if (!state.workflows || typeof state.workflows !== 'object') state.workflows = {};
+  const changed = mutator(state);
+  if (changed !== false) {
+    return writeJsonFileSafe(statePath, state);
+  }
+  return false;
+}
+
+async function syncBindingToZentaoWorkbench({ mainRepoRoot, branch, worktreePath, item }) {
+  const snap = readZentaoWorkbenchSnapshot();
+  if (!snap.available) return;
+  const now = new Date().toISOString();
+  const cleanBranch = String(branch || '').trim();
+  const cleanMain = resolve(stripWinLongPrefix(uriToPath(mainRepoRoot)));
+  const cleanWt = worktreePath && !samePath(worktreePath, cleanMain)
+    ? resolve(stripWinLongPrefix(uriToPath(worktreePath)))
+    : '';
+
+  // 先清理 zentao-workbench 中旧任务对该分支的占用
+  const targetKey = item ? `${item.type}:${item.id}` : '';
+  mutateZentaoWorkbenchStateFile((s) => {
+    let touched = false;
+    for (const [k, wf] of Object.entries(s.workflows || {})) {
+      if (!wf || String(wf.branchName || '').trim() !== cleanBranch) continue;
+      if (wf.repoPath && !wfBelongsToMainRepo(wf, mainRepoRoot)) continue;
+      if (targetKey && k === targetKey) continue;
+      wf.branchName = '';
+      wf.worktreePath = '';
+      wf.manualUnboundBranch = cleanBranch;
+      wf.updatedAt = now;
+      touched = true;
+    }
+    return touched;
+  });
+
+  if (!item) return;
+
+  // 若本地禅道工作台服务在线且已配置该仓库，优先走官方 bind_existing_branch 动作（同步时间线与研发任务书）
+  const matchedRepo = (snap.state?.repos || []).find((r) => r?.path && samePath(r.path, mainRepoRoot));
+  if (matchedRepo && snap.httpPort) {
+    const httpRes = await callZentaoWorkbenchHttp(
+      snap.httpPort,
+      'bind_existing_branch',
+      {
+        type: item.type,
+        id: item.id,
+        repoId: matchedRepo.id,
+        repoPath: matchedRepo.path,
+        branchName: cleanBranch,
+        worktreePath: cleanWt,
+        title: item.title || '',
+        currentStatus: item.status || '',
+      },
+      3500,
+    );
+    if (httpRes.ok) return;
+  }
+
+  // 降级：直接写入 zentao-workbench/state.json，保证双向同步
+  mutateZentaoWorkbenchStateFile((s) => {
+    const key = `${item.type}:${item.id}`;
+    const cur = s.workflows[key] || {
+      key,
+      type: item.type,
+      id: Number(item.id),
+      repoId: matchedRepo?.id || '',
+      repoPath: mainRepoRoot,
+      branchName: '',
+      baseBranch: 'master',
+      worktreePath: '',
+      nodes: {},
+      checklist: { selfTested: false, reviewed: false, pushed: false, docUpdated: false },
+      linkedTestTaskIds: [],
+      linkedBuildId: null,
+      mergedEnvs: {},
+      devContext: { prdDocs: [], apiDocs: [], extraNotes: '', images: [] },
+      aiSessions: [],
+      notes: [],
+      timer: { running: false, startedAt: null, accumulatedSec: 0 },
+      updatedAt: now,
+    };
+    cur.repoId = matchedRepo?.id || cur.repoId || '';
+    cur.repoPath = mainRepoRoot;
+    cur.branchName = cleanBranch;
+    cur.worktreePath = cleanWt;
+    delete cur.manualUnboundBranch;
+    cur.nodes = {
+      ...(cur.nodes || {}),
+      branch: {
+        status: 'done',
+        updatedAt: now,
+        note: cleanWt ? `已在 Git 分支面板绑定分支树 ${cleanBranch}` : `已在 Git 分支面板绑定分支 ${cleanBranch}`,
+      },
+    };
+    cur.updatedAt = now;
+    s.workflows[key] = cur;
+    return true;
+  });
+}
+
+function stripHtmlForPrompt(html) {
+  return String(html || '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>/gi, '\n')
+    .replace(/<\/li>/gi, '\n')
+    .replace(/<\/div>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/\r\n?/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function extractUrlsFromText(text) {
+  const seen = new Set();
+  const out = [];
+  const matches = String(text || '').match(/https?:\/\/[^\s"'<>)\]]+/gi) || [];
+  for (const raw of matches) {
+    const clean = raw.replace(/[.,;，。；]+$/, '');
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push({ url: clean, title: '相关链接', label: '文档链接' });
+  }
+  return out;
+}
+
+function isZentaoItemInProgress(item) {
+  if (!item) return false;
+  const type = String(item.itemType || item.type || 'task').toLowerCase() === 'bug' ? 'bug' : 'task';
+  const status = String(item.status || '').trim().toLowerCase();
+  return type === 'bug' ? status === 'active' : status === 'doing';
+}
+
+async function fetchZentaoDetailForNewSession(binding) {
+  const snap = readZentaoWorkbenchSnapshot();
+  if (!snap.available || !binding?.id) return null;
+  const type = binding.type === 'bug' ? 'bug' : 'task';
+  const id = Number(binding.id);
+  const wfKey = `${type}:${id}`;
+  const wfLocal = snap.state?.workflows?.[wfKey] || null;
+
+  let detail = null;
+  let local = wfLocal;
+
+  // 1. 优先走本地禅道工作台 get_item_detail（自动带关联需求正文、验收标准与外链提取）
+  if (snap.httpPort) {
+    const wb = await callZentaoWorkbenchHttp(snap.httpPort, 'get_item_detail', { type, id }, 6500);
+    if (wb.ok && wb.data?.detail) {
+      detail = wb.data.detail;
+      if (wb.data.local) local = wb.data.local;
+    }
+  }
+
+  // 2. 降级：直连禅道 REST API 拉取任务/Bug 及关联需求详情
+  if (!detail && snap.loggedIn && snap.baseUrl) {
+    const headers = { Accept: 'application/json, text/plain, */*' };
+    if (snap.state?.auth?.token) headers.Token = snap.state.auth.token;
+    if (snap.state?.auth?.zentaosid) headers.Cookie = `zentaosid=${snap.state.auth.zentaosid}; lang=zh-cn; device=desktop`;
+    try {
+      const apiPath = type === 'bug' ? `/api.php/v1/bugs/${id}` : `/api.php/v1/tasks/${id}`;
+      const res = await fetch(`${snap.baseUrl}${apiPath}`, { headers, signal: AbortSignal.timeout(7000) });
+      if (res.ok) {
+        const raw = await res.json().catch(() => null);
+        if (raw && typeof raw === 'object') {
+          const norm = normalizeZtItem(raw, type, snap.baseUrl);
+          detail = {
+            ...(norm || {}),
+            name: raw.name || raw.title || norm?.title || '',
+            pri: Number(raw.pri || 3),
+            desc: raw.desc || '',
+            steps: raw.steps || '',
+            story: Number(raw.story || 0) || 0,
+            storyTitle: raw.storyTitle || '',
+            storySpec: '',
+            storyVerify: '',
+            extractedLinks: [],
+            reqCodes: [],
+          };
+          if (detail.story > 0) {
+            const sRes = await fetch(`${snap.baseUrl}/api.php/v1/stories/${detail.story}`, {
+              headers,
+              signal: AbortSignal.timeout(5000),
+            }).catch(() => null);
+            if (sRes?.ok) {
+              const sRaw = await sRes.json().catch(() => null);
+              if (sRaw && typeof sRaw === 'object') {
+                detail.storyTitle = sRaw.title || detail.storyTitle || '';
+                detail.storySpec = sRaw.spec || '';
+                detail.storyVerify = sRaw.verify || '';
+              }
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
+  // 3. 离线兜底：使用本地缓存快照
+  if (!detail) {
+    const snapDetail = wfLocal?.taskBrief?.detailSnapshot;
+    detail = {
+      ...(snapDetail || {}),
+      ...binding,
+      itemType: type,
+      name: binding.title || snapDetail?.name || snapDetail?.title || '',
+    };
+  }
+
+  return { detail, local };
+}
+
+function buildZentaoSessionIntroPrompt({ detail, local, branch, worktreePath }) {
+  const isBug = String(detail.itemType || detail.type || 'task').toLowerCase() === 'bug';
+  const typeLabel = isBug ? 'Bug' : '任务';
+  const id = Number(detail.id);
+  const title = String(detail.name || detail.title || `${typeLabel} #${id}`).trim();
+  const statusLabel = String(detail.statusLabel || detail.status || '进行中').trim();
+  const pri = detail.pri ? `P${detail.pri}` : '';
+  const storyId = Number(detail.story || 0) || 0;
+  const storyTitle = String(detail.storyTitle || '').trim();
+  const reqCodes = Array.isArray(detail.reqCodes) ? detail.reqCodes.filter(Boolean) : [];
+  const rawDesc = isBug ? (detail.steps || detail.desc || '') : (detail.desc || '');
+  const cleanDesc = stripHtmlForPrompt(rawDesc);
+  const storySpec = stripHtmlForPrompt(detail.storySpec || '');
+  const storyVerify = stripHtmlForPrompt(detail.storyVerify || '');
+
+  // 汇总提取链接 + 研发资料箱补充链接（去重）
+  const seenUrls = new Set();
+  const links = [];
+  const pushLink = (lk) => {
+    const u = String(lk?.url || '').trim();
+    if (!u || seenUrls.has(u)) return;
+    seenUrls.add(u);
+    links.push({
+      url: u,
+      label: lk.label || '文档链接',
+      title: lk.title || '',
+    });
+  };
+  for (const lk of Array.isArray(detail.extractedLinks) ? detail.extractedLinks : []) pushLink(lk);
+  if (!links.length) {
+    for (const lk of extractUrlsFromText(`${rawDesc}\n${detail.storySpec || ''}\n${detail.storyVerify || ''}`)) {
+      pushLink(lk);
+    }
+  }
+  const devCtx = local?.devContext || {};
+  for (const d of Array.isArray(devCtx.prdDocs) ? devCtx.prdDocs : []) {
+    pushLink({ url: d?.url, label: '补充需求文档', title: d?.title || '' });
+  }
+  for (const a of Array.isArray(devCtx.apiDocs) ? devCtx.apiDocs : []) {
+    pushLink({ url: a?.url, label: '补充接口文档', title: a?.title || a?.endpoint || '' });
+  }
+
+  const lines = [
+    `当前分支 \`${branch}\` 已关联进行中的禅道${typeLabel} **#${id}**：${title}`,
+    '',
+    '以下是自动拉取的禅道任务内容。请你先帮我**梳理清楚需求要点并整理成简洁清单，暂不要修改任何代码**，整理完成后直接向我确认**是否需要现在开始开发**：',
+    '',
+    '### 任务概览',
+    `- **禅道编号**：#${id}（${typeLabel} · ${statusLabel}${pri ? ` · ${pri}` : ''}）`,
+    `- **标题**：${title}`,
+    ...(storyId ? [`- **关联需求**：#${storyId}${storyTitle ? ` ${storyTitle}` : ''}`] : []),
+    ...(reqCodes.length ? [`- **需求编号**：${reqCodes.join(', ')}`] : []),
+    ...(detail.url ? [`- **禅道链接**：${detail.url}`] : []),
+    `- **分支 / 工作区**：\`${branch}\`${worktreePath ? `（${worktreePath}）` : ''}`,
+  ];
+
+  if (cleanDesc) {
+    lines.push('', `### ${isBug ? '复现步骤与描述' : '任务描述'}`, cleanDesc.slice(0, 4000));
+  }
+  if (storySpec) {
+    lines.push('', `### 关联需求正文${storyId ? `（#${storyId}）` : ''}`, storySpec.slice(0, 5000));
+  }
+  if (storyVerify) {
+    lines.push('', '### 验收标准', storyVerify.slice(0, 2000));
+  }
+  if (!cleanDesc && !storySpec && !storyVerify) {
+    lines.push('', '### 任务描述', '（禅道任务与关联需求暂无详细正文描述）');
+  }
+
+  if (links.length) {
+    lines.push('', '### 相关文档链接');
+    links.forEach((lk, i) => {
+      const namePart = lk.title && lk.title !== lk.label ? `${lk.title}：` : '';
+      lines.push(`${i + 1}. **[${lk.label}]** ${namePart}${lk.url}`);
+    });
+  }
+
+  if (devCtx.extraNotes && String(devCtx.extraNotes).trim()) {
+    lines.push('', '### 补充备注', String(devCtx.extraNotes).trim().slice(0, 2000));
+  }
+  if (Array.isArray(devCtx.images) && devCtx.images.length) {
+    lines.push('', '### 参考图片');
+    devCtx.images.forEach((img, i) => {
+      if (img?.filePath) lines.push(`${i + 1}. ${img.caption || img.name || '参考图'}：\`${img.filePath}\``);
+    });
+  }
+
+  lines.push(
+    '',
+    '---',
+    '**请按以下要求回复（仅整理与确认，暂勿改代码）：**',
+    '1. 如果上面附带了飞书文档 / 接口文档等需求链接，请先按项目规范读取其中关键内容，再结合任务正文一并整理。',
+    '2. 输出简洁清晰的整理结果：包括 **任务目标**、**核心改动点**、**边界与验收要点**、以及 **待确认疑问**（如有）。',
+    '3. 最后明确询问我：**「以上需求整理是否准确？是否需要现在开始开发？」**，等我确认后再动手写代码。',
+  );
+
+  const shortTitle = title.length > 34 ? `${title.slice(0, 34)}…` : title;
+  return {
+    title: `#${id} ${shortTitle}`,
+    prompt: lines.join('\n'),
+    item: {
+      id,
+      type: isBug ? 'bug' : 'task',
+      title,
+      status: detail.status || '',
+      statusLabel,
+    },
+  };
+}
+
+async function resolveZentaoPromptForBranch(mainRepoRoot, branchName, worktreePath) {
+  if (!mainRepoRoot || !branchName) return null;
+  const bindings = computeZentaoBindingsForRepo(mainRepoRoot);
+  const binding = bindings[branchName];
+  if (!binding) return null;
+  // 只有“进行中”的任务（doing）或“激活”的 Bug（active）才自动拉取详情并整理
+  if (!isZentaoItemInProgress(binding)) return null;
+
+  const fetched = await fetchZentaoDetailForNewSession(binding);
+  if (!fetched?.detail) return null;
+
+  // 若实时查回发现任务已经完成/关闭，则同步更新本地缓存状态并跳过自动触发
+  if (!isZentaoItemInProgress(fetched.detail)) {
+    try {
+      const store = readLocalZentaoBindingsStore();
+      const bKey = ztBindingKey(mainRepoRoot, branchName);
+      if (store.bindings[bKey]) {
+        store.bindings[bKey] = {
+          ...store.bindings[bKey],
+          status: fetched.detail.status || store.bindings[bKey].status,
+          statusLabel: fetched.detail.statusLabel || store.bindings[bKey].statusLabel,
+        };
+        writeLocalZentaoBindingsStore(store);
+      }
+    } catch {}
+    return null;
+  }
+
+  return buildZentaoSessionIntroPrompt({
+    detail: fetched.detail,
+    local: fetched.local,
+    branch: branchName,
+    worktreePath,
+  });
+}
+
+async function saveBranchZentaoBinding({ mainRepoRoot, branch, worktreePath = '', item }) {
+  const cleanBranch = String(branch || '').trim();
+  if (!mainRepoRoot || !cleanBranch || !item) return null;
+  const snap = readZentaoWorkbenchSnapshot();
+  const normalized = normalizeZtItem(item, item.type || 'task', snap.baseUrl);
+  if (!normalized) return null;
+  const store = readLocalZentaoBindingsStore();
+  const bKey = ztBindingKey(mainRepoRoot, cleanBranch);
+  store.bindings[bKey] = {
+    ...normalized,
+    branchName: cleanBranch,
+    worktreePath,
+    boundAt: new Date().toISOString(),
+  };
+  delete store.unbound[bKey];
+  writeLocalZentaoBindingsStore(store);
+  await syncBindingToZentaoWorkbench({ mainRepoRoot, branch: cleanBranch, worktreePath, item: normalized });
+  return normalized;
 }
 
 let lastWorkingModel = '';
@@ -4644,7 +5672,7 @@ function openUrlInBrowser(url) {
       });
       child.on('error', () => {
         try {
-          const escaped = String(url).replace(/&/g, '^&');
+          const escaped = String(url).replace(/%/g, '%%').replace(/&/g, '^&');
           spawn('cmd.exe', ['/d', '/c', 'start', '""', escaped], {
             detached: true,
             stdio: 'ignore',
@@ -6102,12 +7130,29 @@ app.api('/api/worktree/create', async (data) => {
       }
     }
 
+    const createdBranch = (mode !== 'detach' && !autoDetachedTip && label && !label.startsWith('detached @')) ? label : '';
+    let ztBoundTip = '';
+    if (createdBranch && data.zentaoItem && typeof data.zentaoItem === 'object') {
+      const boundItem = await saveBranchZentaoBinding({
+        mainRepoRoot,
+        branch: createdBranch,
+        worktreePath: wtPath,
+        item: data.zentaoItem,
+      }).catch(() => null);
+      if (boundItem) {
+        ztBoundTip = `，已绑定禅道 #${boundItem.id}`;
+      }
+    }
+
     let sessionInfo = null;
     if (data.openSession !== false) {
       sessionInfo = await ensureConversationForWorkspace(wtPath, label, false, {
         mainRepoName: basename(mainRepoRoot),
         isMain: false,
         isConflict: false,
+        resolveInitialPrompt: createdBranch
+          ? () => resolveZentaoPromptForBranch(mainRepoRoot, createdBranch, wtPath)
+          : undefined,
       }).catch(() => null);
     }
 
@@ -6121,9 +7166,10 @@ app.api('/api/worktree/create', async (data) => {
             ? '（已硬链克隆 node_modules）'
             : '（已软链共享 node_modules）')
         : '';
+    const ztPromptTip = sessionInfo?.zentaoPrompted ? '，正在自动整理任务需求…' : '';
     return {
       ok: true,
-      message: `已创建工作树 ${basename(wtPath)} [${label}]${depsTip}${autoDetachedTip}${carryTip}`,
+      message: `已创建工作树 ${basename(wtPath)} [${label}]${ztBoundTip}${depsTip}${autoDetachedTip}${carryTip}${ztPromptTip}`,
       worktreePath: wtPath,
       projectId: sessionInfo?.projectId || '',
       conversationId: sessionInfo?.conversationId || '',
@@ -6493,17 +7539,30 @@ app.api('/api/worktree/session', async (data) => {
     }
     const isMain = typeof data.isMain === 'boolean' ? data.isMain : samePath(wtPath, mainRepoRoot);
     const cMeta = isMain ? null : await readWorktreeConflictMeta(wtPath).catch(() => null);
-    const info = await ensureConversationForWorkspace(wtPath, branch, forceNew, {
+    let effectiveBranch = branch;
+    if (!effectiveBranch) {
+      const head = await readHeadAndGitDir(wtPath).catch(() => null);
+      if (head?.currentBranch && head.currentBranch !== 'HEAD') {
+        effectiveBranch = head.currentBranch;
+      }
+    }
+    const info = await ensureConversationForWorkspace(wtPath, effectiveBranch, forceNew, {
       mainRepoName: basename(mainRepoRoot),
       isMain,
       isConflict: Boolean(cMeta),
       bypassCache,
+      resolveInitialPrompt: (!cMeta && effectiveBranch)
+        ? () => resolveZentaoPromptForBranch(mainRepoRoot, effectiveBranch, wtPath)
+        : undefined,
     });
+    const sessionMsg = info.zentaoPrompted && info.zentaoItem
+      ? `已创建新会话并自动导入禅道 #${info.zentaoItem.id} 任务内容，正在整理需求…`
+      : (info.created ? '已为该工作树创建新会话窗口' : '已切换到该工作树的会话窗口');
     return {
       ok: true,
       ...info,
       timingMs: Date.now() - startedAt,
-      message: info.created ? '已为该工作树创建新会话窗口' : '已切换到该工作树的会话窗口',
+      message: sessionMsg,
     };
   } catch (err) {
     return { ok: false, error: err.message, timingMs: Date.now() - startedAt };
@@ -8077,6 +9136,192 @@ function buildHostCompareScript(compareUrl, compareParams = null) {
 }
 
 let cachedCompareCdpWsUrl = '';
+
+app.api('/api/open-url', async (data) => {
+  const url = String(data?.url || '').trim();
+  if (!/^https?:\/\//i.test(url)) return { ok: false, error: '无效的链接地址' };
+  openUrlInBrowser(url);
+  return { ok: true };
+}, 'POST');
+
+app.api('/api/zentao/tasks', async (data) => {
+  try {
+    const repoRoot = data?.workspace ? await resolveRepoRoot(data.workspace).catch(() => '') : '';
+    let mainRepoRoot = data?.mainRepoRoot || repoRoot;
+    if (repoRoot) {
+      const inferred = inferMainRepoFromWorktreePath(repoRoot);
+      if (inferred) mainRepoRoot = inferred;
+    }
+    const forceRefresh = Boolean(data?.refresh);
+    const loadMoreFinished = Boolean(data?.loadMoreFinished);
+    if (forceRefresh) {
+      ztDataDirCache.checkedAt = 0;
+      ztHttpOfflineUntil.clear();
+    }
+    const snap = readZentaoWorkbenchSnapshot();
+    const bindings = mainRepoRoot ? computeZentaoBindingsForRepo(mainRepoRoot) : {};
+    const boundBranchByTaskKey = new Map();
+    for (const [bName, bItem] of Object.entries(bindings)) {
+      if (bItem?.key && !boundBranchByTaskKey.has(bItem.key)) {
+        boundBranchByTaskKey.set(bItem.key, bName);
+      }
+    }
+
+    const byKey = new Map();
+    const putItem = (it, priority = 0) => {
+      if (!it || !it.key) return;
+      const prev = byKey.get(it.key);
+      if (!prev) {
+        byKey.set(it.key, { ...it, _prio: priority });
+      } else {
+        byKey.set(it.key, {
+          ...prev,
+          title: it.title || prev.title,
+          status: it.status || prev.status,
+          statusLabel: it.statusLabel || prev.statusLabel,
+          story: it.story || prev.story,
+          storyTitle: it.storyTitle || prev.storyTitle,
+          url: it.url || prev.url,
+          scopeTag: prev.scopeTag === 'assigned' ? 'assigned' : (it.scopeTag || prev.scopeTag),
+          _prio: Math.max(prev._prio || 0, priority),
+        });
+      }
+    };
+
+    // 1. 先塞入本地缓存与工作流中已有记录（保证离线也秒开）
+    for (const t of Array.isArray(snap.cache?.tasks) ? snap.cache.tasks : []) {
+      putItem(normalizeZtItem({ ...t, scopeTag: 'assigned' }, 'task', snap.baseUrl), 2);
+    }
+    for (const b of Array.isArray(snap.cache?.bugs) ? snap.cache.bugs : []) {
+      putItem(normalizeZtItem({ ...b, scopeTag: 'assigned' }, 'bug', snap.baseUrl), 2);
+    }
+
+    // 2. 在线拉取最新「指派给我（任务+Bug）」+「由我完成（每页 200 条，支持翻页）」+「由我解决（近期 Bug）」
+    const live = await fetchLiveZentaoItems(snap, { forceRefresh, loadMoreFinished });
+    for (const it of live.items) {
+      putItem(it, it.scopeTag === 'assigned' ? 3 : 1);
+    }
+
+    // 3. 补齐工作流与已绑定分支中的历史任务
+    for (const [wfKey, wf] of Object.entries(snap.state?.workflows || {})) {
+      const brief = wf?.taskBrief?.detailSnapshot;
+      const type = String(wf?.type || (wfKey.startsWith('bug:') ? 'bug' : 'task')).toLowerCase() === 'bug' ? 'bug' : 'task';
+      const id = Number(wf?.id || wfKey.split(':')[1]);
+      if (!Number.isFinite(id) || id <= 0) continue;
+      if (!byKey.has(`${type}:${id}`) && brief) {
+        putItem(normalizeZtItem({ ...brief, id, itemType: type, scopeTag: 'history' }, type, snap.baseUrl), 0);
+      }
+    }
+    for (const bItem of Object.values(bindings)) {
+      if (bItem?.key && !byKey.has(bItem.key)) {
+        putItem({ ...bItem, scopeTag: 'bound' }, 1);
+      }
+    }
+
+    const items = Array.from(byKey.values())
+      .map(({ _prio, ...it }) => ({
+        ...it,
+        boundBranch: boundBranchByTaskKey.get(it.key) || '',
+        _prio,
+      }))
+      .sort((a, b) => {
+        const aActive = a.scopeTag === 'assigned' || ['doing', 'wait', 'active'].includes(a.status) ? 1 : 0;
+        const bActive = b.scopeTag === 'assigned' || ['doing', 'wait', 'active'].includes(b.status) ? 1 : 0;
+        if (aActive !== bActive) return bActive - aActive;
+        if ((b._prio || 0) !== (a._prio || 0)) return (b._prio || 0) - (a._prio || 0);
+        return b.id - a.id;
+      })
+      .map(({ _prio, ...it }) => it);
+
+    return {
+      ok: true,
+      available: snap.available || items.length > 0,
+      loggedIn: snap.loggedIn,
+      baseUrl: snap.baseUrl,
+      warning: live.warning || '',
+      finishedMeta: live.finishedMeta || { loadedPages: 0, pageTotal: 0, total: 0, hasMore: false },
+      items,
+      bindings,
+    };
+  } catch (err) {
+    return { ok: false, error: err?.message || '获取禅道任务列表失败' };
+  }
+}, 'POST');
+
+app.api('/api/zentao/lookup', async (data) => {
+  try {
+    const id = Number(data?.id);
+    const type = data?.type === 'bug' ? 'bug' : 'task';
+    const item = await lookupZentaoItemById(id, type);
+    return { ok: true, item };
+  } catch (err) {
+    return { ok: false, error: err?.message || '查询禅道任务失败' };
+  }
+}, 'POST');
+
+app.api('/api/zentao/bind', async (data) => {
+  try {
+    const workspace = String(data?.workspace || '').trim();
+    const repoRoot = workspace ? await resolveRepoRoot(workspace) : '';
+    let mainRepoRoot = String(data?.mainRepoRoot || '').trim();
+    if (!mainRepoRoot && repoRoot) {
+      mainRepoRoot = inferMainRepoFromWorktreePath(repoRoot) || repoRoot;
+    }
+    const branch = String(data?.branch || '').trim();
+    const worktreePath = String(data?.worktreePath || '').trim();
+    if (!mainRepoRoot || !branch) {
+      return { ok: false, error: '缺少仓库路径或分支名称' };
+    }
+
+    const snap = readZentaoWorkbenchSnapshot();
+    const store = readLocalZentaoBindingsStore();
+    const bKey = ztBindingKey(mainRepoRoot, branch);
+    const rawItem = data?.item;
+
+    if (!rawItem) {
+      const existing = computeZentaoBindingsForRepo(mainRepoRoot)[branch];
+      delete store.bindings[bKey];
+      if (existing?.key) {
+        store.unbound[bKey] = { key: existing.key, unboundAt: new Date().toISOString() };
+      }
+      writeLocalZentaoBindingsStore(store);
+      await syncBindingToZentaoWorkbench({ mainRepoRoot, branch, worktreePath, item: null });
+      const nextState = repoRoot ? await getRepoState(repoRoot, '', { reuseOtherCache: true }).catch(() => null) : null;
+      return {
+        ok: true,
+        message: `已解除分支 ${branch} 的禅道任务绑定`,
+        bindings: computeZentaoBindingsForRepo(mainRepoRoot),
+        state: nextState,
+      };
+    }
+
+    const normalized = normalizeZtItem(rawItem, rawItem.type || 'task', snap.baseUrl);
+    if (!normalized) {
+      return { ok: false, error: '无效的禅道任务信息' };
+    }
+
+    store.bindings[bKey] = {
+      ...normalized,
+      branchName: branch,
+      worktreePath,
+      boundAt: new Date().toISOString(),
+    };
+    delete store.unbound[bKey];
+    writeLocalZentaoBindingsStore(store);
+
+    await syncBindingToZentaoWorkbench({ mainRepoRoot, branch, worktreePath, item: normalized });
+    const nextState = repoRoot ? await getRepoState(repoRoot, '', { reuseOtherCache: true }).catch(() => null) : null;
+    return {
+      ok: true,
+      message: `已将 ${branch} 绑定到 #${normalized.id}`,
+      binding: normalized,
+      bindings: computeZentaoBindingsForRepo(mainRepoRoot),
+      state: nextState,
+    };
+  } catch (err) {
+    return { ok: false, error: err?.message || '绑定禅道任务失败' };
+  }
+}, 'POST');
 
 app.api('/api/compare/open-host', async (data) => {
   try {

@@ -2587,11 +2587,14 @@
       position: fixed;
       z-index: 9999;
       pointer-events: none;
-      padding: 5px 9px;
+      padding: 6px 10px;
       border-radius: var(--gb-radius-sm);
       font-size: 11.5px;
-      line-height: 1.35;
-      white-space: nowrap;
+      line-height: 1.45;
+      max-width: min(300px, calc(100vw - 16px));
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-wrap: anywhere;
       background: color-mix(in srgb, var(--gb-bg) 92%, var(--gb-fg));
       color: var(--gb-fg);
       border: 1px solid color-mix(in srgb, var(--gb-fg) 14%, transparent);
@@ -3191,6 +3194,455 @@
       background: rgba(32, 128, 240, 0.1);
       border-color: rgba(32, 128, 240, 0.28);
     }
+
+    /* ZenTao task binding UI */
+    .zt-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .zt-row.is-current-row {
+      margin-top: 6px;
+    }
+    .zt-row.is-compact {
+      margin-top: 3px;
+    }
+    .zt-bound-group {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+      max-width: 100%;
+    }
+    .zt-trigger {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+      max-width: 100%;
+      padding: 3px 8px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      line-height: 1.35;
+      cursor: pointer;
+      border: 1px solid var(--gb-border);
+      background: color-mix(in srgb, var(--gb-fg) 4%, transparent);
+      color: var(--gb-muted);
+      transition: background-color 0.14s var(--gb-ease), border-color 0.14s var(--gb-ease), color 0.14s var(--gb-ease);
+      text-align: left;
+    }
+    .zt-trigger:hover {
+      background: color-mix(in srgb, var(--gb-primary) 12%, transparent);
+      border-color: color-mix(in srgb, var(--gb-primary) 42%, transparent);
+      color: var(--gb-fg);
+    }
+    .zt-trigger.is-open {
+      border-color: color-mix(in srgb, var(--gb-primary) 58%, transparent);
+      background: color-mix(in srgb, var(--gb-primary) 16%, transparent);
+      color: var(--gb-fg);
+    }
+    .zt-trigger.is-unbound {
+      border-style: dashed;
+      padding: 2px 7px;
+      font-size: 11px;
+      color: var(--gb-subtle);
+      background: transparent;
+    }
+    .zt-trigger.is-unbound:hover {
+      border-style: solid;
+      color: var(--gb-primary-text);
+    }
+    .zt-trigger.is-bound {
+      color: var(--gb-fg);
+      background: color-mix(in srgb, #6366f1 13%, transparent);
+      border-color: color-mix(in srgb, #6366f1 36%, transparent);
+    }
+    .zt-trigger.is-bound:hover {
+      background: color-mix(in srgb, #6366f1 20%, transparent);
+      border-color: color-mix(in srgb, #6366f1 56%, transparent);
+    }
+    .zt-trigger.is-bound.is-bug {
+      background: color-mix(in srgb, #f43f5e 12%, transparent);
+      border-color: color-mix(in srgb, #f43f5e 36%, transparent);
+    }
+    .zt-trigger.is-bound.is-bug:hover {
+      background: color-mix(in srgb, #f43f5e 19%, transparent);
+      border-color: color-mix(in srgb, #f43f5e 56%, transparent);
+    }
+    .zt-row.is-compact .zt-trigger {
+      padding: 1.5px 6px;
+      font-size: 11px;
+    }
+    .zt-id-tag {
+      font-family: var(--gb-font-mono);
+      font-weight: 600;
+      font-size: 11px;
+      color: color-mix(in srgb, #818cf8 78%, var(--gb-fg));
+      flex-shrink: 0;
+    }
+    .zt-trigger.is-bug .zt-id-tag {
+      color: color-mix(in srgb, #fb7185 82%, var(--gb-fg));
+    }
+    .zt-title {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+    .zt-status {
+      font-size: 10px;
+      padding: 0 5px;
+      border-radius: 999px;
+      flex-shrink: 0;
+      line-height: 1.55;
+      background: color-mix(in srgb, var(--gb-fg) 10%, transparent);
+      color: var(--gb-muted);
+    }
+    .zt-status.st-doing, .zt-status.st-active {
+      background: rgba(59, 130, 246, 0.18);
+      color: color-mix(in srgb, #60a5fa 80%, var(--gb-fg));
+    }
+    .zt-status.st-done, .zt-status.st-resolved {
+      background: rgba(34, 197, 94, 0.16);
+      color: color-mix(in srgb, #4ade80 76%, var(--gb-fg));
+    }
+    .zt-status.st-wait, .zt-status.st-pause {
+      background: rgba(245, 158, 11, 0.16);
+      color: color-mix(in srgb, #fbbf24 78%, var(--gb-fg));
+    }
+    .zt-caret {
+      display: inline-flex;
+      align-items: center;
+      opacity: 0.72;
+      flex-shrink: 0;
+    }
+    .zt-caret svg { width: 11px; height: 11px; }
+    .zt-open-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      padding: 0;
+      border-radius: 5px;
+      border: 1px solid var(--gb-border);
+      background: transparent;
+      color: var(--gb-muted);
+      font-size: 11px;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: all 0.14s var(--gb-ease);
+    }
+    .zt-open-btn:hover {
+      color: var(--gb-primary-text);
+      border-color: color-mix(in srgb, var(--gb-primary) 46%, transparent);
+      background: color-mix(in srgb, var(--gb-primary) 12%, transparent);
+    }
+    .zt-row.is-compact .zt-open-btn {
+      width: 19px;
+      height: 19px;
+      font-size: 10px;
+    }
+
+    /* ZenTao task picker popover */
+    .zt-picker {
+      position: fixed;
+      z-index: 10005;
+      width: min(500px, calc(100vw - 16px));
+      max-width: calc(100vw - 16px);
+      background: color-mix(in srgb, var(--gb-bg) 98%, var(--gb-fg));
+      border: 1px solid color-mix(in srgb, var(--gb-fg) 16%, transparent);
+      border-radius: 10px;
+      box-shadow: var(--gb-shadow-pop);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      animation: gb-pop-in 0.14s var(--gb-ease);
+    }
+    .zt-picker.hidden { display: none; }
+    .zt-picker-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 8px 10px 6px;
+      border-bottom: 1px solid var(--gb-border);
+    }
+    .zt-picker-branch {
+      font-size: 11.5px;
+      color: var(--gb-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+    .zt-picker-branch strong {
+      color: var(--gb-fg);
+      font-family: var(--gb-font-mono);
+      font-weight: 600;
+    }
+    .zt-picker-controls {
+      padding: 7px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      border-bottom: 1px solid var(--gb-border);
+    }
+    .zt-picker-search {
+      width: 100%;
+      background: var(--gb-card);
+      color: var(--gb-fg);
+      border: 1px solid var(--gb-border);
+      border-radius: 6px;
+      padding: 5px 8px;
+      font-size: 12px;
+      outline: none;
+    }
+    .zt-picker-search:focus {
+      border-color: var(--gb-primary);
+    }
+    .zt-picker-tabs {
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .zt-scope-chip {
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--gb-border);
+      background: transparent;
+      color: var(--gb-muted);
+      font-size: 11px;
+      cursor: pointer;
+      transition: all 0.12s;
+    }
+    .zt-scope-chip:hover { color: var(--gb-fg); border-color: color-mix(in srgb, var(--gb-fg) 26%, transparent); }
+    .zt-scope-chip.active {
+      background: color-mix(in srgb, var(--gb-primary) 18%, transparent);
+      color: var(--gb-primary-text);
+      border-color: color-mix(in srgb, var(--gb-primary) 48%, transparent);
+      font-weight: 600;
+    }
+    .zt-picker-warn {
+      padding: 5px 10px;
+      font-size: 11px;
+      color: color-mix(in srgb, #f59e0b 82%, var(--gb-fg));
+      background: rgba(245, 158, 11, 0.1);
+      border-bottom: 1px solid var(--gb-border);
+    }
+    .zt-picker-list {
+      max-height: 264px;
+      overflow-y: auto;
+      padding: 5px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      scrollbar-width: thin;
+      scrollbar-color: color-mix(in srgb, var(--gb-fg) 22%, transparent) transparent;
+    }
+    .zt-picker-list::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    .zt-picker-list::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .zt-picker-list::-webkit-scrollbar-thumb {
+      background: color-mix(in srgb, var(--gb-fg) 20%, transparent);
+      border-radius: 999px;
+    }
+    .zt-picker-list::-webkit-scrollbar-thumb:hover {
+      background: color-mix(in srgb, var(--gb-fg) 34%, transparent);
+    }
+    .zt-opt {
+      width: 100%;
+      text-align: left;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--gb-fg);
+      border-radius: 7px;
+      padding: 7px 8px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      transition: background-color 0.12s, border-color 0.12s;
+    }
+    .zt-opt:hover {
+      background: var(--gb-card-hover);
+      border-color: var(--gb-border);
+    }
+    .zt-opt.is-selected {
+      background: color-mix(in srgb, #6366f1 16%, transparent);
+      border-color: color-mix(in srgb, #6366f1 46%, transparent);
+    }
+    .zt-opt:disabled {
+      cursor: not-allowed;
+    }
+    .zt-opt:disabled:not(.is-busy) {
+      opacity: 0.45;
+    }
+    .zt-opt.is-busy {
+      cursor: wait;
+      opacity: 1;
+      background: color-mix(in srgb, var(--gb-primary) 16%, transparent);
+      border-color: color-mix(in srgb, var(--gb-primary) 52%, transparent);
+    }
+    .zt-spin {
+      display: inline-block;
+      width: 11px;
+      height: 11px;
+      border: 1.6px solid currentColor;
+      border-right-color: transparent;
+      border-radius: 50%;
+      animation: gb-spin 0.65s linear infinite;
+      flex-shrink: 0;
+      vertical-align: -1px;
+    }
+    .zt-opt-busy-tag {
+      margin-left: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--gb-primary-text);
+      flex-shrink: 0;
+    }
+    .zt-opt-top {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+    .zt-opt-id {
+      font-family: var(--gb-font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      color: color-mix(in srgb, #818cf8 82%, var(--gb-fg));
+    }
+    .zt-opt.is-bug .zt-opt-id {
+      color: color-mix(in srgb, #fb7185 84%, var(--gb-fg));
+    }
+    .zt-opt-meta {
+      font-size: 10px;
+      padding: 0 5px;
+      border-radius: 4px;
+      background: color-mix(in srgb, var(--gb-fg) 8%, transparent);
+      color: var(--gb-subtle);
+      max-width: 220px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .zt-opt-meta.is-rec {
+      background: rgba(16, 185, 129, 0.18);
+      color: color-mix(in srgb, #34d399 80%, var(--gb-fg));
+      font-weight: 600;
+    }
+    .zt-opt-meta.is-cur {
+      background: rgba(99, 102, 241, 0.22);
+      color: color-mix(in srgb, #a5b4fc 84%, var(--gb-fg));
+      font-weight: 600;
+    }
+    .zt-opt-title {
+      font-size: 12px;
+      line-height: 1.38;
+      color: var(--gb-fg);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      word-break: break-word;
+    }
+    .zt-picker-empty {
+      padding: 18px 10px;
+      text-align: center;
+      font-size: 12px;
+      color: var(--gb-subtle);
+    }
+    .zt-lookup-row {
+      display: flex;
+      gap: 5px;
+      padding: 4px 2px 2px;
+    }
+    .zt-lookup-row .btn {
+      flex: 1;
+      justify-content: center;
+    }
+    .zt-picker-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 8px;
+      border-top: 1px solid var(--gb-border);
+      background: color-mix(in srgb, var(--gb-fg) 2%, transparent);
+    }
+    .wt-zt-field {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      width: 100%;
+    }
+    .wt-zt-select-btn {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      width: 100%;
+      padding: 6px 9px;
+      background: var(--gb-bg);
+      color: var(--gb-fg);
+      border: 1px solid var(--gb-border);
+      border-radius: var(--gb-radius-sm);
+      font-size: 12px;
+      cursor: pointer;
+      text-align: left;
+      transition: border-color 0.14s var(--gb-ease), background-color 0.14s var(--gb-ease);
+    }
+    .wt-zt-select-btn:hover {
+      border-color: color-mix(in srgb, var(--gb-primary) 52%, transparent);
+    }
+    .wt-zt-select-btn.is-open {
+      border-color: var(--gb-primary);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--gb-primary) 22%, transparent);
+    }
+    .wt-zt-select-btn.is-empty {
+      color: var(--gb-subtle);
+    }
+    .wt-zt-select-main {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+      flex: 1 1 auto;
+      overflow: hidden;
+    }
+    .wt-zt-clear-btn {
+      flex-shrink: 0;
+      width: 26px;
+      height: 28px;
+      padding: 0;
+      border-radius: var(--gb-radius-sm);
+      border: 1px solid var(--gb-border);
+      background: var(--gb-bg);
+      color: var(--gb-muted);
+      cursor: pointer;
+      font-size: 13px;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .wt-zt-clear-btn:hover {
+      color: color-mix(in srgb, var(--gb-danger) 85%, var(--gb-fg));
+      border-color: color-mix(in srgb, var(--gb-danger) 45%, transparent);
+    }
   </style>
 </head>
 <body>
@@ -3278,6 +3730,7 @@
         </div>
       </div>
       <div class="meta-badges" id="metaBadges"></div>
+      <div class="zt-row is-current-row hidden" id="currentZentaoRow"></div>
     </div>
 
     <!-- 快捷建 MR 面板（联动项目 npm run mr） -->
@@ -3391,6 +3844,16 @@
           <label class="field-label" id="wtBaseLabel" for="wtBaseSelect">基于分支（基线）</label>
           <select class="select" id="wtBaseSelect"></select>
           <div class="hidden" id="wtBaseWarn" style="font-size:11px;color:#fbbf24;margin-top:2px"></div>
+        </div>
+        <div class="field-row hidden" id="wtZentaoRow">
+          <label class="field-label">关联禅道任务（可选）</label>
+          <div class="wt-zt-field">
+            <button type="button" class="wt-zt-select-btn is-empty" id="wtZentaoTrigger">
+              <span class="wt-zt-select-main" id="wtZentaoLabel">选择要绑定的禅道任务（留空不绑定）</span>
+              <span class="zt-caret"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 6 8 10 12 6"/></svg></span>
+            </button>
+            <button type="button" class="wt-zt-clear-btn hidden" id="wtZentaoClear" title="清空已选禅道任务">×</button>
+          </div>
         </div>
         <div class="field-row">
           <label class="field-label" for="wtDirInput">目录名称（留空自动生成）</label>
@@ -3708,6 +4171,7 @@
       createTargetWorkspace: '',
       wtMode: 'new-branch',
       wtFormOpen: false,
+      wtZentaoItem: null,
       wtConflictOpen: false,
       mrConflictEnvs: [],
       aiResolvingByWs: {},
@@ -4550,6 +5014,25 @@
       const jw = $('jumpWorktreesBadge');
       if (jw) jw.addEventListener('click', () => switchTab('worktrees'));
 
+      const curZtRow = $('currentZentaoRow');
+      if (curZtRow) {
+        if (repo.zentaoAvailable && repo.currentBranch && !repo.detached) {
+          const curBind = getZentaoBindingForBranch(repo, repo.currentBranch);
+          curZtRow.innerHTML = renderZentaoControlHtml({
+            branch: repo.currentBranch,
+            worktreePath: repo.repoRoot || state.activeWorkspace,
+            workspace: state.activeWorkspace,
+            binding: curBind,
+            compact: false,
+            showUnbound: true,
+          });
+          curZtRow.classList.remove('hidden');
+        } else {
+          curZtRow.innerHTML = '';
+          curZtRow.classList.add('hidden');
+        }
+      }
+
       $('tabLocal').textContent = `本地 (${localsLen})`;
       $('tabRemote').textContent = `远程 (${remotesLen})`;
       $('tabWorktrees').textContent = worktreesLen > 1 ? `工作树 (${worktreesLen})` : '工作树';
@@ -4683,6 +5166,46 @@
       return html;
     }
 
+    function getZentaoBindingForBranch(repo, branchName) {
+      if (!repo?.zentaoBindings || !branchName) return null;
+      return repo.zentaoBindings[branchName] || null;
+    }
+
+    function matchesZentaoQuery(binding, q) {
+      if (!binding || !q) return false;
+      const hay = `${binding.id || ''} #${binding.id || ''} ${binding.title || ''} ${binding.story || ''} ${binding.statusLabel || ''}`.toLowerCase();
+      return hay.includes(q);
+    }
+
+    function renderZentaoControlHtml({ branch, worktreePath = '', workspace = '', binding = null, compact = false, showUnbound = true }) {
+      if (!branch) return '';
+      if (!binding && !showUnbound) return '';
+      const wsAttr = `data-workspace="${escapeHtml(workspace || state.activeWorkspace || '')}"`;
+      const bAttr = `data-branch="${escapeHtml(branch)}"`;
+      const wtAttr = `data-wt-path="${escapeHtml(worktreePath || '')}"`;
+      if (!binding) {
+        return `<button type="button" class="zt-trigger is-unbound" data-act="zt-open-picker" ${wsAttr} ${bAttr} ${wtAttr}><span class="zt-title">关联禅道任务</span><span class="zt-caret">${CHEVRON_DOWN_SVG}</span></button>`;
+      }
+      const isBug = binding.type === 'bug';
+      const idLabel = isBug ? `Bug #${binding.id}` : `#${binding.id}`;
+      const statusCls = binding.status ? ` st-${escapeHtml(binding.status)}` : '';
+      const statusHtml = binding.statusLabel
+        ? `<span class="zt-status${statusCls}">${escapeHtml(binding.statusLabel)}</span>`
+        : '';
+      const openBtn = binding.url
+        ? `<button type="button" class="zt-open-btn" data-act="zt-open-url" data-url="${escapeHtml(binding.url)}" data-tip="在浏览器打开禅道 #${escapeHtml(String(binding.id))}">↗</button>`
+        : '';
+      return `<div class="zt-bound-group">
+        <button type="button" class="zt-trigger is-bound${isBug ? ' is-bug' : ''}" data-act="zt-open-picker" ${wsAttr} ${bAttr} ${wtAttr}>
+          <span class="zt-id-tag">${escapeHtml(idLabel)}</span>
+          <span class="zt-title">${escapeHtml(binding.title || idLabel)}</span>
+          ${statusHtml}
+          <span class="zt-caret">${CHEVRON_DOWN_SVG}</span>
+        </button>
+        ${openBtn}
+      </div>`;
+    }
+
     function renderRepoTabBody(repo, { targetWorkspace, tab, query = '', groupPrefix = '' }) {
       const q = query.trim().toLowerCase();
       const pa = state.pendingAction;
@@ -4690,12 +5213,16 @@
       const matchPending = (type, name) => pa && pa.type === type && (pa.target === `${targetWorkspace}:${name}` || pa.target === name);
 
       if (tab === 'local') {
-        const rows = (repo.localBranches || []).filter((b) => !q || b.name.toLowerCase().includes(q) || b.subject.toLowerCase().includes(q));
+        const rows = (repo.localBranches || []).filter((b) => !q || b.name.toLowerCase().includes(q) || b.subject.toLowerCase().includes(q) || matchesZentaoQuery(getZentaoBindingForBranch(repo, b.name), q));
         if (!rows.length) {
           return `<div class="empty">没有匹配的本地分支</div>`;
         }
         return rows
           .map((b) => {
+            const ztBind = repo.zentaoAvailable ? getZentaoBindingForBranch(repo, b.name) : null;
+            const ztHtml = ztBind
+              ? `<div class="zt-row is-compact">${renderZentaoControlHtml({ branch: b.name, worktreePath: b.worktreePath || '', workspace: targetWorkspace, binding: ztBind, compact: true, showUnbound: false })}</div>`
+              : '';
             const isDel = matchPending('del', b.name);
             const isForceDel = matchPending('force-del', b.name);
             const isForceDelRemote = matchPending('force-del-remote', b.name);
@@ -4761,6 +5288,7 @@
                   ${trackParts.join('')}
                 </div>
                 <div class="item-sub" title="${escapeHtml(b.subject)}">${escapeHtml(b.hash)} · ${escapeHtml(b.relTime)} · ${escapeHtml(b.subject)}</div>
+                ${ztHtml}
               </div>
               <div class="item-actions">${actionsHtml}</div>
             </div>`;
@@ -4810,7 +5338,7 @@
 
       if (tab === 'worktrees') {
         const allWts = repo.worktrees || [];
-        const rows = allWts.filter((w) => !q || w.name.toLowerCase().includes(q) || (w.branch || '').toLowerCase().includes(q) || w.path.toLowerCase().includes(q));
+        const rows = allWts.filter((w) => !q || w.name.toLowerCase().includes(q) || (w.branch || '').toLowerCase().includes(q) || w.path.toLowerCase().includes(q) || matchesZentaoQuery(getZentaoBindingForBranch(repo, w.branch), q));
         const hasPrunable = allWts.some((w) => w.prunable || !w.exists);
         const mergedCleanable = allWts.filter((w) => (
           !w.isMain
@@ -4943,6 +5471,10 @@
             : (wt.name && wt.name !== titleBranch
               ? `<span class="item-name-text">${escapeHtml(titleBranch)}</span><span style="font-size:11px;color:var(--gb-subtle);font-weight:400;flex-shrink:1;overflow:hidden;text-overflow:ellipsis">(${escapeHtml(wt.name)})</span>`
               : `<span class="item-name-text">${escapeHtml(titleBranch)}</span>`);
+          const ztBind = repo.zentaoAvailable && wt.branch ? getZentaoBindingForBranch(repo, wt.branch) : null;
+          const wtZentaoRow = repo.zentaoAvailable && wt.branch
+            ? `<div class="zt-row">${renderZentaoControlHtml({ branch: wt.branch, worktreePath: wt.path, workspace: targetWorkspace, binding: ztBind, compact: false, showUnbound: true })}</div>`
+            : '';
           return `<div class="item ${wt.isActive ? 'is-current' : ''}" style="flex-direction:column;align-items:stretch;gap:6px">
             <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px">
               <div class="item-main">
@@ -4955,6 +5487,7 @@
               </div>
               <div class="item-actions" style="flex-wrap:wrap;justify-content:flex-end">${actionsHtml}</div>
             </div>
+            ${wtZentaoRow}
             <div class="meta-badges">${badges.join('')}</div>
           </div>`;
         }).join('');
@@ -9426,6 +9959,19 @@
           window.__gbToggleBranchMenu?.(btn);
           return;
         }
+        if (act === 'zt-open-picker') {
+          window.__gbShowZentaoPicker?.(btn, {
+            branch: btn.dataset.branch || '',
+            worktreePath: btn.dataset.wtPath || '',
+            workspace: targetWs,
+          });
+          return;
+        }
+        if (act === 'zt-open-url') {
+          const url = btn.dataset.url || '';
+          if (url) apiPost('/api/open-url', { url }).catch(() => {});
+          return;
+        }
         if (act === 'wt-toggle-create') {
           toggleWtForm(!state.wtFormOpen);
           return;
@@ -10047,6 +10593,30 @@
       updateWtBaseWarn();
     }
 
+    function renderWtZentaoField() {
+      const row = $('wtZentaoRow');
+      const btn = $('wtZentaoTrigger');
+      const lbl = $('wtZentaoLabel');
+      const clr = $('wtZentaoClear');
+      if (!row || !btn || !lbl || !clr) return;
+      const show = Boolean(state.repo?.zentaoAvailable && state.wtMode !== 'detach');
+      row.classList.toggle('hidden', !show);
+      if (!show) return;
+      const it = state.wtZentaoItem;
+      if (!it) {
+        btn.classList.add('is-empty');
+        lbl.innerHTML = '选择要绑定的禅道任务（留空不绑定）';
+        clr.classList.add('hidden');
+      } else {
+        const isBug = it.type === 'bug';
+        const idText = isBug ? `Bug #${it.id}` : `#${it.id}`;
+        const statusCls = it.status ? ` st-${escapeHtml(it.status)}` : '';
+        btn.classList.remove('is-empty');
+        lbl.innerHTML = `<span class="zt-id-tag" style="${isBug ? 'color:color-mix(in srgb, #fb7185 82%, var(--gb-fg))' : ''}">${escapeHtml(idText)}</span><span class="zt-title">${escapeHtml(it.title || idText)}</span>${it.statusLabel ? `<span class="zt-status${statusCls}">${escapeHtml(it.statusLabel)}</span>` : ''}`;
+        clr.classList.remove('hidden');
+      }
+    }
+
     function setWtMode(mode) {
       state.wtMode = mode;
       document.querySelectorAll('#wtModes .wt-mode-btn').forEach((btn) => {
@@ -10068,6 +10638,7 @@
       $('wtBaseSelect').value = '';
       populateWtBaseSelect();
       updateWtPreview();
+      renderWtZentaoField();
     }
 
     function updateWtConflictHint() {
@@ -10080,6 +10651,7 @@
     function toggleWtForm(open) {
       state.wtFormOpen = open;
       if (open) state.wtConflictOpen = false;
+      else state.wtZentaoItem = null;
       $('worktreeBox').classList.toggle('hidden', !(state.tab === 'worktrees' && open));
       $('wtConflictBox').classList.add('hidden');
       if (open) {
@@ -10115,7 +10687,40 @@
     });
     $('wtNewBranchInput').addEventListener('input', updateWtPreview);
     $('wtDirInput').addEventListener('input', updateWtPreview);
-    $('wtBaseSelect').addEventListener('change', updateWtPreview);
+    $('wtBaseSelect').addEventListener('change', () => {
+      updateWtPreview();
+      if (state.wtMode === 'existing') {
+        const picked = $('wtBaseSelect').value || '';
+        const localName = picked.includes('/') && picked.startsWith('origin/') ? picked.slice('origin/'.length) : picked;
+        const existingBind = getZentaoBindingForBranch(state.repo, localName);
+        if (existingBind && !state.wtZentaoItem) {
+          state.wtZentaoItem = existingBind;
+          renderWtZentaoField();
+        }
+      }
+    });
+    $('wtZentaoTrigger')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const typedBranch = state.wtMode === 'new-branch'
+        ? ($('wtNewBranchInput')?.value || '').trim()
+        : ($('wtBaseSelect')?.value || '').trim();
+      window.__gbShowZentaoPicker?.($('wtZentaoTrigger'), {
+        branch: typedBranch || '新工作树',
+        workspace: state.activeWorkspace,
+        selectMode: true,
+        selectedItem: state.wtZentaoItem,
+        hintLabel: '为新建工作树选择禅道任务',
+        onSelect(item) {
+          state.wtZentaoItem = item || null;
+          renderWtZentaoField();
+        },
+      });
+    });
+    $('wtZentaoClear')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.wtZentaoItem = null;
+      renderWtZentaoField();
+    });
     $('btnCancelWt').addEventListener('click', () => toggleWtForm(false));
     $('wtConflictEnvSelect').addEventListener('change', updateWtConflictHint);
     $('btnCancelWtConflict').addEventListener('click', () => toggleWtConflictForm(false));
@@ -10185,10 +10790,13 @@
           linkDeps,
           openSession,
           carryChanges,
+          zentaoItem: mode !== 'detach' ? state.wtZentaoItem : null,
         });
         if (!res.ok) return showToast(res.error || '创建工作树失败', 'err');
         $('wtNewBranchInput').value = '';
         $('wtDirInput').value = '';
+        state.wtZentaoItem = null;
+        renderWtZentaoField();
         if ($('wtCarryChanges')) $('wtCarryChanges').checked = false;
         state.wtFormOpen = false;
         if (res.state) {
@@ -10212,17 +10820,62 @@
 
     $('btnDoCreateWt').addEventListener('click', handleCreateWorktree);
     $('wtNewBranchInput').addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter') handleCreateWorktree();
       if (e.key === 'Escape') toggleWtForm(false);
     });
 
-    // Instant floating tooltip for all [data-tip] and button[title]
+    // Instant floating tooltip:
+    // 1) 文本截断类元素（标题/分支名/路径/提交说明/文件名等）仅在实际溢出显示不全时展示完整文本
+    // 2) 说明类提示（[data-tip] / button[title]）保持原样始终提示，不做溢出拦截
     (function initTooltips() {
       const tipEl = $('gbTooltip');
       let activeEl = null;
+      let pendingEl = null;
+      let showTimer = null;
       let hideTimer = null;
+      const OVERFLOW_TIP_DELAY_MS = 320;
 
-      function getTipText(el) {
+      const OVERFLOW_SEL = [
+        '[data-overflow-tip]',
+        '.zt-trigger.is-bound',
+        '.wt-zt-select-btn',
+        '.zt-title',
+        '.zt-opt-title',
+        '.zt-opt-meta',
+        '.zt-picker-branch',
+        '.item-name-text',
+        '.wt-card-path',
+        '.item-sub',
+        '.branch-title',
+        '.repo-name',
+        '.file-fname',
+        '.commit-msg',
+        '.sub-name',
+        '.sub-branch',
+        '.mr-log-url',
+      ].join(', ');
+
+      function isOverflowing(el) {
+        if (!el) return false;
+        return (el.scrollWidth - el.clientWidth > 1) || (el.scrollHeight - el.clientHeight > 1);
+      }
+
+      function stripOverflowTitle(el) {
+        if (!el) return;
+        if (el.hasAttribute('title')) {
+          if (!el.hasAttribute('data-overflow-tip')) {
+            el.setAttribute('data-overflow-tip', el.getAttribute('title') || '');
+          }
+          el.removeAttribute('title');
+        }
+        const parentItemName = el.matches('.item-name-text') ? el.closest('.item-name[title]') : null;
+        if (parentItemName) {
+          parentItemName.removeAttribute('title');
+        }
+      }
+
+      function getExplanatoryTipText(el) {
         if (!el) return '';
         const dt = el.getAttribute('data-tip');
         if (dt) return dt;
@@ -10235,15 +10888,50 @@
         return '';
       }
 
-      function showTip(el) {
-        const text = getTipText(el);
-        if (!text) return hideTip();
+      function resolveTooltip(startEl) {
+        if (!startEl || startEl.nodeType !== 1) return null;
+
+        // 1. 优先命中带文本截断检测的元素
+        const overflowEl = startEl.closest(OVERFLOW_SEL);
+        if (overflowEl) {
+          let measureEl = overflowEl;
+          if (overflowEl.matches('.zt-trigger.is-bound, .wt-zt-select-btn')) {
+            measureEl = overflowEl.querySelector('.zt-title') || overflowEl;
+          }
+          stripOverflowTitle(overflowEl);
+          if (measureEl !== overflowEl) stripOverflowTitle(measureEl);
+          if (isOverflowing(measureEl)) {
+            const text = (measureEl.textContent || measureEl.getAttribute('data-overflow-tip') || '').trim();
+            if (text) return { anchorEl: overflowEl, text, delayMs: OVERFLOW_TIP_DELAY_MS };
+          }
+          // 文本完整显示时，如果该节点本身不是其他说明按钮，直接不弹提示
+          const expl = startEl.closest('[data-tip], button[title]');
+          if (!expl || expl === overflowEl || overflowEl.contains(expl)) {
+            return null;
+          }
+        }
+
+        // 2. 说明类悬浮提示（按钮/徽章/操作图标等）不做溢出判断，直接展示
+        const explTarget = startEl.closest('[data-tip], button[title]');
+        if (explTarget) {
+          const text = getExplanatoryTipText(explTarget);
+          if (text) return { anchorEl: explTarget, text, delayMs: 0 };
+        }
+        return null;
+      }
+
+      function showTip(anchorEl, text) {
+        if (!anchorEl || !text) return hideTip();
+        clearTimeout(showTimer);
         clearTimeout(hideTimer);
-        activeEl = el;
+        pendingEl = null;
+        activeEl = anchorEl;
         tipEl.textContent = text;
+        tipEl.style.left = '0px';
+        tipEl.style.top = '0px';
         tipEl.classList.add('show');
 
-        const rect = el.getBoundingClientRect();
+        const rect = anchorEl.getBoundingClientRect();
         const tw = tipEl.offsetWidth;
         const th = tipEl.offsetHeight;
         let left = rect.left + (rect.width - tw) / 2;
@@ -10255,23 +10943,45 @@
       }
 
       function hideTip() {
+        clearTimeout(showTimer);
+        clearTimeout(hideTimer);
+        pendingEl = null;
         activeEl = null;
         tipEl.classList.remove('show');
       }
 
       document.addEventListener('mouseover', (e) => {
-        const target = e.target.closest('[data-tip], button[title]');
-        if (target && target !== activeEl) {
-          showTip(target);
-        } else if (!target && activeEl) {
+        const resolved = resolveTooltip(e.target);
+        if (resolved) {
+          clearTimeout(hideTimer);
+          if (resolved.anchorEl === activeEl && tipEl.textContent === resolved.text) return;
+          if (resolved.delayMs > 0) {
+            if (resolved.anchorEl === pendingEl) return;
+            clearTimeout(showTimer);
+            if (activeEl && activeEl !== resolved.anchorEl) {
+              activeEl = null;
+              tipEl.classList.remove('show');
+            }
+            pendingEl = resolved.anchorEl;
+            showTimer = setTimeout(() => {
+              if (pendingEl === resolved.anchorEl) {
+                showTip(resolved.anchorEl, resolved.text);
+              }
+            }, resolved.delayMs);
+          } else {
+            showTip(resolved.anchorEl, resolved.text);
+          }
+        } else if (activeEl || pendingEl) {
           hideTip();
         }
       });
 
       document.addEventListener('mouseout', (e) => {
-        if (!activeEl) return;
-        const next = e.relatedTarget?.closest?.('[data-tip], button[title]');
-        if (!next) {
+        if (!activeEl && !pendingEl) return;
+        const nextResolved = resolveTooltip(e.relatedTarget);
+        if (!nextResolved) {
+          clearTimeout(showTimer);
+          pendingEl = null;
           clearTimeout(hideTimer);
           hideTimer = setTimeout(hideTip, 60);
         }
@@ -10401,6 +11111,10 @@
           const hasRemote = Boolean(upstream && !gone);
           const needsPush = !isProtected && (ahead > 0 || !upstream || gone);
           const folderLabel = isMacPlatform() ? '在访达中显示' : (isWinPlatform() ? '在资源管理器打开' : '打开目录');
+          if (state.repo?.zentaoAvailable && branch) {
+            const curZt = getZentaoBindingForBranch(state.repo, branch);
+            rows.push(`<button class="ctx-item primary" data-act="zt-open-picker" ${wsAttr} ${bAttr} data-wt-path="${escapeHtml(wtPath)}"><span class="ctx-item-left">${menuIcons.branch}<span>${curZt ? `切换禅道任务 (#${curZt.id})` : '绑定禅道任务'}</span></span><span class="ctx-sub">禅道</span></button>`);
+          }
           rows.push(`<button class="ctx-item" data-act="copy-branch" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.copy}<span>复制分支名</span></span><span class="ctx-sub">复制</span></button>`);
           rows.push(`<button class="ctx-item" data-act="branch-from" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.branch}<span>基于此新建分支</span></span><span class="ctx-sub">+分支</span></button>`);
           if (hasRemote) {
@@ -10417,6 +11131,10 @@
         } else if (kind === 'local') {
           const isProtected = ['master', 'main', 'uat', 'test', 'demo', 'stage', 'pre_prod'].includes(branch);
           const needsPush = !isProtected && (ahead > 0 || !upstream || gone);
+          if (state.repo?.zentaoAvailable && branch) {
+            const curZt = getZentaoBindingForBranch(state.repo, branch);
+            rows.push(`<button class="ctx-item primary" data-act="zt-open-picker" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.branch}<span>${curZt ? `切换禅道任务 (#${curZt.id})` : '绑定禅道任务'}</span></span><span class="ctx-sub">禅道</span></button>`);
+          }
           rows.push(`<button class="ctx-item" data-act="copy-branch" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.copy}<span>复制分支名</span></span><span class="ctx-sub">复制</span></button>`);
           rows.push(`<button class="ctx-item" data-act="wt-from-local" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.tree}<span>基于此新建工作树</span></span><span class="ctx-sub">+树</span></button>`);
           if (needsPush) {
@@ -10531,6 +11249,15 @@
         }
 
         const act = itemBtn.dataset.act || '';
+        if (act === 'zt-open-picker') {
+          const anchor = activeAnchorBtn || itemBtn;
+          const bName = itemBtn.dataset.branch || '';
+          const wtP = itemBtn.dataset.wtPath || '';
+          const wsP = itemBtn.dataset.workspace || state.activeWorkspace;
+          hideBranchMenu(true);
+          window.__gbShowZentaoPicker?.(anchor, { branch: bName, worktreePath: wtP, workspace: wsP });
+          return;
+        }
         if (SYNC_MENU_ACTS.has(act)) {
           hideBranchMenu(true);
           handleRepoContainerClick({
@@ -10793,6 +11520,439 @@
         if (e.key === 'Escape') hideIdeMenu();
       });
       $('listContainer').addEventListener('scroll', hideIdeMenu);
+    })();
+
+    // ZenTao task binding picker popover
+    (() => {
+      const picker = document.createElement('div');
+      picker.id = 'ztPickerMenu';
+      picker.className = 'zt-picker hidden';
+      picker.innerHTML = `
+        <div class="zt-picker-head">
+          <div class="zt-picker-branch" id="ztPickerBranch"></div>
+          <button type="button" class="btn btn-xs" id="ztPickerRefresh" data-zt-refresh="1" title="从禅道重新拉取最新任务列表">↻ 刷新</button>
+        </div>
+        <div class="zt-picker-controls">
+          <input class="zt-picker-search" id="ztPickerSearch" type="text" placeholder="搜索任务 ID、标题或需求号…" autocomplete="off" />
+          <div class="zt-picker-tabs" id="ztPickerTabs">
+            <button type="button" class="zt-scope-chip active" data-zt-scope="assigned">指派给我</button>
+            <button type="button" class="zt-scope-chip" data-zt-scope="all">全部</button>
+            <button type="button" class="zt-scope-chip" data-zt-scope="finished">已完成</button>
+            <button type="button" class="zt-scope-chip" data-zt-scope="bug">Bug</button>
+          </div>
+        </div>
+        <div class="zt-picker-warn hidden" id="ztPickerWarn"></div>
+        <div class="zt-picker-list" id="ztPickerList"></div>
+        <div class="zt-picker-foot hidden" id="ztPickerFoot"></div>
+      `;
+      document.body.appendChild(picker);
+
+      const branchEl = picker.querySelector('#ztPickerBranch');
+      const refreshBtn = picker.querySelector('#ztPickerRefresh');
+      const searchInput = picker.querySelector('#ztPickerSearch');
+      const tabsEl = picker.querySelector('#ztPickerTabs');
+      const warnEl = picker.querySelector('#ztPickerWarn');
+      const listEl = picker.querySelector('#ztPickerList');
+      const footEl = picker.querySelector('#ztPickerFoot');
+
+      let activeAnchor = null;
+      let ctx = null; // { branch, worktreePath, workspace }
+      let scope = 'assigned'; // 'assigned' | 'all' | 'finished' | 'bug'
+      let query = '';
+      let isComposing = false;
+      let loading = false;
+      let loadingMore = false;
+      let busy = false;
+      let busyTarget = ''; // 'pick:<key>' | 'lookup:task' | 'lookup:bug' | 'unbind'
+      let warning = '';
+      let itemsCache = [];
+      let finishedMeta = { loadedPages: 0, pageTotal: 0, total: 0, hasMore: false };
+      let loadedAt = 0;
+
+      searchInput.addEventListener('compositionstart', () => {
+        isComposing = true;
+      });
+      searchInput.addEventListener('compositionend', (ev) => {
+        isComposing = false;
+        query = ev.target.value || '';
+        renderPicker(false);
+      });
+      searchInput.addEventListener('input', (ev) => {
+        if (isComposing || ev.isComposing) return;
+        query = ev.target.value || '';
+        renderPicker(false);
+      });
+
+      function hidePicker() {
+        picker.classList.add('hidden');
+        if (activeAnchor) {
+          activeAnchor.classList.remove('is-open');
+          activeAnchor = null;
+        }
+        ctx = null;
+        isComposing = false;
+      }
+
+      function extractBranchNumbers(branchName) {
+        const nums = new Set();
+        const matches = String(branchName || '').match(/\d{3,7}/g) || [];
+        for (const m of matches) nums.add(Number(m));
+        return nums;
+      }
+
+      function positionPicker(anchorEl) {
+        if (!anchorEl) return;
+        const rect = anchorEl.getBoundingClientRect();
+        const pad = 8;
+        const maxW = Math.max(260, window.innerWidth - pad * 2);
+        const desiredW = ctx?.selectMode
+          ? Math.min(maxW, Math.max(Math.round(rect.width), Math.min(500, maxW)))
+          : Math.min(500, maxW);
+        picker.style.width = `${desiredW}px`;
+        const menuRect = picker.getBoundingClientRect();
+        const maxLeft = Math.max(pad, window.innerWidth - menuRect.width - pad);
+        let left = rect.left;
+        if (left > maxLeft) left = Math.max(pad, rect.right - menuRect.width);
+        left = Math.min(Math.max(pad, left), maxLeft);
+        const spaceBelow = window.innerHeight - rect.bottom - pad;
+        const spaceAbove = rect.top - pad;
+        let top;
+        if (spaceBelow >= menuRect.height + 4 || spaceBelow >= spaceAbove) {
+          top = Math.min(rect.bottom + 4, Math.max(pad, window.innerHeight - menuRect.height - pad));
+        } else {
+          top = Math.max(pad, rect.top - menuRect.height - 4);
+        }
+        picker.style.left = `${left}px`;
+        picker.style.top = `${top}px`;
+      }
+
+      function getCurrentBinding() {
+        if (ctx?.selectMode) return ctx.selectedItem || null;
+        if (!ctx?.branch || !state.repo) return null;
+        return getZentaoBindingForBranch(state.repo, ctx.branch);
+      }
+
+      function renderPicker(reposition = true) {
+        if (!ctx) return;
+        const curBind = getCurrentBinding();
+        const branchNums = extractBranchNumbers(ctx.branch);
+        const q = query.trim().toLowerCase();
+        const pureNumMatch = q.replace(/^#/, '').match(/^(\d{2,8})$/);
+        const pureNum = pureNumMatch ? Number(pureNumMatch[1]) : 0;
+
+        branchEl.title = ctx.hintLabel || ctx.branch;
+        branchEl.innerHTML = ctx.hintLabel
+          ? `<strong>${escapeHtml(ctx.hintLabel)}</strong>`
+          : `绑定分支 <strong>${escapeHtml(ctx.branch)}</strong>`;
+        refreshBtn.disabled = loading || busy;
+        refreshBtn.innerHTML = loading ? '<span class="zt-spin"></span> 刷新中…' : '↻ 刷新';
+
+        tabsEl.querySelectorAll('[data-zt-scope]').forEach((btn) => {
+          btn.classList.toggle('active', btn.dataset.ztScope === scope);
+        });
+
+        if (warning) {
+          warnEl.textContent = warning;
+          warnEl.classList.remove('hidden');
+        } else {
+          warnEl.textContent = '';
+          warnEl.classList.add('hidden');
+        }
+
+        const filtered = itemsCache
+          .filter((it) => {
+            if (scope === 'assigned') return it.scopeTag === 'assigned' || ['doing', 'wait', 'active'].includes(it.status);
+            if (scope === 'finished') return it.scopeTag === 'finished' || ['done', 'resolved', 'closed'].includes(it.status);
+            if (scope === 'bug') return it.type === 'bug';
+            return true;
+          })
+          .filter((it) => {
+            if (!q) return true;
+            const hay = `${it.id} #${it.id} ${it.title || ''} ${it.story || ''} #${it.story || ''} ${it.statusLabel || ''} ${it.boundBranch || ''}`.toLowerCase();
+            return hay.includes(q);
+          })
+          .map((it) => {
+            const isCur = Boolean(curBind && curBind.key === it.key);
+            const isRec = !isCur && (branchNums.has(Number(it.id)) || (it.story > 0 && branchNums.has(Number(it.story))));
+            return { it, isCur, isRec };
+          })
+          .sort((a, b) => {
+            if (a.isCur !== b.isCur) return a.isCur ? -1 : 1;
+            if (a.isRec !== b.isRec) return a.isRec ? -1 : 1;
+            return 0;
+          });
+
+        const hasExactId = pureNum > 0 && filtered.some(({ it }) => Number(it.id) === pureNum);
+
+        let listHtml = '';
+        if (loading && !itemsCache.length) {
+          listHtml = '<div class="zt-picker-empty"><span class="zt-spin" style="margin-right:6px"></span>正在加载禅道任务列表…</div>';
+        } else if (!filtered.length) {
+          listHtml = `<div class="zt-picker-empty">${q ? '没有匹配的禅道任务' : '暂无可选禅道任务，可点右上角刷新或直接输入任务 ID 查询'}</div>`;
+        } else {
+          listHtml = filtered.map(({ it, isCur, isRec }) => {
+            const isBug = it.type === 'bug';
+            const idText = isBug ? `Bug #${it.id}` : `#${it.id}`;
+            const statusCls = it.status ? ` st-${escapeHtml(it.status)}` : '';
+            const otherBound = !isCur && it.boundBranch && it.boundBranch !== ctx.branch ? it.boundBranch : '';
+            const isBusyRow = busy && busyTarget === `pick:${it.key}`;
+            return `<button type="button" class="zt-opt${isCur ? ' is-selected' : ''}${isBug ? ' is-bug' : ''}${isBusyRow ? ' is-busy' : ''}" data-zt-pick="${escapeHtml(it.key)}" ${busy ? 'disabled' : ''}>
+              <div class="zt-opt-top">
+                <span class="zt-opt-id">${escapeHtml(idText)}</span>
+                ${it.statusLabel ? `<span class="zt-status${statusCls}">${escapeHtml(it.statusLabel)}</span>` : ''}
+                ${it.story ? `<span class="zt-opt-meta">需求 #${escapeHtml(String(it.story))}</span>` : ''}
+                ${isCur && !isBusyRow ? '<span class="zt-opt-meta is-cur">✓ 当前已绑</span>' : ''}
+                ${isRec && !isBusyRow ? '<span class="zt-opt-meta is-rec">推荐匹配</span>' : ''}
+                ${otherBound && !isBusyRow ? `<span class="zt-opt-meta" title="已绑定分支 ${escapeHtml(otherBound)}">已绑: ${escapeHtml(otherBound)}</span>` : ''}
+                ${isBusyRow ? '<span class="zt-opt-busy-tag"><span class="zt-spin"></span>绑定中…</span>' : ''}
+              </div>
+              <div class="zt-opt-title">${escapeHtml(it.title || idText)}</div>
+            </button>`;
+          }).join('');
+        }
+
+        if (pureNum > 0 && !hasExactId) {
+          const isTaskBusy = busy && busyTarget === 'lookup:task';
+          const isBugBusy = busy && busyTarget === 'lookup:bug';
+          listHtml += `<div class="zt-lookup-row">
+            <button type="button" class="btn btn-sm btn-primary" data-zt-lookup-type="task" data-zt-lookup-id="${pureNum}" ${busy ? 'disabled' : ''}>${isTaskBusy ? '<span class="zt-spin"></span> 正在查询绑定…' : `查询并绑定任务 #${pureNum}`}</button>
+            <button type="button" class="btn btn-sm" data-zt-lookup-type="bug" data-zt-lookup-id="${pureNum}" ${busy ? 'disabled' : ''}>${isBugBusy ? '<span class="zt-spin"></span> 查询中…' : `Bug #${pureNum}`}</button>
+          </div>`;
+        }
+        if (finishedMeta?.hasMore && (scope === 'all' || scope === 'finished')) {
+          const loadedFinishedCount = itemsCache.filter((x) => x.type === 'task' && (x.scopeTag === 'finished' || ['done', 'closed'].includes(x.status))).length;
+          const totalHint = finishedMeta.total ? `${loadedFinishedCount}/${finishedMeta.total}` : `第 ${finishedMeta.loadedPages}/${finishedMeta.pageTotal} 页`;
+          listHtml += `<div class="zt-lookup-row">
+            <button type="button" class="btn btn-sm" data-zt-load-more="1" ${loadingMore || loading || busy ? 'disabled' : ''}>${loadingMore ? '<span class="zt-spin"></span> 正在加载更多已完成任务…' : `加载更多已完成任务 (${totalHint})`}</button>
+          </div>`;
+        }
+        listEl.innerHTML = listHtml;
+
+        if (curBind) {
+          const isUnbindBusy = busy && busyTarget === 'unbind';
+          const clearLabel = ctx.selectMode ? '清空选择' : (isUnbindBusy ? '<span class="zt-spin"></span> 解绑中…' : '解除绑定');
+          footEl.innerHTML = `
+            ${curBind.url ? `<button type="button" class="btn btn-xs" data-zt-foot="open" data-url="${escapeHtml(curBind.url)}" ${busy ? 'disabled' : ''}>打开禅道页面 ↗</button>` : '<span></span>'}
+            <button type="button" class="btn btn-xs btn-danger" data-zt-foot="unbind" ${busy ? 'disabled' : ''}>${clearLabel}</button>
+          `;
+          footEl.classList.remove('hidden');
+        } else {
+          footEl.innerHTML = '';
+          footEl.classList.add('hidden');
+        }
+
+        if (reposition) positionPicker(activeAnchor);
+      }
+
+      async function loadTasks(forceRefresh = false, loadMoreFinished = false) {
+        if (!forceRefresh && !loadMoreFinished && itemsCache.length > 0 && Date.now() - loadedAt < 120000) {
+          return;
+        }
+        if (loadMoreFinished) {
+          loadingMore = true;
+        } else {
+          loading = true;
+        }
+        renderPicker(!loadMoreFinished);
+        try {
+          const res = await apiPost('/api/zentao/tasks', {
+            workspace: ctx?.workspace || state.activeWorkspace,
+            mainRepoRoot: state.repo?.mainRepoRoot || '',
+            refresh: forceRefresh,
+            loadMoreFinished,
+          });
+          if (res?.ok) {
+            itemsCache = Array.isArray(res.items) ? res.items : [];
+            warning = res.warning || '';
+            if (res.finishedMeta) finishedMeta = res.finishedMeta;
+            loadedAt = Date.now();
+            if (res.bindings && state.repo) {
+              state.repo.zentaoBindings = res.bindings;
+            }
+          } else {
+            warning = res?.error || '加载禅道任务失败';
+          }
+        } catch (err) {
+          warning = err?.message || '加载禅道任务失败';
+        } finally {
+          loading = false;
+          loadingMore = false;
+          if (ctx) renderPicker(!loadMoreFinished);
+        }
+      }
+
+      async function bindItem(item, targetTag = '') {
+        if (!ctx || busy) return;
+        if (ctx.selectMode && typeof ctx.onSelect === 'function') {
+          ctx.onSelect(item || null);
+          hidePicker();
+          return;
+        }
+        busy = true;
+        busyTarget = targetTag || (item ? `pick:${item.key}` : 'unbind');
+        renderPicker(false);
+        try {
+          const res = await apiPost('/api/zentao/bind', {
+            workspace: ctx.workspace || state.activeWorkspace,
+            mainRepoRoot: state.repo?.mainRepoRoot || '',
+            branch: ctx.branch,
+            worktreePath: ctx.worktreePath || '',
+            item,
+          });
+          if (!res?.ok) {
+            showToast(res?.error || '绑定禅道任务失败', 'err');
+            return;
+          }
+          if (res.state) {
+            state.repo = res.state;
+            state.etag = res.state.etag || '';
+          } else if (res.bindings && state.repo) {
+            state.repo.zentaoBindings = res.bindings;
+          }
+          if (item && !itemsCache.some((x) => x.key === item.key)) {
+            itemsCache = [item, ...itemsCache];
+          }
+          loadedAt = 0; // 下次打开同步最新 boundBranch 标记
+          showToast(res.message || (item ? `已绑定 #${item.id}` : '已解除绑定'), 'ok');
+          busy = false;
+          busyTarget = '';
+          hidePicker();
+          render();
+          return;
+        } catch (err) {
+          showToast(err?.message || '绑定禅道任务失败', 'err');
+        } finally {
+          busy = false;
+          busyTarget = '';
+          if (ctx) renderPicker(false);
+        }
+      }
+
+      async function showZentaoPicker(anchorEl, targetCtx) {
+        const branch = String(targetCtx?.branch || '').trim();
+        if (!branch && !targetCtx?.selectMode) return showToast('无法识别当前分支名称', 'err');
+        if (!picker.classList.contains('hidden') && ctx?.branch === branch && activeAnchor === anchorEl) {
+          hidePicker();
+          return;
+        }
+        hidePicker();
+        activeAnchor = anchorEl;
+        if (activeAnchor) activeAnchor.classList.add('is-open');
+        ctx = {
+          branch,
+          worktreePath: targetCtx?.worktreePath || '',
+          workspace: targetCtx?.workspace || state.activeWorkspace,
+          selectMode: Boolean(targetCtx?.selectMode),
+          selectedItem: targetCtx?.selectedItem || null,
+          hintLabel: targetCtx?.hintLabel || '',
+          onSelect: targetCtx?.onSelect || null,
+        };
+        query = '';
+        scope = 'assigned';
+        isComposing = false;
+        searchInput.value = '';
+        picker.classList.remove('hidden');
+        renderPicker(true);
+        setTimeout(() => {
+          searchInput.focus();
+        }, 0);
+        await loadTasks(false);
+      }
+
+      window.__gbShowZentaoPicker = showZentaoPicker;
+
+      picker.addEventListener('click', async (e) => {
+        const scopeBtn = e.target.closest('[data-zt-scope]');
+        if (scopeBtn) {
+          scope = scopeBtn.dataset.ztScope || 'all';
+          renderPicker();
+          return;
+        }
+        if (e.target.closest('[data-zt-refresh]')) {
+          await loadTasks(true, false);
+          return;
+        }
+        if (e.target.closest('[data-zt-load-more]')) {
+          await loadTasks(false, true);
+          return;
+        }
+        const pickBtn = e.target.closest('[data-zt-pick]');
+        if (pickBtn) {
+          const key = pickBtn.dataset.ztPick || '';
+          const found = itemsCache.find((it) => it.key === key);
+          if (found) await bindItem(found);
+          return;
+        }
+        const lookupBtn = e.target.closest('[data-zt-lookup-id]');
+        if (lookupBtn) {
+          const id = Number(lookupBtn.dataset.ztLookupId);
+          const type = lookupBtn.dataset.ztLookupType === 'bug' ? 'bug' : 'task';
+          if (!id || busy) return;
+          const tag = `lookup:${type}`;
+          busy = true;
+          busyTarget = tag;
+          renderPicker(false);
+          try {
+            const res = await apiPost('/api/zentao/lookup', { id, type });
+            if (!res?.ok || !res.item) {
+              showToast(res?.error || `未找到 #${id}`, 'err');
+              busy = false;
+              busyTarget = '';
+              renderPicker(false);
+              return;
+            }
+            busy = false;
+            await bindItem(res.item, tag);
+          } catch (err) {
+            busy = false;
+            busyTarget = '';
+            showToast(err?.message || '查询禅道失败', 'err');
+            renderPicker(false);
+          }
+          return;
+        }
+        const footBtn = e.target.closest('[data-zt-foot]');
+        if (footBtn) {
+          const act = footBtn.dataset.ztFoot;
+          if (act === 'open') {
+            const url = footBtn.dataset.url || '';
+            if (url) apiPost('/api/open-url', { url }).catch(() => {});
+            hidePicker();
+          } else if (act === 'unbind') {
+            await bindItem(null);
+          }
+        }
+      });
+
+      $('currentZentaoRow')?.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-act]');
+        if (!btn) return;
+        e.stopPropagation();
+        const act = btn.dataset.act;
+        if (act === 'zt-open-picker') {
+          showZentaoPicker(btn, {
+            branch: btn.dataset.branch || state.repo?.currentBranch || '',
+            worktreePath: btn.dataset.wtPath || state.repo?.repoRoot || '',
+            workspace: btn.dataset.workspace || state.activeWorkspace,
+          });
+        } else if (act === 'zt-open-url') {
+          const url = btn.dataset.url || '';
+          if (url) apiPost('/api/open-url', { url }).catch(() => {});
+        }
+      });
+
+      document.addEventListener('mousedown', (e) => {
+        if (!busy && !picker.classList.contains('hidden') && !picker.contains(e.target) && !e.target.closest('[data-act="zt-open-picker"]') && !e.target.closest('#wtZentaoTrigger')) {
+          hidePicker();
+        }
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.isComposing || e.keyCode === 229 || isComposing) return;
+        if (!busy && e.key === 'Escape' && !picker.classList.contains('hidden')) hidePicker();
+      });
+      $('listContainer')?.addEventListener('scroll', () => {
+        if (!busy) hidePicker();
+      });
     })();
 
     (function initPluginUpdater() {
