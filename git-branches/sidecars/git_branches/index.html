@@ -194,7 +194,8 @@
       animation: gb-spin 0.65s linear infinite;
       flex-shrink: 0;
     }
-    .btn-xs.is-loading::before {
+    .btn-xs.is-loading::before,
+    .gen-btn.is-loading::before {
       width: 8px;
       height: 8px;
       border-width: 1.4px;
@@ -1893,20 +1894,20 @@
       max-height: 220px;
       line-height: 1.45;
       overflow-y: auto;
-      padding-right: 78px;
+      padding-right: 64px;
     }
     .gen-btn {
       position: absolute;
-      top: 6px;
+      top: 5px;
       right: 6px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 4px;
-      padding: 3px 8px;
-      font-size: 11.5px;
-      line-height: 1.35;
-      border-radius: var(--gb-radius-sm);
+      gap: 3px;
+      padding: 1px 6px;
+      font-size: 10.5px;
+      line-height: 1.4;
+      border-radius: 4px;
       background: var(--gb-purple);
       color: #fff;
       border: none;
@@ -3691,7 +3692,7 @@
       transition: background-color 0.12s var(--gb-ease), color 0.12s var(--gb-ease);
     }
     .textarea-clear-btn {
-      top: 32px;
+      top: 27px;
       right: 10px;
       transform: none;
     }
