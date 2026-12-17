@@ -2678,9 +2678,10 @@ async function getRepoState(workspaceInput, prevEtag = '', opts = {}) {
     hash.update('\0').update(`${wt.path}|${wt.branch}|${wt.shortHash}|${wt.changesCount}|${wt.conflictsCount}|${wt.unpushedCount}|${wt.isMergedToMain ? 1 : 0}|${wt.isMerging ? 1 : 0}|${wt.hasNodeModules ? 1 : 0}|${wt.nodeModulesMode || ''}|${wt.depsCloning ? 1 : 0}|${wt.prunable ? 1 : 0}|${wt.conflictTarget?.targetEnv || ''}`);
   }
   const mainRepoRoot = worktrees[0]?.path || repoRoot;
+  const taskSource = getTaskSourceSummary();
   const ztBindings = computeZentaoBindingsForRepo(mainRepoRoot);
   const ztSig = Object.keys(ztBindings).sort().map((k) => `${k}=${ztBindings[k].key}:${ztBindings[k].status || ''}:${ztBindings[k].title || ''}`).join('|');
-  hash.update('\0').update(ztSig);
+  hash.update('\0').update(`${taskSource.activeProvider}|${taskSource.devcollabConfigured ? 1 : 0}|${taskSource.assigneeId || ''}|${ztSig}`);
   const etag = hash.digest('hex').slice(0, 16);
 
   if (prevEtag && prevEtag === etag) {
@@ -2712,7 +2713,7 @@ async function getRepoState(workspaceInput, prevEtag = '', opts = {}) {
     ...b,
     worktreePath: branchWtMap.get(b.name) || '',
   }));
-  const zentaoAvailable = isZentaoWorkbenchAvailable();
+  const zentaoAvailable = Boolean(taskSource.available);
 
   return {
     ok: true,
@@ -2729,6 +2730,7 @@ async function getRepoState(workspaceInput, prevEtag = '', opts = {}) {
     hasMods: Boolean(modsName),
     modsName,
     zentaoAvailable,
+    taskSource,
     zentaoBindings: ztBindings,
     submodules: submodulesRaw.map(({ rawStatus, ...rest }) => rest),
     ...parts,
@@ -2856,8 +2858,9 @@ function findClaudeBin() {
   return 'claude';
 }
 
-// ==================== ZenTao Task Binding Integration ====================
+// ==================== DevCollab Task Binding Integration ====================
 const ZENTAO_BINDINGS_FILE = join(homedir(), '.gemini', 'git-branches-zentao.json');
+const TASK_SOURCE_FILE = join(homedir(), '.gemini', 'git-branches-task-source.json');
 const ZT_TASK_STATUS_LABELS = {
   wait: '未开始',
   doing: '进行中',
@@ -2871,22 +2874,87 @@ const ZT_BUG_STATUS_LABELS = {
   resolved: '已解决',
   closed: '已关闭',
 };
-
-let zentaoLiveCache = {
-  at: 0,
-  items: [],
-  baseUrl: '',
-  warning: '',
-  assignedTasksOk: false,
-  assignedBugsOk: false,
-  finishedPage: 0,
-  finishedPageTotal: 0,
-  finishedTotal: 0,
+const DC_TASK_STATE_MAP = {
+  pending: { status: 'wait', label: '未开始' },
+  in_progress: { status: 'doing', label: '进行中' },
+  blocked: { status: 'pause', label: '已阻塞' },
+  completed: { status: 'done', label: '已完成' },
+  released: { status: 'done', label: '已发布' },
+  cancelled: { status: 'cancel', label: '已取消' },
+};
+const DC_DEFECT_STATE_MAP = {
+  triage: { status: 'active', label: '待分派' },
+  in_progress: { status: 'active', label: '修复中' },
+  retest: { status: 'resolved', label: '待回归' },
+  closed: { status: 'closed', label: '已关闭' },
 };
 
-let ztDataDirCache = { checkedAt: 0, dir: '' };
+let devCollabLiveCache = {
+  at: 0,
+  cacheKey: '',
+  items: [],
+  projects: [],
+  people: [],
+  warning: '',
+};
+
+function maskSecretToken(token) {
+  const s = String(token || '').trim();
+  if (!s) return '';
+  if (s.length <= 12) return `${s.slice(0, 4)}****`;
+  return `${s.slice(0, 8)}****${s.slice(-4)}`;
+}
+
+function normalizeTaskSourceConfig(raw) {
+  const srcObj = raw && typeof raw === 'object' ? raw : {};
+  const provider = srcObj.provider === 'devcollab' ? 'devcollab' : 'none';
+  const dc = srcObj.devcollab && typeof srcObj.devcollab === 'object' ? srcObj.devcollab : {};
+  const projectIds = Array.isArray(dc.projectIds)
+    ? [...new Set(dc.projectIds.map((x) => String(x || '').trim()).filter(Boolean))]
+    : [];
+  return {
+    version: 1,
+    provider,
+    devcollab: {
+      baseUrl: String(dc.baseUrl || '').trim().replace(/\/+$/, ''),
+      token: String(dc.token || '').trim(),
+      assigneeId: String(dc.assigneeId || '').trim(),
+      assigneeName: String(dc.assigneeName || '').trim(),
+      projectIds,
+    },
+  };
+}
+
+function readTaskSourceConfig(opts = {}) {
+  const data = readJsonSafe(TASK_SOURCE_FILE, opts);
+  return normalizeTaskSourceConfig(data);
+}
+
+function writeTaskSourceConfig(nextCfg) {
+  const normalized = normalizeTaskSourceConfig(nextCfg);
+  const ok = writeJsonFileSafe(TASK_SOURCE_FILE, normalized);
+  devCollabLiveCache = { at: 0, cacheKey: '', items: [], projects: [], people: [], warning: '' };
+  return { ok, config: normalized };
+}
+
+function getTaskSourceSummary(opts = {}) {
+  const cfg = readTaskSourceConfig(opts);
+  const devcollabConfigured = Boolean(cfg.devcollab.baseUrl && cfg.devcollab.token && cfg.devcollab.assigneeId);
+  const activeProvider = cfg.provider === 'devcollab' && devcollabConfigured ? 'devcollab' : '';
+  return {
+    available: Boolean(activeProvider),
+    provider: cfg.provider,
+    activeProvider,
+    label: activeProvider ? '研发协作平台' : '未启用',
+    devcollabConfigured,
+    devcollabBaseUrl: cfg.devcollab.baseUrl,
+    assigneeId: cfg.devcollab.assigneeId,
+    assigneeName: cfg.devcollab.assigneeName,
+    projectIds: cfg.devcollab.projectIds,
+  };
+}
+
 const ztJsonFileCache = new Map(); // filePath -> { checkedAt, mtimeMs, size, data }
-const ztHttpOfflineUntil = new Map(); // port -> timestamp ms
 
 function normZtRepoKey(p) {
   if (!p) return '';
@@ -2897,44 +2965,6 @@ function normZtRepoKey(p) {
 
 function ztBindingKey(mainRepoRoot, branchName) {
   return `${normZtRepoKey(mainRepoRoot)}::${String(branchName || '').trim()}`;
-}
-
-function resolveZentaoDataDir(forceRecheck = false) {
-  const now = Date.now();
-  const ttl = ztDataDirCache.dir ? 15000 : 5000;
-  if (!forceRecheck && ztDataDirCache.checkedAt && now - ztDataDirCache.checkedAt < ttl) {
-    if (!ztDataDirCache.dir || existsSync(join(ztDataDirCache.dir, 'state.json'))) {
-      return ztDataDirCache.dir;
-    }
-  }
-  const candidates = [];
-  if (process.env.ZENTAO_DATA_DIR) candidates.push(resolve(stripWinLongPrefix(process.env.ZENTAO_DATA_DIR)));
-  if (process.env.PLUGIN_DATA) {
-    const pd = resolve(stripWinLongPrefix(process.env.PLUGIN_DATA));
-    candidates.push(pd);
-    candidates.push(join(dirname(pd), 'zentao-workbench'));
-  }
-  candidates.push(join(homedir(), '.gemini', 'antigravity', 'plugin_data', 'zentao-workbench'));
-  if (process.platform === 'win32') {
-    if (process.env.APPDATA) candidates.push(join(process.env.APPDATA, 'Antigravity', 'plugin_data', 'zentao-workbench'));
-    if (process.env.LOCALAPPDATA) candidates.push(join(process.env.LOCALAPPDATA, 'Antigravity', 'plugin_data', 'zentao-workbench'));
-  }
-  candidates.push(join(homedir(), '.gemini', 'config', 'plugins', 'zentao-workbench', '.data'));
-  let found = '';
-  for (const dir of candidates) {
-    if (dir && existsSync(join(dir, 'state.json'))) {
-      found = dir;
-      break;
-    }
-  }
-  ztDataDirCache = { checkedAt: now, dir: found };
-  return found;
-}
-
-function isZentaoWorkbenchAvailable() {
-  if (resolveZentaoDataDir()) return true;
-  if (existsSync(ZENTAO_BINDINGS_FILE)) return true;
-  return false;
 }
 
 function readJsonSafe(filePath, { bypassCache = false } = {}) {
@@ -3015,616 +3045,84 @@ function writeLocalZentaoBindingsStore(store) {
   writeJsonFileSafe(ZENTAO_BINDINGS_FILE, store);
 }
 
-function readZentaoWorkbenchSnapshot(opts = {}) {
-  const dataDir = resolveZentaoDataDir();
-  if (!dataDir) {
-    return { available: false, dataDir: '', state: null, cache: null, baseUrl: '', httpPort: 18765, loggedIn: false };
-  }
-  const state = readJsonSafe(join(dataDir, 'state.json'), opts);
-  const cache = readJsonSafe(join(dataDir, 'workspace-cache.json'), opts);
-  const baseUrl = String(state?.auth?.baseUrl || '').trim().replace(/\/+$/, '');
-  const httpPort = Number(state?.settings?.httpPort || 18765);
-  const loggedIn = Boolean(state?.auth?.token || state?.auth?.zentaosid);
-  return { available: Boolean(state), dataDir, state, cache, baseUrl, httpPort, loggedIn };
-}
-
 function normalizeZtItem(raw, fallbackType = 'task', baseUrl = '') {
   if (!raw || typeof raw !== 'object') return null;
   const type = String(raw.itemType || raw.type || fallbackType).toLowerCase() === 'bug' ? 'bug' : 'task';
-  const id = Number(raw.id);
-  if (!Number.isFinite(id) || id <= 0) return null;
+  const strId = String(raw.id || '').trim();
+  if (!strId) return null;
+  const cleanBase = String(baseUrl || '').trim().replace(/\/+$/, '');
+  const code = String(raw.code || '').trim();
+  const displayId = String(raw.displayId || code || (strId.length > 10 ? `#${strId.slice(0, 8)}` : `#${strId}`)).trim();
   const status = String(raw.status || '').trim();
   const statusMap = type === 'bug' ? ZT_BUG_STATUS_LABELS : ZT_TASK_STATUS_LABELS;
   const statusLabel = String(raw.statusLabel || statusMap[status] || status || '').trim();
-  const title = String(raw.title || raw.name || (type === 'bug' ? `Bug #${id}` : `任务 #${id}`)).trim();
-  const cleanBase = String(baseUrl || '').trim().replace(/\/+$/, '');
-  const url = String(raw.url || (cleanBase ? `${cleanBase}/${type}-view-${id}.html` : '')).trim();
+  const title = String(raw.title || raw.name || `${type === 'bug' ? '缺陷' : '任务'} ${displayId}`).trim();
+  const url = String(raw.url || (cleanBase ? `${cleanBase}/` : '')).trim();
   return {
-    key: `${type}:${id}`,
+    provider: 'devcollab',
+    key: String(raw.key || `dc:${type}:${strId}`),
     type,
-    id,
+    id: strId,
+    code,
+    displayId,
     title,
     status,
     statusLabel,
-    story: Number(raw.story || 0) || 0,
+    rawState: String(raw.rawState || '').trim(),
+    story: String(raw.story || raw.requirementId || '').trim(),
+    storyCode: String(raw.storyCode || '').trim(),
     storyTitle: String(raw.storyTitle || '').trim(),
+    projectId: String(raw.projectId || '').trim(),
+    projectName: String(raw.projectName || '').trim(),
+    assigneeId: String(raw.assigneeId || '').trim(),
+    assigneeName: String(raw.assigneeName || '').trim(),
     url,
     scopeTag: String(raw.scopeTag || '').trim(),
   };
-}
-
-function buildCacheItemIndex(cache, baseUrl) {
-  const map = new Map();
-  for (const t of Array.isArray(cache?.tasks) ? cache.tasks : []) {
-    const it = normalizeZtItem(t, 'task', baseUrl);
-    if (it) map.set(it.key, it);
-  }
-  for (const b of Array.isArray(cache?.bugs) ? cache.bugs : []) {
-    const it = normalizeZtItem(b, 'bug', baseUrl);
-    if (it) map.set(it.key, it);
-  }
-  // 叠加最近一次在线拉取缓存，确保卡片状态与禅道实时同步
-  for (const it of Array.isArray(zentaoLiveCache.items) ? zentaoLiveCache.items : []) {
-    if (it?.key) map.set(it.key, it);
-  }
-  return map;
-}
-
-function wfBelongsToMainRepo(wf, mainRepoRoot) {
-  if (!wf || !mainRepoRoot) return false;
-  if (wf.repoPath && samePath(wf.repoPath, mainRepoRoot)) return true;
-  if (wf.worktreePath) {
-    if (samePath(wf.worktreePath, mainRepoRoot)) return true;
-    const inferred = inferMainRepoFromWorktreePath(wf.worktreePath);
-    if (inferred && samePath(inferred, mainRepoRoot)) return true;
-  }
-  return false;
 }
 
 function computeZentaoBindingsForRepo(mainRepoRoot) {
   const result = {};
   if (!mainRepoRoot) return result;
   const repoKeyPrefix = `${normZtRepoKey(mainRepoRoot)}::`;
-  const snap = readZentaoWorkbenchSnapshot();
   const localStore = readLocalZentaoBindingsStore();
-  const cacheMap = buildCacheItemIndex(snap.cache, snap.baseUrl);
-
-  // 1. Pull bindings from zentao-workbench/state.json workflows
-  const workflows = snap.state?.workflows && typeof snap.state.workflows === 'object' ? snap.state.workflows : {};
-  for (const [wfKey, wf] of Object.entries(workflows)) {
-    const branch = String(wf?.branchName || '').trim();
-    if (!branch) continue;
-    if (wf.repoPath || wf.worktreePath) {
-      if (!wfBelongsToMainRepo(wf, mainRepoRoot)) continue;
-    }
-    const type = String(wf.type || (wfKey.startsWith('bug:') ? 'bug' : 'task')).toLowerCase() === 'bug' ? 'bug' : 'task';
-    const id = Number(wf.id || wfKey.split(':')[1]);
-    if (!Number.isFinite(id) || id <= 0) continue;
-    const itemKey = `${type}:${id}`;
-    const bKey = `${repoKeyPrefix}${branch}`;
-    const unboundRec = localStore.unbound[bKey];
-    if (unboundRec && unboundRec.key === itemKey) {
-      const wfUpdated = wf.updatedAt ? Date.parse(wf.updatedAt) : 0;
-      const unboundAt = unboundRec.unboundAt ? Date.parse(unboundRec.unboundAt) : 0;
-      if (unboundAt >= wfUpdated) continue;
-    }
-    const cached = cacheMap.get(itemKey);
-    const briefSnap = wf.taskBrief?.detailSnapshot;
-    const merged = normalizeZtItem(
-      {
-        ...(briefSnap || {}),
-        ...(cached || {}),
-        id,
-        itemType: type,
-        title: cached?.title || briefSnap?.name || briefSnap?.title || `${type === 'bug' ? 'Bug' : '任务'} #${id}`,
-        story: cached?.story || briefSnap?.story || wf.taskBrief?.storyInfo?.storyId || 0,
-      },
-      type,
-      snap.baseUrl,
-    );
-    if (merged) {
-      result[branch] = { ...merged, source: 'workbench' };
-    }
+  const dcBase = readTaskSourceConfig().devcollab.baseUrl;
+  const liveMap = new Map();
+  for (const it of Array.isArray(devCollabLiveCache.items) ? devCollabLiveCache.items : []) {
+    if (it?.key) liveMap.set(it.key, it);
   }
 
-  // 2. Overlay explicit bindings saved by git-branches
   for (const [fullKey, rec] of Object.entries(localStore.bindings)) {
     if (!fullKey.startsWith(repoKeyPrefix) || !rec) continue;
+    // 仅保留研发协作平台绑定记录
+    if (rec.provider !== 'devcollab' && !String(rec.key || '').startsWith('dc:')) continue;
     const branch = fullKey.slice(repoKeyPrefix.length);
     if (!branch) continue;
-    const cached = cacheMap.get(rec.key || `${rec.type || 'task'}:${rec.id}`);
+    const recKey = rec.key || `dc:${rec.type || 'task'}:${rec.id}`;
+    const cached = liveMap.get(recKey);
     const merged = normalizeZtItem(
       {
         ...rec,
-        ...(cached ? { title: cached.title || rec.title, status: cached.status || rec.status, statusLabel: cached.statusLabel || rec.statusLabel, story: cached.story || rec.story, url: cached.url || rec.url } : {}),
+        ...(cached ? {
+          title: cached.title || rec.title,
+          status: cached.status || rec.status,
+          statusLabel: cached.statusLabel || rec.statusLabel,
+          story: cached.story || rec.story,
+          storyCode: cached.storyCode || rec.storyCode,
+          storyTitle: cached.storyTitle || rec.storyTitle,
+          code: cached.code || rec.code,
+          displayId: cached.displayId || rec.displayId,
+          url: cached.url || rec.url,
+        } : {}),
       },
       rec.type || 'task',
-      snap.baseUrl,
+      dcBase,
     );
     if (merged) {
       result[branch] = { ...merged, source: 'local' };
     }
   }
-
   return result;
-}
-
-function unwrapZentaoJsonPayload(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-  if (typeof raw.data === 'string') {
-    try {
-      return JSON.parse(raw.data);
-    } catch {
-      return null;
-    }
-  }
-  return raw.data && typeof raw.data === 'object' ? raw.data : raw;
-}
-
-async function callZentaoWorkbenchHttp(httpPort, action, params = {}, timeoutMs = 4000, { bypassOffline = false } = {}) {
-  const basePort = Number(httpPort || 18765);
-  const now = Date.now();
-  // Windows 下连接未监听的 127.0.0.1 端口 TCP SYN 重试会卡 ~2 秒；熔断 30 秒直接走直连降级
-  const offlineUntil = ztHttpOfflineUntil.get(basePort) || 0;
-  if (!bypassOffline && offlineUntil > now) {
-    return { ok: false, error: 'offline-cached', unreachable: true };
-  }
-  const effectiveTimeout = process.platform === 'win32' && !bypassOffline
-    ? Math.min(timeoutMs, 1800)
-    : timeoutMs;
-  try {
-    const res = await fetch(`http://127.0.0.1:${basePort}/api/action`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, params }),
-      signal: AbortSignal.timeout(effectiveTimeout),
-    });
-    ztHttpOfflineUntil.delete(basePort);
-    const json = await res.json().catch(() => null);
-    if (json && json.ok) return { ok: true, data: json.data };
-    return { ok: false, error: json?.error || `HTTP ${res.status}` };
-  } catch (err) {
-    ztHttpOfflineUntil.set(basePort, Date.now() + 30000);
-    return { ok: false, error: err?.message || 'unreachable', unreachable: true };
-  }
-}
-
-async function fetchZentaoWebEndpoint(snap, endpointPath) {
-  const { baseUrl, state } = snap;
-  if (!baseUrl || !state?.auth) return { ok: false, needAuth: true };
-  const headers = {
-    Accept: 'application/json, text/plain, */*',
-    'X-Requested-With': 'XMLHttpRequest',
-    Referer: `${baseUrl}/my-work-task-assignedTo.html`,
-  };
-  if (state.auth.token) headers.Token = state.auth.token;
-  if (state.auth.zentaosid) headers.Cookie = `zentaosid=${state.auth.zentaosid}; lang=zh-cn; device=desktop`;
-
-  const res = await fetch(`${baseUrl}${endpointPath}`, {
-    method: 'GET',
-    headers,
-    redirect: 'manual',
-    signal: AbortSignal.timeout(12000),
-  });
-  const loc = res.headers.get('location') || '';
-  if ((res.status === 301 || res.status === 302) && loc.includes('user-login')) {
-    return { ok: false, needAuth: true };
-  }
-  const text = await res.text();
-  if (!text.trim().startsWith('{')) {
-    return { ok: false, needAuth: text.includes('user-login') };
-  }
-  try {
-    const parsed = JSON.parse(text);
-    // 禅道 Web 会话过期时往往返回 HTTP 200 + {"result":false,"message":"登录已超时...","load":"login"}
-    if (
-      parsed?.result === false
-      || parsed?.status === 'fail'
-      || String(parsed?.load || '').toLowerCase().includes('login')
-      || /登录已超时|请重新登/.test(String(parsed?.message || ''))
-    ) {
-      return { ok: false, needAuth: true, message: String(parsed?.message || '') };
-    }
-    return { ok: true, data: unwrapZentaoJsonPayload(parsed) };
-  } catch {
-    return { ok: false };
-  }
-}
-
-function toZentaoArray(val) {
-  if (Array.isArray(val)) return val;
-  if (val && typeof val === 'object') return Object.values(val);
-  return [];
-}
-
-async function fetchZentaoMyWorkPage(snap, mode, scope, { recPerPage = 200, pageID = 1, orderBy = 'id_desc' } = {}) {
-  const pagedEp = `/my-work-${mode}-${scope}-0-${orderBy}-0-${recPerPage}-${pageID}.json`;
-  const res = await fetchZentaoWebEndpoint(snap, pagedEp).catch(() => ({ ok: false }));
-  if (res.ok) return res;
-  if (res.needAuth) return res;
-  if (pageID === 1) {
-    return await fetchZentaoWebEndpoint(snap, `/my-work-${mode}-${scope}.json`).catch(() => ({ ok: false }));
-  }
-  return res;
-}
-
-function mergeZentaoItemLists(prevItems, nextItems) {
-  const map = new Map();
-  for (const it of prevItems || []) {
-    if (it?.key) map.set(it.key, it);
-  }
-  for (const it of nextItems || []) {
-    if (!it?.key) continue;
-    const prev = map.get(it.key);
-    if (!prev) {
-      map.set(it.key, it);
-    } else {
-      map.set(it.key, {
-        ...prev,
-        ...it,
-        scopeTag: prev.scopeTag === 'assigned' ? 'assigned' : (it.scopeTag || prev.scopeTag),
-      });
-    }
-  }
-  return Array.from(map.values());
-}
-
-async function fetchLiveZentaoItems(snap, { forceRefresh = false, loadMoreFinished = false } = {}) {
-  const now = Date.now();
-  if (!snap.loggedIn || !snap.baseUrl) {
-    return {
-      items: [],
-      warning: snap.available ? '禅道工作台尚未登录，请先在禅道工作台登录' : '',
-      finishedMeta: { loadedPages: 0, pageTotal: 0, total: 0, hasMore: false },
-    };
-  }
-
-  // 加载下一页已完成任务（每页 200 条）
-  if (loadMoreFinished && zentaoLiveCache.items.length > 0) {
-    const nextPage = (zentaoLiveCache.finishedPage || 1) + 1;
-    const pageTotal = zentaoLiveCache.finishedPageTotal || nextPage;
-    if (nextPage > pageTotal) {
-      return {
-        items: zentaoLiveCache.items,
-        warning: zentaoLiveCache.warning,
-        finishedMeta: {
-          loadedPages: zentaoLiveCache.finishedPage,
-          pageTotal: zentaoLiveCache.finishedPageTotal,
-          total: zentaoLiveCache.finishedTotal,
-          hasMore: false,
-        },
-      };
-    }
-    let curSnap = snap;
-    let res = await fetchZentaoMyWorkPage(curSnap, 'task', 'finishedBy', { recPerPage: 200, pageID: nextPage });
-    if (res?.needAuth && curSnap.httpPort) {
-      let renewed = await callZentaoWorkbenchHttp(
-        curSnap.httpPort,
-        'sync_testtasks',
-        { limit: 1 },
-        10000,
-      );
-      if (!renewed.ok && !renewed.unreachable) {
-        renewed = await callZentaoWorkbenchHttp(
-          curSnap.httpPort,
-          'fetch_workspace_data',
-          { taskScope: 'assignedTo', bugScope: 'assignedTo' },
-          25000,
-        );
-      }
-      if (renewed.ok) {
-        curSnap = readZentaoWorkbenchSnapshot({ bypassCache: true });
-        res = await fetchZentaoMyWorkPage(curSnap, 'task', 'finishedBy', { recPerPage: 200, pageID: nextPage });
-      }
-    }
-    if (res?.ok) {
-      const added = [];
-      for (const raw of toZentaoArray(res.data?.tasks)) {
-        const it = normalizeZtItem({ ...raw, scopeTag: 'finished' }, 'task', curSnap.baseUrl);
-        if (it) added.push(it);
-      }
-      const pager = res.data?.pager || {};
-      const nextPageTotal = Number(pager.pageTotal || zentaoLiveCache.finishedPageTotal || nextPage);
-      const nextTotal = Number(pager.recTotal || zentaoLiveCache.finishedTotal || added.length);
-      zentaoLiveCache = {
-        ...zentaoLiveCache,
-        at: Date.now(),
-        items: mergeZentaoItemLists(zentaoLiveCache.items, added),
-        finishedPage: nextPage,
-        finishedPageTotal: nextPageTotal,
-        finishedTotal: nextTotal,
-      };
-    }
-    return {
-      items: zentaoLiveCache.items,
-      warning: res?.ok ? '' : '加载更多已完成任务失败，请稍后重试',
-      assignedTasksOk: zentaoLiveCache.assignedTasksOk,
-      assignedBugsOk: zentaoLiveCache.assignedBugsOk,
-      finishedMeta: {
-        loadedPages: zentaoLiveCache.finishedPage,
-        pageTotal: zentaoLiveCache.finishedPageTotal,
-        total: zentaoLiveCache.finishedTotal,
-        hasMore: zentaoLiveCache.finishedPage < zentaoLiveCache.finishedPageTotal,
-      },
-    };
-  }
-
-  if (!forceRefresh && zentaoLiveCache.items.length > 0 && now - zentaoLiveCache.at < 60000) {
-    return {
-      items: zentaoLiveCache.items,
-      warning: zentaoLiveCache.warning,
-      assignedTasksOk: zentaoLiveCache.assignedTasksOk,
-      assignedBugsOk: zentaoLiveCache.assignedBugsOk,
-      finishedMeta: {
-        loadedPages: zentaoLiveCache.finishedPage,
-        pageTotal: zentaoLiveCache.finishedPageTotal,
-        total: zentaoLiveCache.finishedTotal,
-        hasMore: zentaoLiveCache.finishedPage < zentaoLiveCache.finishedPageTotal,
-      },
-    };
-  }
-
-  let curSnap = snap;
-  const runBatch = async (s) => {
-    const [assignedTasksRes, assignedBugsRes, finishedTasksRes, resolvedBugsRes] = await Promise.all([
-      fetchZentaoMyWorkPage(s, 'task', 'assignedTo', { recPerPage: 200, pageID: 1 }),
-      fetchZentaoMyWorkPage(s, 'bug', 'assignedTo', { recPerPage: 200, pageID: 1 }),
-      fetchZentaoMyWorkPage(s, 'task', 'finishedBy', { recPerPage: 200, pageID: 1 }),
-      fetchZentaoMyWorkPage(s, 'bug', 'resolvedBy', { recPerPage: 100, pageID: 1 }),
-    ]);
-    return { assignedTasksRes, assignedBugsRes, finishedTasksRes, resolvedBugsRes };
-  };
-
-  let batch = await runBatch(curSnap);
-  // 若禅道 Web 会话过期，尝试请本地禅道工作台自动续签后再重试一次
-  if (
-    (batch.assignedTasksRes?.needAuth
-      || batch.assignedBugsRes?.needAuth
-      || batch.finishedTasksRes?.needAuth
-      || batch.resolvedBugsRes?.needAuth)
-    && curSnap.httpPort
-  ) {
-    let renewed = await callZentaoWorkbenchHttp(
-      curSnap.httpPort,
-      'sync_testtasks',
-      { limit: 1 },
-      10000,
-      { bypassOffline: forceRefresh },
-    );
-    if (!renewed.ok && !renewed.unreachable) {
-      renewed = await callZentaoWorkbenchHttp(
-        curSnap.httpPort,
-        'fetch_workspace_data',
-        { taskScope: 'assignedTo', bugScope: 'assignedTo' },
-        25000,
-        { bypassOffline: forceRefresh },
-      );
-    }
-    if (renewed.ok) {
-      curSnap = readZentaoWorkbenchSnapshot({ bypassCache: true });
-      batch = await runBatch(curSnap);
-    }
-  }
-
-  const collected = [];
-  const assignedTasksOk = Boolean(batch.assignedTasksRes?.ok);
-  const assignedBugsOk = Boolean(batch.assignedBugsRes?.ok);
-  let anyOk = false;
-  let finishedPage = 0;
-  let finishedPageTotal = 0;
-  let finishedTotal = 0;
-  if (assignedTasksOk) {
-    anyOk = true;
-    for (const raw of toZentaoArray(batch.assignedTasksRes.data?.tasks)) {
-      const it = normalizeZtItem({ ...raw, scopeTag: 'assigned' }, 'task', curSnap.baseUrl);
-      if (it) collected.push(it);
-    }
-  }
-  if (assignedBugsOk) {
-    anyOk = true;
-    for (const raw of toZentaoArray(batch.assignedBugsRes.data?.bugs)) {
-      const it = normalizeZtItem({ ...raw, scopeTag: 'assigned' }, 'bug', curSnap.baseUrl);
-      if (it) collected.push(it);
-    }
-  }
-  if (batch.finishedTasksRes?.ok) {
-    anyOk = true;
-    const pager = batch.finishedTasksRes.data?.pager || {};
-    finishedPage = Number(pager.pageID || 1);
-    finishedPageTotal = Number(pager.pageTotal || 1);
-    finishedTotal = Number(pager.recTotal || 0);
-    for (const raw of toZentaoArray(batch.finishedTasksRes.data?.tasks)) {
-      const it = normalizeZtItem({ ...raw, scopeTag: 'finished' }, 'task', curSnap.baseUrl);
-      if (it) collected.push(it);
-    }
-  }
-  if (batch.resolvedBugsRes?.ok) {
-    anyOk = true;
-    for (const raw of toZentaoArray(batch.resolvedBugsRes.data?.bugs)) {
-      const it = normalizeZtItem({ ...raw, scopeTag: 'finished' }, 'bug', curSnap.baseUrl);
-      if (it) collected.push(it);
-    }
-  }
-
-  const warning = anyOk ? '' : '禅道在线拉取失败，当前展示本地缓存列表（可在禅道工作台刷新登录态）';
-  if (anyOk) {
-    zentaoLiveCache = {
-      at: Date.now(),
-      items: collected,
-      baseUrl: curSnap.baseUrl,
-      warning: '',
-      assignedTasksOk,
-      assignedBugsOk,
-      finishedPage,
-      finishedPageTotal,
-      finishedTotal,
-    };
-  }
-  return {
-    items: collected,
-    warning,
-    assignedTasksOk,
-    assignedBugsOk,
-    finishedMeta: {
-      loadedPages: finishedPage,
-      pageTotal: finishedPageTotal,
-      total: finishedTotal,
-      hasMore: finishedPage > 0 && finishedPage < finishedPageTotal,
-    },
-  };
-}
-
-async function lookupZentaoItemById(id, type = 'task') {
-  const numId = Number(id);
-  if (!Number.isFinite(numId) || numId <= 0) {
-    throw new Error('请输入有效的禅道任务/Bug ID');
-  }
-  const snap = readZentaoWorkbenchSnapshot();
-  if (!snap.loggedIn || !snap.baseUrl) {
-    throw new Error('尚未登录禅道，请先在禅道工作台完成登录');
-  }
-  const cleanType = type === 'bug' ? 'bug' : 'task';
-  const headers = {
-    Accept: 'application/json, text/plain, */*',
-  };
-  if (snap.state?.auth?.token) headers.Token = snap.state.auth.token;
-  if (snap.state?.auth?.zentaosid) headers.Cookie = `zentaosid=${snap.state.auth.zentaosid}; lang=zh-cn; device=desktop`;
-
-  // 1. 优先尝试 REST API v1
-  try {
-    const apiPath = cleanType === 'bug' ? `/api.php/v1/bugs/${numId}` : `/api.php/v1/tasks/${numId}`;
-    const res = await fetch(`${snap.baseUrl}${apiPath}`, { headers, signal: AbortSignal.timeout(10000) });
-    if (res.ok) {
-      const data = await res.json().catch(() => null);
-      const item = normalizeZtItem(data, cleanType, snap.baseUrl);
-      if (item) return item;
-    }
-  } catch {}
-
-  // 2. 回退 Web JSON 接口
-  const webRes = await fetchZentaoWebEndpoint(snap, `/${cleanType}-view-${numId}.json`).catch(() => ({ ok: false }));
-  if (webRes.ok && webRes.data) {
-    const raw = webRes.data[cleanType] || webRes.data;
-    const item = normalizeZtItem(raw, cleanType, snap.baseUrl);
-    if (item) return item;
-  }
-
-  // 3. 回退禅道工作台本地 HTTP
-  if (snap.httpPort) {
-    const wb = await callZentaoWorkbenchHttp(snap.httpPort, 'get_item_detail', { type: cleanType, id: numId }, 10000);
-    if (wb.ok && wb.data?.detail) {
-      const item = normalizeZtItem(wb.data.detail, cleanType, snap.baseUrl);
-      if (item) return item;
-    }
-  }
-
-  throw new Error(`未在禅道中找到 ${cleanType === 'bug' ? 'Bug' : '任务'} #${numId}`);
-}
-
-function mutateZentaoWorkbenchStateFile(mutator) {
-  const dataDir = resolveZentaoDataDir();
-  if (!dataDir) return false;
-  const statePath = join(dataDir, 'state.json');
-  const state = readJsonSafe(statePath, { bypassCache: true });
-  if (!state || typeof state !== 'object') return false;
-  if (!state.workflows || typeof state.workflows !== 'object') state.workflows = {};
-  const changed = mutator(state);
-  if (changed !== false) {
-    return writeJsonFileSafe(statePath, state);
-  }
-  return false;
-}
-
-async function syncBindingToZentaoWorkbench({ mainRepoRoot, branch, worktreePath, item }) {
-  const snap = readZentaoWorkbenchSnapshot();
-  if (!snap.available) return;
-  const now = new Date().toISOString();
-  const cleanBranch = String(branch || '').trim();
-  const cleanMain = resolve(stripWinLongPrefix(uriToPath(mainRepoRoot)));
-  const cleanWt = worktreePath && !samePath(worktreePath, cleanMain)
-    ? resolve(stripWinLongPrefix(uriToPath(worktreePath)))
-    : '';
-
-  // 先清理 zentao-workbench 中旧任务对该分支的占用
-  const targetKey = item ? `${item.type}:${item.id}` : '';
-  mutateZentaoWorkbenchStateFile((s) => {
-    let touched = false;
-    for (const [k, wf] of Object.entries(s.workflows || {})) {
-      if (!wf || String(wf.branchName || '').trim() !== cleanBranch) continue;
-      if (wf.repoPath && !wfBelongsToMainRepo(wf, mainRepoRoot)) continue;
-      if (targetKey && k === targetKey) continue;
-      wf.branchName = '';
-      wf.worktreePath = '';
-      wf.manualUnboundBranch = cleanBranch;
-      wf.updatedAt = now;
-      touched = true;
-    }
-    return touched;
-  });
-
-  if (!item) return;
-
-  // 若本地禅道工作台服务在线且已配置该仓库，优先走官方 bind_existing_branch 动作（同步时间线与研发任务书）
-  const matchedRepo = (snap.state?.repos || []).find((r) => r?.path && samePath(r.path, mainRepoRoot));
-  if (matchedRepo && snap.httpPort) {
-    const httpRes = await callZentaoWorkbenchHttp(
-      snap.httpPort,
-      'bind_existing_branch',
-      {
-        type: item.type,
-        id: item.id,
-        repoId: matchedRepo.id,
-        repoPath: matchedRepo.path,
-        branchName: cleanBranch,
-        worktreePath: cleanWt,
-        title: item.title || '',
-        currentStatus: item.status || '',
-      },
-      3500,
-    );
-    if (httpRes.ok) return;
-  }
-
-  // 降级：直接写入 zentao-workbench/state.json，保证双向同步
-  mutateZentaoWorkbenchStateFile((s) => {
-    const key = `${item.type}:${item.id}`;
-    const cur = s.workflows[key] || {
-      key,
-      type: item.type,
-      id: Number(item.id),
-      repoId: matchedRepo?.id || '',
-      repoPath: mainRepoRoot,
-      branchName: '',
-      baseBranch: 'master',
-      worktreePath: '',
-      nodes: {},
-      checklist: { selfTested: false, reviewed: false, pushed: false, docUpdated: false },
-      linkedTestTaskIds: [],
-      linkedBuildId: null,
-      mergedEnvs: {},
-      devContext: { prdDocs: [], apiDocs: [], extraNotes: '', images: [] },
-      aiSessions: [],
-      notes: [],
-      timer: { running: false, startedAt: null, accumulatedSec: 0 },
-      updatedAt: now,
-    };
-    cur.repoId = matchedRepo?.id || cur.repoId || '';
-    cur.repoPath = mainRepoRoot;
-    cur.branchName = cleanBranch;
-    cur.worktreePath = cleanWt;
-    delete cur.manualUnboundBranch;
-    cur.nodes = {
-      ...(cur.nodes || {}),
-      branch: {
-        status: 'done',
-        updatedAt: now,
-        note: cleanWt ? `已在 Git 分支面板绑定分支树 ${cleanBranch}` : `已在 Git 分支面板绑定分支 ${cleanBranch}`,
-      },
-    };
-    cur.updatedAt = now;
-    s.workflows[key] = cur;
-    return true;
-  });
 }
 
 function stripHtmlForPrompt(html) {
@@ -3664,244 +3162,798 @@ function isZentaoItemInProgress(item) {
   return type === 'bug' ? status === 'active' : (status === 'doing' || status === 'wait');
 }
 
-function normalizeZtAttachment(raw, sourceLabel, baseUrl) {
-  if (!raw || typeof raw !== 'object') return null;
-  const id = Number(raw.id || 0) || 0;
-  let name = String(raw.title || raw.name || raw.pathname || (id ? `附件 #${id}` : '')).trim();
-  if (!name) return null;
-  const ext = String(raw.extension || '').trim().replace(/^\./, '');
-  if (ext && !name.toLowerCase().endsWith(`.${ext.toLowerCase()}`)) {
-    name = `${name}.${ext}`;
-  }
-  const cleanBase = String(baseUrl || '').trim().replace(/\/+$/, '');
-  let url = String(raw.url || '').trim();
-  if (!url && raw.webPath && cleanBase) {
-    const wp = String(raw.webPath).trim().replace(/\\/g, '/');
-    url = /^https?:\/\//i.test(wp) ? wp : `${cleanBase}/${wp.replace(/^\/+/, '')}`;
-  }
-  if (!url && id > 0 && cleanBase) {
-    url = `${cleanBase}/file-download-${id}.html`;
-  }
-  const sizeBytes = Number(raw.size || 0) || 0;
-  let sizeText = '';
-  if (sizeBytes >= 1024 * 1024) sizeText = `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
-  else if (sizeBytes >= 1024) sizeText = `${Math.round(sizeBytes / 1024)} KB`;
-  else if (sizeBytes > 0) sizeText = `${sizeBytes} B`;
-  return { id, name, url, sizeText, sourceLabel };
+async function runWithConcurrency(items, limit, worker) {
+  const results = new Array(items.length);
+  let cursor = 0;
+  const runOne = async () => {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      try {
+        results[idx] = await worker(items[idx], idx);
+      } catch {
+        results[idx] = null;
+      }
+    }
+  };
+  const workers = Array.from({ length: Math.min(limit, Math.max(1, items.length)) }, runOne);
+  await Promise.all(workers);
+  return results;
 }
 
-async function fetchZentaoDetailForNewSession(binding) {
-  let snap = readZentaoWorkbenchSnapshot();
-  if (!snap.available || !binding?.id) return null;
-  const type = binding.type === 'bug' ? 'bug' : 'task';
-  const id = Number(binding.id);
-  const wfKey = `${type}:${id}`;
-  const wfLocal = snap.state?.workflows?.[wfKey] || null;
+async function devCollabApiRequest(dcCfg, apiPath, { method = 'GET', body, timeoutMs = 8000 } = {}) {
+  const baseUrl = String(dcCfg?.baseUrl || '').trim().replace(/\/+$/, '');
+  const token = String(dcCfg?.token || '').trim();
+  if (!baseUrl || !token) {
+    return { ok: false, status: 0, code: 'NOT_CONFIGURED', error: '请先在「任务源配置」中填写平台地址和访问令牌' };
+  }
+  const cleanPath = apiPath.startsWith('/') ? apiPath : `/${apiPath}`;
+  const headers = {
+    Accept: 'application/json',
+    Authorization: `Bearer ${token}`,
+  };
+  const init = {
+    method,
+    headers,
+    signal: AbortSignal.timeout(timeoutMs),
+  };
+  if (method !== 'GET' && method !== 'HEAD') {
+    headers['Content-Type'] = 'application/json';
+    headers['Idempotency-Key'] = randomUUID();
+    if (body !== undefined) init.body = JSON.stringify(body);
+  }
+  try {
+    const res = await fetch(`${baseUrl}${cleanPath}`, init);
+    const json = await res.json().catch(() => null);
+    if (res.ok) {
+      return { ok: true, status: res.status, data: json };
+    }
+    const errCode = String(json?.code || '').trim();
+    let msg = String(json?.message || `HTTP ${res.status}`).trim();
+    if (res.status === 401 || errCode === 'UNAUTHENTICATED') {
+      msg = '访问令牌无效、已吊销或已过期，请在平台「访问令牌」中重新生成';
+    } else if (errCode === 'TOKEN_SCOPE_INSUFFICIENT') {
+      msg = '访问令牌权限不足（当前操作需要 read_write 权限）';
+    }
+    return { ok: false, status: res.status, code: errCode, error: msg };
+  } catch (err) {
+    return { ok: false, status: 0, code: 'NETWORK_ERROR', error: err?.message || '连接研发协作平台失败' };
+  }
+}
 
-  let detail = null;
-  let local = wfLocal;
+function extractDevCollabPerson(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.userId || raw.id || raw.accountId || '').trim();
+  const name = String(raw.displayName || raw.name || raw.realname || raw.nickname || raw.username || '').trim();
+  const username = String(raw.username || raw.account || raw.email || '').trim();
+  if (!id && !name) return null;
+  return { id: id || name, name: name || username || id, username };
+}
 
-  // 1. 优先走本地禅道工作台 get_item_detail（自动带关联需求正文、验收标准、附件与外链提取）
-  if (snap.httpPort) {
-    const wb = await callZentaoWorkbenchHttp(snap.httpPort, 'get_item_detail', { type, id }, 8000);
-    if (wb.ok && wb.data?.detail) {
-      detail = wb.data.detail;
-      if (wb.data.local) local = wb.data.local;
+async function fetchDevCollabPaged(dcCfg, basePath, { maxPages = 5, timeoutMs = 8000 } = {}) {
+  const all = [];
+  let cursor = '';
+  for (let page = 0; page < maxPages; page++) {
+    const sep = basePath.includes('?') ? '&' : '?';
+    const urlPath = cursor ? `${basePath}${sep}cursor=${encodeURIComponent(cursor)}` : basePath;
+    const res = await devCollabApiRequest(dcCfg, urlPath, { timeoutMs });
+    if (!res.ok) {
+      if (page === 0) return { ok: false, items: [], error: res.error, code: res.code };
+      break;
+    }
+    const items = Array.isArray(res.data?.items) ? res.data.items : (Array.isArray(res.data) ? res.data : []);
+    all.push(...items);
+    const nextCursor = String(res.data?.nextCursor || '').trim();
+    if (!nextCursor || !items.length) break;
+    cursor = nextCursor;
+  }
+  return { ok: true, items: all };
+}
+
+async function detectLocalUserHints() {
+  const hints = [];
+  try {
+    const gitName = await runGit(homedir(), ['config', '--global', 'user.name'], 1500).catch(() => null);
+    if (gitName?.ok && gitName.stdout.trim()) hints.push(gitName.stdout.trim());
+  } catch {}
+  return [...new Set(hints.map((x) => x.trim()).filter((x) => x.length >= 2))];
+}
+
+function guessCurrentPersonFromPeople(people, hints) {
+  if (!Array.isArray(people) || !people.length || !Array.isArray(hints) || !hints.length) return null;
+  for (const rawHint of hints) {
+    const h = rawHint.toLowerCase();
+    const exact = people.filter((p) => {
+      const name = String(p.name || '').toLowerCase();
+      const uname = String(p.username || '').toLowerCase();
+      return name === h || uname === h || name.includes(`（${h}）`) || name.includes(`(${h})`);
+    });
+    if (exact.length === 1) return exact[0];
+  }
+  for (const rawHint of hints) {
+    const h = rawHint.toLowerCase();
+    const partial = people.filter((p) => String(p.name || '').toLowerCase().includes(h));
+    if (partial.length === 1) return partial[0];
+  }
+  return null;
+}
+
+async function testDevCollabConnection({ baseUrl, token, projectIds = [] }) {
+  const dcCfg = { baseUrl: String(baseUrl || '').trim().replace(/\/+$/, ''), token: String(token || '').trim() };
+  const projRes = await fetchDevCollabPaged(dcCfg, '/open/v1/projects?limit=50', { maxPages: 3, timeoutMs: 10000 });
+  if (!projRes.ok) {
+    return { ok: false, error: projRes.error || '连接失败', code: projRes.code || '' };
+  }
+  const projects = projRes.items
+    .map((p) => ({
+      id: String(p.id || '').trim(),
+      name: String(p.name || p.id || '').trim(),
+      active: p.active !== false,
+      kind: String(p.kind || ''),
+    }))
+    .filter((p) => p.id);
+
+  // 优先拉取已勾选项目 + 活跃项目的成员列表供用户选定本人身份
+  const selectedSet = new Set(Array.isArray(projectIds) ? projectIds.map((x) => String(x || '').trim()).filter(Boolean) : []);
+  const prioritized = [
+    ...projects.filter((p) => selectedSet.has(p.id)),
+    ...projects.filter((p) => p.active && !selectedSet.has(p.id)),
+  ].slice(0, 8);
+  const peopleMap = new Map();
+  await runWithConcurrency(prioritized, 4, async (proj) => {
+    const res = await fetchDevCollabPaged(dcCfg, `/open/v1/projects/${encodeURIComponent(proj.id)}/people`, { maxPages: 4, timeoutMs: 6000 });
+    if (!res.ok) return;
+    for (const raw of res.items) {
+      const person = extractDevCollabPerson(raw);
+      if (person && !peopleMap.has(person.id)) peopleMap.set(person.id, person);
+    }
+  });
+  const people = Array.from(peopleMap.values()).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+  const hints = await detectLocalUserHints();
+  const suggestedPerson = guessCurrentPersonFromPeople(people, hints);
+  const activeCount = projects.filter((p) => p.active).length;
+  return {
+    ok: true,
+    projects,
+    people,
+    suggestedAssigneeId: suggestedPerson?.id || '',
+    suggestedAssigneeName: suggestedPerson?.name || '',
+    message: `连接成功：共检测到 ${projects.length} 个可见项目（${activeCount} 个活跃）`,
+  };
+}
+
+function mapDevCollabTaskToItem(task, { req, project, peopleMap, baseUrl, assigneeId }) {
+  if (!task || !task.id) return null;
+  const content = task.content && typeof task.content === 'object' ? task.content : {};
+  const rawState = String(task.state || 'pending').trim().toLowerCase();
+  const st = DC_TASK_STATE_MAP[rawState] || { status: 'doing', label: rawState || '进行中' };
+  const taskAssigneeId = String(content.assigneeId || '').trim();
+  // 严格只保留指派给本人的任务
+  if (assigneeId && taskAssigneeId !== assigneeId) return null;
+  const assigneeName = peopleMap.get(taskAssigneeId)?.name || '';
+  const isActiveState = ['doing', 'wait', 'pause'].includes(st.status);
+  const isFinishedState = ['done', 'cancel', 'closed'].includes(st.status);
+  const scopeTag = isActiveState ? 'assigned' : (isFinishedState ? 'finished' : 'all');
+  const reqTitle = req?.currentContent?.content?.title || req?.currentContent?.fullContent?.title || '';
+  return normalizeZtItem(
+    {
+      provider: 'devcollab',
+      itemType: 'task',
+      id: String(task.id),
+      code: String(task.code || '').trim(),
+      title: String(content.title || task.code || `任务 ${String(task.id).slice(0, 8)}`).trim(),
+      status: st.status,
+      statusLabel: st.label,
+      rawState,
+      story: String(task.requirementId || req?.id || ''),
+      storyCode: String(req?.code || '').trim(),
+      storyTitle: String(reqTitle || '').trim(),
+      projectId: String(task.projectId || project?.id || ''),
+      projectName: String(project?.name || '').trim(),
+      assigneeId: taskAssigneeId,
+      assigneeName,
+      url: baseUrl ? `${baseUrl}/` : '',
+      scopeTag,
+    },
+    'task',
+    baseUrl,
+  );
+}
+
+function mapDevCollabDefectToItem(defect, { reqMap, project, peopleMap, baseUrl, assigneeId }) {
+  if (!defect || !defect.id) return null;
+  const rawState = String(defect.state || 'triage').trim().toLowerCase();
+  const st = DC_DEFECT_STATE_MAP[rawState] || { status: 'active', label: rawState || '激活' };
+  const defAssigneeId = String(defect.assigneeId || '').trim();
+  // 严格只保留指派给本人的缺陷
+  if (assigneeId && defAssigneeId !== assigneeId) return null;
+  const assigneeName = peopleMap.get(defAssigneeId)?.name || '';
+  const isActiveState = st.status === 'active';
+  const isFinishedState = st.status === 'resolved' || st.status === 'closed';
+  const scopeTag = isActiveState ? 'assigned' : (isFinishedState ? 'finished' : 'all');
+  const req = defect.requirementId ? reqMap.get(String(defect.requirementId)) : null;
+  const reqTitle = req?.currentContent?.content?.title || req?.currentContent?.fullContent?.title || '';
+  return normalizeZtItem(
+    {
+      provider: 'devcollab',
+      itemType: 'bug',
+      id: String(defect.id),
+      code: String(defect.code || '').trim(),
+      title: String(defect.title || defect.code || `缺陷 ${String(defect.id).slice(0, 8)}`).trim(),
+      status: st.status,
+      statusLabel: st.label,
+      rawState,
+      story: String(defect.requirementId || ''),
+      storyCode: String(req?.code || '').trim(),
+      storyTitle: String(reqTitle || '').trim(),
+      projectId: String(defect.projectId || project?.id || ''),
+      projectName: String(project?.name || '').trim(),
+      assigneeId: defAssigneeId,
+      assigneeName,
+      url: baseUrl ? `${baseUrl}/` : '',
+      scopeTag,
+    },
+    'bug',
+    baseUrl,
+  );
+}
+
+async function fetchDevCollabItems(dcCfg, { forceRefresh = false } = {}) {
+  const baseUrl = String(dcCfg?.baseUrl || '').trim().replace(/\/+$/, '');
+  const token = String(dcCfg?.token || '').trim();
+  const assigneeId = String(dcCfg?.assigneeId || '').trim();
+  const selectedIds = Array.isArray(dcCfg?.projectIds) ? dcCfg.projectIds : [];
+  if (!baseUrl || !token) {
+    return {
+      items: [],
+      projects: [],
+      people: [],
+      warning: '尚未配置研发协作平台，请点顶部「任务源」填写平台地址与访问令牌',
+    };
+  }
+  if (!assigneeId) {
+    return {
+      items: [],
+      projects: [],
+      people: [],
+      warning: '请先点顶部「任务源」选择你的身份（姓名），以只获取指派给你的任务',
+    };
+  }
+  const cacheKey = `${baseUrl}|${token.slice(0, 12)}|${assigneeId}|${selectedIds.join(',')}`;
+  const now = Date.now();
+  if (!forceRefresh && devCollabLiveCache.cacheKey === cacheKey && devCollabLiveCache.items.length > 0 && now - devCollabLiveCache.at < 60000) {
+    return {
+      items: devCollabLiveCache.items,
+      projects: devCollabLiveCache.projects,
+      people: devCollabLiveCache.people,
+      warning: devCollabLiveCache.warning,
+    };
+  }
+
+  const projRes = await fetchDevCollabPaged(dcCfg, '/open/v1/projects?limit=50', { maxPages: 3, timeoutMs: 10000 });
+  if (!projRes.ok) {
+    return {
+      items: devCollabLiveCache.cacheKey === cacheKey ? devCollabLiveCache.items : [],
+      projects: devCollabLiveCache.projects,
+      people: devCollabLiveCache.people,
+      warning: projRes.error || '拉取研发协作平台项目失败',
+    };
+  }
+  const allProjects = projRes.items.filter((p) => p?.id);
+  const selectedSet = new Set(selectedIds);
+  const targetProjects = selectedSet.size > 0
+    ? allProjects.filter((p) => selectedSet.has(String(p.id)))
+    : allProjects.filter((p) => p.active !== false).slice(0, 12);
+
+  const peopleMap = new Map();
+  const reqList = [];
+  const reqMap = new Map();
+  const defectPairs = [];
+
+  await runWithConcurrency(targetProjects, 5, async (proj) => {
+    const pid = encodeURIComponent(String(proj.id));
+    const [rRes, dRes, pRes] = await Promise.all([
+      fetchDevCollabPaged(dcCfg, `/open/v1/projects/${pid}/requirements?limit=50`, { maxPages: 4, timeoutMs: 8000 }),
+      fetchDevCollabPaged(dcCfg, `/open/v1/projects/${pid}/defects?limit=50&assigneeId=${encodeURIComponent(assigneeId)}`, { maxPages: 3, timeoutMs: 8000 }),
+      fetchDevCollabPaged(dcCfg, `/open/v1/projects/${pid}/people`, { maxPages: 4, timeoutMs: 6000 }),
+    ]);
+    if (pRes.ok) {
+      for (const raw of pRes.items) {
+        const person = extractDevCollabPerson(raw);
+        if (person && !peopleMap.has(person.id)) peopleMap.set(person.id, person);
+      }
+    }
+    if (rRes.ok) {
+      for (const r of rRes.items) {
+        if (!r?.id) continue;
+        reqMap.set(String(r.id), r);
+        reqList.push({ req: r, project: proj });
+      }
+    }
+    if (dRes.ok) {
+      for (const d of dRes.items) {
+        if (d?.id) defectPairs.push({ defect: d, project: proj });
+      }
+    }
+  });
+
+  // 优先拉取活跃/近期更新的需求下属任务，并严格仅保留指派给本人的任务
+  const sortedReqs = reqList
+    .sort((a, b) => {
+      const aDone = ['online', 'cancelled'].includes(a.req.status) || a.req.holdState === 'cancelled' ? 1 : 0;
+      const bDone = ['online', 'cancelled'].includes(b.req.status) || b.req.holdState === 'cancelled' ? 1 : 0;
+      if (aDone !== bDone) return aDone - bDone;
+      return String(b.req.updatedAt || '').localeCompare(String(a.req.updatedAt || ''));
+    })
+    .slice(0, 60);
+
+  const collected = [];
+  await runWithConcurrency(sortedReqs, 6, async ({ req, project }) => {
+    const tRes = await fetchDevCollabPaged(dcCfg, `/open/v1/requirements/${encodeURIComponent(String(req.id))}/local-tasks?limit=100`, { maxPages: 3, timeoutMs: 8000 });
+    if (!tRes.ok) return;
+    for (const t of tRes.items) {
+      const it = mapDevCollabTaskToItem(t, { req, project, peopleMap, baseUrl, assigneeId });
+      if (it) collected.push(it);
+    }
+  });
+
+  for (const { defect, project } of defectPairs) {
+    const it = mapDevCollabDefectToItem(defect, { reqMap, project, peopleMap, baseUrl, assigneeId });
+    if (it) collected.push(it);
+  }
+
+  const warning = '';
+  const projectsSummary = allProjects.map((p) => ({ id: String(p.id), name: String(p.name || p.id), active: p.active !== false }));
+  const peopleSummary = Array.from(peopleMap.values()).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+  devCollabLiveCache = {
+    at: Date.now(),
+    cacheKey,
+    items: collected,
+    projects: projectsSummary,
+    people: peopleSummary,
+    warning,
+  };
+  return {
+    items: collected,
+    projects: projectsSummary,
+    people: peopleSummary,
+    warning,
+  };
+}
+
+async function lookupDevCollabItem(dcCfg, rawIdOrCode, type = 'task') {
+  const query = String(rawIdOrCode || '').trim();
+  if (!query) throw new Error('请输入有效的任务/缺陷 ID 或编号');
+  const cleanType = type === 'bug' ? 'bug' : 'task';
+  const baseUrl = String(dcCfg?.baseUrl || '').trim().replace(/\/+$/, '');
+  const assigneeId = String(dcCfg?.assigneeId || '').trim();
+
+  // 1. 先尝试从缓存按编号/ID 匹配
+  const qLower = query.toLowerCase();
+  const cachedHit = devCollabLiveCache.items.find((it) => (
+    String(it.id).toLowerCase() === qLower
+    || String(it.code || '').toLowerCase() === qLower
+    || String(it.displayId || '').toLowerCase() === qLower
+  ));
+  if (cachedHit) return cachedHit;
+
+  // 2. 直连 OpenAPI 按 ID 精确查询
+  if (cleanType === 'bug') {
+    const dRes = await devCollabApiRequest(dcCfg, `/open/v1/defects/${encodeURIComponent(query)}`, { timeoutMs: 8000 });
+    if (dRes.ok && dRes.data?.id) {
+      return mapDevCollabDefectToItem(dRes.data, { reqMap: new Map(), project: null, peopleMap: new Map(), baseUrl, assigneeId });
+    }
+  } else {
+    const tRes = await devCollabApiRequest(dcCfg, `/open/v1/local-tasks/${encodeURIComponent(query)}`, { timeoutMs: 8000 });
+    if (tRes.ok && tRes.data?.task?.id) {
+      let req = null;
+      if (tRes.data.task.requirementId) {
+        const rRes = await devCollabApiRequest(dcCfg, `/open/v1/requirements/${encodeURIComponent(String(tRes.data.task.requirementId))}`, { timeoutMs: 6000 });
+        if (rRes.ok && rRes.data?.id) req = rRes.data;
+      }
+      return mapDevCollabTaskToItem(tRes.data.task, { req, project: null, peopleMap: new Map(), baseUrl, assigneeId });
     }
   }
 
-  // 2. 降级：直连禅道 REST API 拉取任务/Bug、关联需求详情与附件（遇 401 尝试快速续签一次）
-  if (!detail && snap.loggedIn && snap.baseUrl) {
-    const fetchDirect = async (curSnap) => {
-      const headers = { Accept: 'application/json, text/plain, */*' };
-      if (curSnap.state?.auth?.token) headers.Token = curSnap.state.auth.token;
-      if (curSnap.state?.auth?.zentaosid) headers.Cookie = `zentaosid=${curSnap.state.auth.zentaosid}; lang=zh-cn; device=desktop`;
-      const apiPath = type === 'bug' ? `/api.php/v1/bugs/${id}` : `/api.php/v1/tasks/${id}`;
-      const res = await fetch(`${curSnap.baseUrl}${apiPath}`, { headers, signal: AbortSignal.timeout(7000) });
-      if (res.status === 401) return { needAuth: true, detail: null };
-      if (!res.ok) return { needAuth: false, detail: null };
-      const raw = await res.json().catch(() => null);
-      if (!raw || typeof raw !== 'object') return { needAuth: false, detail: null };
-      const norm = normalizeZtItem(raw, type, curSnap.baseUrl);
-      const out = {
-        ...(norm || {}),
-        name: raw.name || raw.title || norm?.title || '',
-        pri: Number(raw.pri || 3),
-        desc: raw.desc || '',
-        steps: raw.steps || '',
-        story: Number(raw.story || 0) || 0,
-        storyTitle: raw.storyTitle || '',
-        storySpec: '',
-        storyVerify: '',
-        files: toZentaoArray(raw.files),
-        storyFiles: [],
-        extractedLinks: [],
-        reqCodes: [],
-      };
-      if (out.story > 0) {
-        const sRes = await fetch(`${curSnap.baseUrl}/api.php/v1/stories/${out.story}`, {
-          headers,
-          signal: AbortSignal.timeout(5000),
-        }).catch(() => null);
-        if (sRes?.ok) {
-          const sRaw = await sRes.json().catch(() => null);
-          if (sRaw && typeof sRaw === 'object') {
-            out.storyTitle = sRaw.title || out.storyTitle || '';
-            out.storySpec = sRaw.spec || '';
-            out.storyVerify = sRaw.verify || '';
-            out.storyFiles = toZentaoArray(sRaw.files);
-          }
-        }
-      }
-      return { needAuth: false, detail: out };
-    };
-    try {
-      let directRes = await fetchDirect(snap);
-      if (directRes.needAuth && snap.httpPort) {
-        const renewed = await callZentaoWorkbenchHttp(
-          snap.httpPort,
-          'sync_testtasks',
-          { limit: 1 },
-          10000,
-        );
-        if (renewed.ok) {
-          snap = readZentaoWorkbenchSnapshot({ bypassCache: true });
-          directRes = await fetchDirect(snap);
-        }
-      }
-      if (directRes.detail) detail = directRes.detail;
-    } catch {}
-  }
+  // 3. 若用户按编号搜索（如 TASK-12），强制刷新列表再找一次
+  const live = await fetchDevCollabItems(dcCfg, { forceRefresh: true });
+  const freshHit = live.items.find((it) => (
+    String(it.id).toLowerCase() === qLower
+    || String(it.code || '').toLowerCase() === qLower
+    || String(it.displayId || '').toLowerCase() === qLower
+  ));
+  if (freshHit) return freshHit;
 
-  // 3. 离线兜底：使用本地缓存快照
-  if (!detail) {
-    const snapDetail = wfLocal?.taskBrief?.detailSnapshot;
-    detail = {
-      ...(snapDetail || {}),
-      ...binding,
-      itemType: type,
-      name: binding.title || snapDetail?.name || snapDetail?.title || '',
-    };
-  }
-
-  return { detail, local, baseUrl: snap.baseUrl || '' };
+  throw new Error(`未在研发协作平台中找到 ${cleanType === 'bug' ? '缺陷' : '任务'}「${query}」`);
 }
 
-function buildZentaoSessionIntroPrompt({ detail, local, baseUrl = '', branch, worktreePath }) {
-  const isBug = String(detail.itemType || detail.type || 'task').toLowerCase() === 'bug';
-  const typeLabel = isBug ? 'Bug' : '任务';
-  const id = Number(detail.id);
-  const title = String(detail.name || detail.title || `${typeLabel} #${id}`).trim();
-  const statusLabel = String(detail.statusLabel || detail.status || '进行中').trim();
-  const pri = detail.pri ? `P${detail.pri}` : '';
-  const storyId = Number(detail.story || 0) || 0;
-  const storyTitle = String(detail.storyTitle || '').trim();
-  const reqCodes = Array.isArray(detail.reqCodes) ? detail.reqCodes.filter(Boolean) : [];
-  const rawDesc = isBug ? (detail.steps || detail.desc || '') : (detail.desc || '');
-  const cleanDesc = stripHtmlForPrompt(rawDesc);
-  const storySpec = stripHtmlForPrompt(detail.storySpec || '');
-  const storyVerify = stripHtmlForPrompt(detail.storyVerify || '');
+async function fetchDevCollabDetailForNewSession(binding) {
+  const cfg = readTaskSourceConfig();
+  const dcCfg = cfg.devcollab;
+  if (!dcCfg.baseUrl || !dcCfg.token || !binding?.id) return null;
+  const isBug = binding.type === 'bug';
+  const itemId = String(binding.id).trim();
+  let taskDetail = null;
+  let defectDetail = null;
+  let reqDetail = null;
+  let poolDetail = null;
+  let reqId = String(binding.story || '').trim();
+  let poolId = '';
 
-  // 汇总提取链接 + 研发资料箱补充链接（去重）
+  if (isBug) {
+    const dRes = await devCollabApiRequest(dcCfg, `/open/v1/defects/${encodeURIComponent(itemId)}`, { timeoutMs: 8000 });
+    if (dRes.ok && dRes.data?.id) {
+      defectDetail = dRes.data;
+      if (defectDetail.requirementId) reqId = String(defectDetail.requirementId);
+      if (defectDetail.poolRequestId) poolId = String(defectDetail.poolRequestId);
+    }
+  } else {
+    const tRes = await devCollabApiRequest(dcCfg, `/open/v1/local-tasks/${encodeURIComponent(itemId)}`, { timeoutMs: 8000 });
+    if (tRes.ok && tRes.data?.task?.id) {
+      taskDetail = tRes.data;
+      if (taskDetail.task.requirementId) reqId = String(taskDetail.task.requirementId);
+    }
+  }
+
+  if (reqId) {
+    const rRes = await devCollabApiRequest(dcCfg, `/open/v1/requirements/${encodeURIComponent(reqId)}`, { timeoutMs: 8000 });
+    if (rRes.ok && rRes.data?.id) {
+      reqDetail = rRes.data;
+      if (!poolId && reqDetail.poolRequestId) poolId = String(reqDetail.poolRequestId);
+      if (!reqDetail.currentContent && reqDetail.currentVersion) {
+        const vRes = await devCollabApiRequest(
+          dcCfg,
+          `/open/v1/requirements/${encodeURIComponent(reqId)}/versions/${encodeURIComponent(String(reqDetail.currentVersion))}`,
+          { timeoutMs: 6000 },
+        );
+        if (vRes.ok && vRes.data) reqDetail.currentContent = vRes.data;
+      }
+    }
+  }
+
+  if (poolId) {
+    const pRes = await devCollabApiRequest(dcCfg, `/open/v1/pool/${encodeURIComponent(poolId)}`, { timeoutMs: 6000 });
+    if (pRes.ok && pRes.data?.id) {
+      poolDetail = pRes.data;
+    }
+  }
+
+  const rawState = isBug
+    ? String(defectDetail?.state || binding.rawState || '').toLowerCase()
+    : String(taskDetail?.task?.state || binding.rawState || '').toLowerCase();
+  const mappedState = isBug
+    ? (DC_DEFECT_STATE_MAP[rawState] || { status: binding.status || 'active', label: binding.statusLabel || '修复中' })
+    : (DC_TASK_STATE_MAP[rawState] || { status: binding.status || 'doing', label: binding.statusLabel || '进行中' });
+
+  return {
+    provider: 'devcollab',
+    isBug,
+    binding,
+    taskDetail,
+    defectDetail,
+    reqDetail,
+    poolDetail,
+    status: mappedState.status,
+    statusLabel: mappedState.label,
+    baseUrl: dcCfg.baseUrl,
+  };
+}
+
+function buildDevCollabDetailView({ isBug, binding, taskDetail, defectDetail, reqDetail, poolDetail, status, statusLabel, baseUrl }) {
+  const typeLabel = isBug ? '缺陷' : '需求任务';
+  const task = taskDetail?.task || null;
+  const tc = task?.content && typeof task.content === 'object' ? task.content : {};
+  const code = String(isBug ? (defectDetail?.code || binding.code || '') : (task?.code || binding.code || '')).trim();
+  const displayId = code || binding.displayId || String(binding.id).slice(0, 8);
+  const title = String(isBug ? (defectDetail?.title || binding.title) : (tc.title || binding.title) || `${typeLabel} ${displayId}`).trim();
+  const priority = isBug
+    ? (defectDetail?.priority ? `P${defectDetail.priority}` : '')
+    : (tc.priority ? `P${tc.priority}` : '');
+  const severity = isBug ? String(defectDetail?.severity || '').trim() : '';
+  const environment = isBug ? String(defectDetail?.environment || '').trim() : '';
+  const resolution = isBug ? String(defectDetail?.resolution || '').trim() : '';
+  const blockingReason = String(
+    isBug ? (defectDetail?.blockedReason || '') : (taskDetail?.blockingReason || '')
+  ).trim();
+  const startDate = !isBug ? String(tc.startDate || '').trim() : '';
+  const endDate = !isBug ? String(tc.endDate || '').trim() : '';
+  const estimateHours = !isBug && tc.estimateHours != null && tc.estimateHours !== '' ? Number(tc.estimateHours) : null;
+  const baseBranch = !isBug ? String(tc.baseBranch || '').trim() : '';
+  const assigneeName = String(
+    (isBug ? defectDetail?.assigneeName : '') || binding.assigneeName || ''
+  ).trim();
+  const createdByName = String(isBug ? (defectDetail?.createdByName || '') : '').trim();
+
+  // Parent task
+  const rawParent = !isBug ? taskDetail?.parent : null;
+  const parent = rawParent && (rawParent.id || rawParent.code)
+    ? {
+      id: String(rawParent.id || ''),
+      code: String(rawParent.code || '').trim(),
+      title: String(rawParent.content?.title || rawParent.code || '').trim(),
+      stateLabel: DC_TASK_STATE_MAP[String(rawParent.state || '').toLowerCase()]?.label || String(rawParent.state || ''),
+      description: stripHtmlForPrompt(rawParent.content?.description || ''),
+      acceptance: stripHtmlForPrompt(rawParent.content?.acceptance || ''),
+    }
+    : null;
+
+  // Children tasks
+  const children = !isBug && Array.isArray(taskDetail?.children)
+    ? taskDetail.children.slice(0, 30).map((ch) => ({
+      id: String(ch?.id || ''),
+      code: String(ch?.code || '').trim(),
+      title: String(ch?.content?.title || ch?.code || ch?.id || '').trim(),
+      stateLabel: DC_TASK_STATE_MAP[String(ch?.state || '').toLowerCase()]?.label || String(ch?.state || ''),
+    }))
+    : [];
+
+  const description = stripHtmlForPrompt(isBug ? (defectDetail?.description || '') : (tc.description || ''));
+  const acceptance = !isBug ? stripHtmlForPrompt(tc.acceptance || '') : '';
+  const actualResult = isBug ? stripHtmlForPrompt(defectDetail?.actualResult || '') : '';
+  const expectedResult = isBug ? stripHtmlForPrompt(defectDetail?.expectedResult || '') : '';
+
+  // Requirement sections (prefer fullContent, fallback to cardContent)
+  const reqCode = String(reqDetail?.code || defectDetail?.requirementCode || binding.storyCode || '').trim();
+  const cardContent = reqDetail?.currentContent?.content && typeof reqDetail.currentContent.content === 'object'
+    ? reqDetail.currentContent.content
+    : {};
+  const fullContent = reqDetail?.currentContent?.fullContent && typeof reqDetail.currentContent.fullContent === 'object'
+    ? reqDetail.currentContent.fullContent
+    : {};
+  const reqTitle = String(cardContent.title || fullContent.title || binding.storyTitle || '').trim();
+  const reqSections = [];
+  const pushReqSec = (heading, val) => {
+    const clean = stripHtmlForPrompt(val || '');
+    if (clean) reqSections.push({ heading, body: clean });
+  };
+  pushReqSec('背景与目标', fullContent.backgroundGoals || cardContent.purpose);
+  pushReqSec('变更说明 / 需求范围', fullContent.scope || cardContent.changeSpec);
+  pushReqSec('涉及角色与场景', fullContent.actorsScenarios);
+  pushReqSec('业务流程', fullContent.businessFlow);
+  pushReqSec('业务规则', fullContent.businessRules);
+  pushReqSec('影响范围 / 数据权限', fullContent.dataPermissions || cardContent.impactScope);
+  pushReqSec('异常与边界条件', fullContent.exceptionBoundaries);
+  pushReqSec('需求验收标准', fullContent.acceptance || cardContent.acceptance);
+
+  const requirement = (reqDetail || reqCode || reqTitle || reqSections.length)
+    ? {
+      id: String(reqDetail?.id || binding.story || ''),
+      code: reqCode,
+      title: reqTitle,
+      status: String(reqDetail?.status || reqDetail?.state || ''),
+      productScheduleOn: String(reqDetail?.productScheduleOn || '').trim(),
+      sections: reqSections,
+      prdUrl: String(reqDetail?.prdUrl || '').trim(),
+      prototypeUrl: String(reqDetail?.prototypeUrl || '').trim(),
+      aiToolUrl: String(reqDetail?.aiToolUrl || '').trim(),
+    }
+    : null;
+
+  // Pool request details & external analyses
+  const poolAnalyses = Array.isArray(poolDetail?.externalAnalyses)
+    ? poolDetail.externalAnalyses
+      .map((a) => ({
+        summary: stripHtmlForPrompt(a?.summary || ''),
+        prdMarkdown: stripHtmlForPrompt(a?.prdMarkdown || ''),
+        prdUrl: String(a?.prdUrl || '').trim(),
+        prototypeUrl: String(a?.prototypeUrl || '').trim(),
+      }))
+      .filter((a) => a.summary || a.prdMarkdown || a.prdUrl || a.prototypeUrl)
+    : [];
+  const pool = poolDetail
+    ? {
+      id: String(poolDetail.id || ''),
+      title: String(poolDetail.title || '').trim(),
+      description: stripHtmlForPrompt(poolDetail.description || ''),
+      acceptance: stripHtmlForPrompt(poolDetail.acceptance || ''),
+      prdUrl: String(poolDetail.prdUrl || '').trim(),
+      prototypeUrl: String(poolDetail.prototypeUrl || '').trim(),
+      analyses: poolAnalyses,
+    }
+    : null;
+
+  // Aggregate URLs across ALL structured & text fields
   const seenUrls = new Set();
   const links = [];
-  const pushLink = (lk) => {
-    const u = String(lk?.url || '').trim();
-    if (!u || seenUrls.has(u)) return;
+  const pushLink = (url, label) => {
+    const u = String(url || '').trim();
+    if (!u || !/^https?:\/\//i.test(u) || seenUrls.has(u)) return;
     seenUrls.add(u);
-    links.push({
-      url: u,
-      label: lk.label || '文档链接',
-      title: lk.title || '',
-    });
-  };
-  for (const lk of Array.isArray(detail.extractedLinks) ? detail.extractedLinks : []) pushLink(lk);
-  if (!links.length) {
-    for (const lk of extractUrlsFromText(`${rawDesc}\n${detail.storySpec || ''}\n${detail.storyVerify || ''}`)) {
-      pushLink(lk);
+    let finalLabel = label || '相关链接';
+    if (finalLabel === '文档链接' || finalLabel === '相关链接') {
+      if (/feishu\.cn|larksuite\.com/i.test(u)) finalLabel = '飞书文档';
+      else if (/apifox\.cn/i.test(u)) finalLabel = '接口文档';
+      else if (/lanhuapp\.com|codesign|figma\.com|modao|mastergo/i.test(u)) finalLabel = '原型/设计稿';
+      else if (/prd/i.test(u)) finalLabel = 'PRD 文档';
     }
+    links.push({ url: u, label: finalLabel });
+  };
+  pushLink(reqDetail?.prdUrl, 'PRD 文档');
+  pushLink(reqDetail?.prototypeUrl, '原型链接');
+  pushLink(reqDetail?.aiToolUrl, 'AI 辅助资料');
+  pushLink(poolDetail?.prdUrl, '需求池 PRD');
+  pushLink(poolDetail?.prototypeUrl, '需求池原型');
+  for (const an of poolAnalyses) {
+    pushLink(an.prdUrl, '分析 PRD');
+    pushLink(an.prototypeUrl, '分析原型');
   }
-  const devCtx = local?.devContext || {};
-  for (const d of Array.isArray(devCtx.prdDocs) ? devCtx.prdDocs : []) {
-    pushLink({ url: d?.url, label: '补充需求文档', title: d?.title || '' });
-  }
-  for (const a of Array.isArray(devCtx.apiDocs) ? devCtx.apiDocs : []) {
-    pushLink({ url: a?.url, label: '补充接口文档', title: a?.title || a?.endpoint || '' });
+  const allTextBlobs = [
+    tc.description,
+    tc.acceptance,
+    rawParent?.content?.description,
+    rawParent?.content?.acceptance,
+    defectDetail?.description,
+    defectDetail?.actualResult,
+    defectDetail?.expectedResult,
+    ...Object.values(cardContent || {}).filter((v) => typeof v === 'string'),
+    ...Object.values(fullContent || {}).filter((v) => typeof v === 'string'),
+    poolDetail?.description,
+    poolDetail?.acceptance,
+    ...poolAnalyses.flatMap((a) => [a.summary, a.prdMarkdown]),
+  ].filter(Boolean).join('\n');
+  for (const lk of extractUrlsFromText(allTextBlobs)) {
+    pushLink(lk.url, lk.label || '相关链接');
   }
 
-  // 汇总任务/Bug 附件与关联需求附件（去重）
-  const seenFiles = new Set();
-  const attachments = [];
-  const pushFile = (raw, sourceLabel) => {
-    const att = normalizeZtAttachment(raw, sourceLabel, baseUrl);
-    if (!att) return;
-    const dedupeKey = att.id ? `id:${att.id}` : `${att.name}|${att.url}`;
-    if (seenFiles.has(dedupeKey)) return;
-    seenFiles.add(dedupeKey);
-    attachments.push(att);
+  // Copy-friendly markdown representation
+  const md = [
+    `# [${displayId}] ${title}`,
+    `- 类型：${typeLabel} · 状态：${statusLabel}${priority ? ` · ${priority}` : ''}${severity ? ` · 严重程度：${severity}` : ''}`,
+    ...(reqCode || reqTitle ? [`- 关联需求：${reqCode}${reqTitle ? ` ${reqTitle}` : ''}`] : []),
+    ...(startDate || endDate ? [`- 计划排期：${startDate || '?'} ~ ${endDate || '?'}`] : []),
+    ...(estimateHours ? [`- 预估工时：${estimateHours}h`] : []),
+    ...(baseBranch ? [`- 建议基线分支：${baseBranch}`] : []),
+    ...(environment ? [`- 环境：${environment}`] : []),
+    ...(blockingReason ? [`- 阻塞原因：${blockingReason}`] : []),
+  ];
+  if (parent) {
+    md.push('', `## 父任务：${parent.code ? `${parent.code} ` : ''}${parent.title}${parent.stateLabel ? `（${parent.stateLabel}）` : ''}`);
+    if (parent.description) md.push(parent.description);
+  }
+  if (description) md.push('', isBug ? '## 缺陷详情与复现' : '## 任务描述', description);
+  if (actualResult) md.push('', '## 实际结果', actualResult);
+  if (expectedResult) md.push('', '## 预期结果', expectedResult);
+  if (acceptance) md.push('', '## 任务验收标准', acceptance);
+  if (children.length) {
+    md.push('', '## 子任务清单');
+    children.forEach((ch, idx) => md.push(`${idx + 1}. ${ch.code ? `[${ch.code}] ` : ''}${ch.title}${ch.stateLabel ? `（${ch.stateLabel}）` : ''}`));
+  }
+  if (reqSections.length) {
+    md.push('', `## 关联需求正文${reqCode ? `（${reqCode}）` : ''}`);
+    reqSections.forEach((sec) => md.push('', `### ${sec.heading}`, sec.body));
+  }
+  if (pool && (pool.description || pool.acceptance || pool.analyses.length)) {
+    md.push('', `## 需求池补充${pool.title ? `（${pool.title}）` : ''}`);
+    if (pool.description) md.push(pool.description);
+    if (pool.acceptance) md.push('', `**验收标准**：\n${pool.acceptance}`);
+    pool.analyses.forEach((an, idx) => {
+      if (an.summary) md.push('', `### 分析摘要 ${pool.analyses.length > 1 ? idx + 1 : ''}`.trim(), an.summary);
+      if (an.prdMarkdown) md.push('', '### 需求分析文档', an.prdMarkdown);
+    });
+  }
+  if (links.length) {
+    md.push('', '## 相关文档链接');
+    links.forEach((lk, i) => md.push(`${i + 1}. [${lk.label}] ${lk.url}`));
+  }
+
+  return {
+    id: String(binding.id || ''),
+    code,
+    displayId,
+    type: isBug ? 'bug' : 'task',
+    typeLabel,
+    title,
+    status,
+    statusLabel,
+    priority,
+    severity,
+    environment,
+    resolution,
+    blockingReason,
+    startDate,
+    endDate,
+    estimateHours,
+    baseBranch,
+    assigneeName,
+    createdByName,
+    parent,
+    description,
+    acceptance,
+    actualResult,
+    expectedResult,
+    children,
+    requirement,
+    pool,
+    links,
+    baseUrl: baseUrl || '',
+    url: binding.url || baseUrl || '',
+    markdown: md.join('\n'),
   };
-  for (const f of toZentaoArray(detail.files)) pushFile(f, `${typeLabel}附件`);
-  for (const f of toZentaoArray(detail.storyFiles)) pushFile(f, '需求附件');
+}
+
+function buildDevCollabSessionIntroPrompt(fetched) {
+  const { branch, worktreePath } = fetched;
+  const view = buildDevCollabDetailView(fetched);
+  const isBug = view.type === 'bug';
+  const typeLabel = isBug ? '缺陷' : '任务';
+  const priText = view.priority || view.severity || '';
 
   const lines = [
-    `当前分支 \`${branch}\` 已关联禅道${typeLabel} **#${id}**：${title}`,
+    `当前分支 \`${branch}\` 已关联研发协作平台${typeLabel} **${view.displayId}**：${view.title}`,
     '',
-    '以下是自动拉取的禅道任务及关联需求内容。请你先帮我**梳理需求并结合当前仓库相关代码整理一份清晰的开发计划方案（暂不要修改任何代码）**，完成后向我确认**是否按此方案开始开发**：',
+    '以下是自动拉取的任务及关联需求内容。请你先帮我**梳理需求并结合当前仓库相关代码整理一份清晰的开发计划方案（暂不要修改任何代码）**，完成后向我确认**是否按此方案开始开发**：',
     '',
     '### 任务概览',
-    `- **禅道编号**：#${id}（${typeLabel} · ${statusLabel}${pri ? ` · ${pri}` : ''}）`,
-    `- **标题**：${title}`,
-    ...(storyId ? [`- **关联需求**：#${storyId}${storyTitle ? ` ${storyTitle}` : ''}`] : []),
-    ...(reqCodes.length ? [`- **需求编号**：${reqCodes.join(', ')}`] : []),
-    ...(detail.url ? [`- **禅道链接**：${detail.url}`] : []),
+    `- **编号**：${view.displayId}（${typeLabel} · ${view.statusLabel}${priText ? ` · ${priText}` : ''}）`,
+    `- **标题**：${view.title}`,
+    ...(view.requirement?.code || view.requirement?.title
+      ? [`- **关联需求**：${view.requirement.code}${view.requirement.title ? ` ${view.requirement.title}` : ''}`]
+      : []),
+    ...(view.startDate || view.endDate ? [`- **计划排期**：${view.startDate || '?'} ~ ${view.endDate || '?'}`] : []),
+    ...(view.estimateHours ? [`- **预估工时**：${view.estimateHours}h`] : []),
+    ...(view.baseBranch ? [`- **建议基线分支**：\`${view.baseBranch}\``] : []),
+    ...(view.blockingReason ? [`- **阻塞原因**：${view.blockingReason}`] : []),
+    ...(view.baseUrl ? [`- **平台地址**：${view.baseUrl}`] : []),
     `- **分支 / 工作区**：\`${branch}\`${worktreePath ? `（\`${worktreePath}\`）` : ''}`,
   ];
 
-  if (cleanDesc) {
-    lines.push('', `### ${isBug ? '复现步骤与描述' : '任务描述'}`, cleanDesc.slice(0, 4000));
-  }
-  if (storySpec) {
-    lines.push('', `### 关联需求正文${storyId ? `（#${storyId}）` : ''}`, storySpec.slice(0, 5000));
-  }
-  if (storyVerify) {
-    lines.push('', '### 验收标准', storyVerify.slice(0, 2000));
-  }
-  if (!cleanDesc && !storySpec && !storyVerify) {
-    lines.push('', '### 任务描述', '（禅道任务与关联需求暂无详细正文描述）');
+  if (view.parent) {
+    const pParts = [`- **父任务**：${view.parent.code ? `${view.parent.code} ` : ''}${view.parent.title}${view.parent.stateLabel ? `（${view.parent.stateLabel}）` : ''}`];
+    if (view.parent.description && view.parent.description !== view.description) {
+      pParts.push(view.parent.description.slice(0, 1500));
+    }
+    lines.push('', '### 父任务上下文', pParts.join('\n'));
   }
 
-  if (links.length) {
+  if (isBug) {
+    const bugParts = [];
+    if (view.environment) bugParts.push(`- **环境**：${view.environment}`);
+    if (view.severity) bugParts.push(`- **严重程度**：${view.severity}`);
+    if (view.description) bugParts.push('', view.description);
+    if (view.actualResult) bugParts.push('', `**实际结果**：\n${view.actualResult}`);
+    if (view.expectedResult) bugParts.push('', `**预期结果**：\n${view.expectedResult}`);
+    if (bugParts.length) lines.push('', '### 缺陷详情与复现', bugParts.join('\n').slice(0, 4000));
+  } else {
+    if (view.description) lines.push('', '### 任务描述', view.description.slice(0, 4000));
+    if (view.acceptance) lines.push('', '### 任务验收标准', view.acceptance.slice(0, 2000));
+    if (view.children.length) {
+      lines.push('', '### 子任务清单');
+      view.children.slice(0, 20).forEach((ch, idx) => {
+        lines.push(`${idx + 1}. ${ch.code ? `[${ch.code}] ` : ''}${ch.title}${ch.stateLabel ? `（${ch.stateLabel}）` : ''}`);
+      });
+    }
+  }
+
+  if (view.requirement?.sections?.length) {
+    const reqMd = view.requirement.sections
+      .map((s) => `#### ${s.heading}\n${s.body.slice(0, 2500)}`)
+      .join('\n\n')
+      .slice(0, 7000);
+    lines.push('', `### 关联需求正文${view.requirement.code ? `（${view.requirement.code}）` : ''}`, reqMd);
+  }
+
+  if (view.pool && (view.pool.description || view.pool.acceptance || view.pool.analyses.length)) {
+    const poolParts = [];
+    if (view.pool.description) poolParts.push(view.pool.description.slice(0, 2000));
+    if (view.pool.acceptance) poolParts.push(`**验收标准**：\n${view.pool.acceptance.slice(0, 1200)}`);
+    view.pool.analyses.slice(0, 3).forEach((an) => {
+      if (an.summary) poolParts.push(`**外部分析摘要**：\n${an.summary.slice(0, 1500)}`);
+      if (an.prdMarkdown) poolParts.push(`**需求分析正文**：\n${an.prdMarkdown.slice(0, 3000)}`);
+    });
+    if (poolParts.length) {
+      lines.push('', `### 需求池补充资料${view.pool.title ? `（${view.pool.title}）` : ''}`, poolParts.join('\n\n').slice(0, 5000));
+    }
+  }
+
+  if (view.links.length) {
     lines.push('', '### 相关文档链接');
-    links.forEach((lk, i) => {
-      const namePart = lk.title && lk.title !== lk.label ? `${lk.title}：` : '';
-      lines.push(`${i + 1}. **[${lk.label}]** ${namePart}${lk.url}`);
-    });
-  }
-
-  if (attachments.length) {
-    lines.push('', '### 禅道附件');
-    attachments.forEach((att, i) => {
-      const sizePart = att.sizeText ? ` (${att.sizeText})` : '';
-      const urlPart = att.url ? ` — ${att.url}` : '';
-      lines.push(`${i + 1}. **[${att.sourceLabel}]** ${att.name}${sizePart}${urlPart}`);
-    });
-  }
-
-  if (devCtx.extraNotes && String(devCtx.extraNotes).trim()) {
-    lines.push('', '### 补充备注', String(devCtx.extraNotes).trim().slice(0, 2000));
-  }
-  if (Array.isArray(devCtx.images) && devCtx.images.length) {
-    lines.push('', '### 参考图片');
-    devCtx.images.forEach((img, i) => {
-      if (img?.filePath) lines.push(`${i + 1}. ${img.caption || img.name || '参考图'}：\`${img.filePath}\``);
-    });
+    view.links.forEach((lk, i) => lines.push(`${i + 1}. **[${lk.label}]** ${lk.url}`));
   }
 
   lines.push(
     '',
     '---',
     '**请按以下要求回复（仅输出需求整理与任务计划方案，暂勿修改任何代码）：**',
-    '1. 如果上面附带了 PRD / 飞书文档 / 接口文档链接或禅道附件，请先按项目规范读取其中关键内容，再结合任务正文与当前仓库相关代码一并分析。',
+    '1. 如果上面附带了 PRD / 飞书文档 / 原型 / 接口文档链接，请先按项目规范读取其中关键内容，再结合任务正文与当前仓库相关代码一并分析。',
     '2. 输出简洁、可落地的 **需求与任务计划方案**：',
     '   - **需求背景与目标**：概括本次要解决的问题与预期结果',
     '   - **核心改动点与实现计划**：定位涉及的页面/组件/接口/模块，列出清晰的改动思路与实施步骤',
@@ -3910,16 +3962,18 @@ function buildZentaoSessionIntroPrompt({ detail, local, baseUrl = '', branch, wo
     '3. 最后明确询问我：**「以上任务计划方案是否准确？是否需要现在开始开发？」**，等我确认后再动手写代码。',
   );
 
-  const shortTitle = title.length > 34 ? `${title.slice(0, 34)}…` : title;
+  const shortTitle = view.title.length > 34 ? `${view.title.slice(0, 34)}…` : view.title;
   return {
-    title: `#${id} ${shortTitle}`,
+    title: `${view.displayId} ${shortTitle}`,
     prompt: lines.join('\n'),
     item: {
-      id,
-      type: isBug ? 'bug' : 'task',
-      title,
-      status: detail.status || '',
-      statusLabel,
+      id: view.id,
+      displayId: view.displayId,
+      provider: 'devcollab',
+      type: view.type,
+      title: view.title,
+      status: view.status,
+      statusLabel: view.statusLabel,
     },
   };
 }
@@ -3929,43 +3983,33 @@ async function resolveZentaoPromptForBranch(mainRepoRoot, branchName, worktreePa
   const bindings = computeZentaoBindingsForRepo(mainRepoRoot);
   const binding = bindings[branchName];
   if (!binding) return null;
-  // 进行中（doing）/ 未开始（wait）的任务或激活（active）的 Bug 均自动拉取详情并整理计划方案
-  if (!isZentaoItemInProgress(binding)) return null;
+  if (!isZentaoItemInProgress(binding) && binding.status !== 'pause') return null;
 
-  const fetched = await fetchZentaoDetailForNewSession(binding);
-  if (!fetched?.detail) return null;
-
-  // 若实时查回发现任务已经完成/关闭，则同步更新本地缓存状态并跳过自动触发
-  if (!isZentaoItemInProgress(fetched.detail)) {
+  const fetched = await fetchDevCollabDetailForNewSession(binding);
+  if (!fetched) return null;
+  if (!['doing', 'wait', 'pause', 'active'].includes(fetched.status)) {
     try {
       const store = readLocalZentaoBindingsStore();
       const bKey = ztBindingKey(mainRepoRoot, branchName);
       if (store.bindings[bKey]) {
         store.bindings[bKey] = {
           ...store.bindings[bKey],
-          status: fetched.detail.status || store.bindings[bKey].status,
-          statusLabel: fetched.detail.statusLabel || store.bindings[bKey].statusLabel,
+          status: fetched.status || store.bindings[bKey].status,
+          statusLabel: fetched.statusLabel || store.bindings[bKey].statusLabel,
         };
         writeLocalZentaoBindingsStore(store);
       }
     } catch {}
     return null;
   }
-
-  return buildZentaoSessionIntroPrompt({
-    detail: fetched.detail,
-    local: fetched.local,
-    baseUrl: fetched.baseUrl || '',
-    branch: branchName,
-    worktreePath,
-  });
+  return buildDevCollabSessionIntroPrompt({ ...fetched, branch: branchName, worktreePath });
 }
 
 async function saveBranchZentaoBinding({ mainRepoRoot, branch, worktreePath = '', item }) {
   const cleanBranch = String(branch || '').trim();
   if (!mainRepoRoot || !cleanBranch || !item) return null;
-  const snap = readZentaoWorkbenchSnapshot();
-  const normalized = normalizeZtItem(item, item.type || 'task', snap.baseUrl);
+  const baseUrl = readTaskSourceConfig().devcollab.baseUrl;
+  const normalized = normalizeZtItem(item, item.type || 'task', baseUrl);
   if (!normalized) return null;
   const store = readLocalZentaoBindingsStore();
   const bKey = ztBindingKey(mainRepoRoot, cleanBranch);
@@ -3977,7 +4021,6 @@ async function saveBranchZentaoBinding({ mainRepoRoot, branch, worktreePath = ''
   };
   delete store.unbound[bKey];
   writeLocalZentaoBindingsStore(store);
-  await syncBindingToZentaoWorkbench({ mainRepoRoot, branch: cleanBranch, worktreePath, item: normalized });
   return normalized;
 }
 
@@ -7262,7 +7305,7 @@ app.api('/api/worktree/create', async (data) => {
         item: data.zentaoItem,
       }).catch(() => null);
       if (boundItem) {
-        ztBoundTip = `，已绑定禅道 #${boundItem.id}`;
+        ztBoundTip = `，已绑定 ${boundItem.displayId || `#${boundItem.id}`}`;
       }
     }
 
@@ -7680,7 +7723,7 @@ app.api('/api/worktree/session', async (data) => {
         : undefined,
     });
     const sessionMsg = info.zentaoPrompted && info.zentaoItem
-      ? `已创建新会话并触发禅道 #${info.zentaoItem.id} 任务计划…`
+      ? `已创建新会话并触发 ${info.zentaoItem.displayId || `#${info.zentaoItem.id}`} 任务计划…`
       : (info.created ? '已为该工作树创建新会话窗口' : '已切换到该工作树的会话窗口');
     return {
       ok: true,
@@ -9268,6 +9311,88 @@ app.api('/api/open-url', async (data) => {
   return { ok: true };
 }, 'POST');
 
+app.api('/api/task-source/config', async () => {
+  try {
+    const cfg = readTaskSourceConfig({ bypassCache: true });
+    const summary = getTaskSourceSummary({ bypassCache: true });
+    return {
+      ok: true,
+      provider: cfg.provider,
+      activeProvider: summary.activeProvider,
+      label: summary.label,
+      devcollab: {
+        baseUrl: cfg.devcollab.baseUrl,
+        hasToken: Boolean(cfg.devcollab.token),
+        tokenMasked: maskSecretToken(cfg.devcollab.token),
+        assigneeId: cfg.devcollab.assigneeId,
+        assigneeName: cfg.devcollab.assigneeName,
+        projectIds: cfg.devcollab.projectIds,
+      },
+    };
+  } catch (err) {
+    return { ok: false, error: err?.message || '读取任务源配置失败' };
+  }
+}, 'GET');
+
+app.api('/api/task-source/test', async (data) => {
+  try {
+    const saved = readTaskSourceConfig({ bypassCache: true });
+    const baseUrl = String(data?.baseUrl ?? saved.devcollab.baseUrl ?? '').trim().replace(/\/+$/, '');
+    const token = String(data?.token || '').trim() || saved.devcollab.token;
+    const projectIds = Array.isArray(data?.projectIds) ? data.projectIds : saved.devcollab.projectIds;
+    if (!baseUrl) return { ok: false, error: '请填写研发协作平台地址（如 https://...）' };
+    if (!/^https?:\/\//i.test(baseUrl)) return { ok: false, error: '平台地址必须以 http:// 或 https:// 开头' };
+    if (!token) return { ok: false, error: '请填写个人访问令牌（dcp_...）' };
+    return await testDevCollabConnection({ baseUrl, token, projectIds });
+  } catch (err) {
+    return { ok: false, error: err?.message || '测试连接失败' };
+  }
+}, 'POST');
+
+app.api('/api/task-source/config', async (data) => {
+  try {
+    const saved = readTaskSourceConfig({ bypassCache: true });
+    const provider = ['none', 'devcollab'].includes(data?.provider) ? data.provider : saved.provider;
+    const dcIn = data?.devcollab && typeof data.devcollab === 'object' ? data.devcollab : {};
+    const nextBaseUrl = dcIn.baseUrl !== undefined
+      ? String(dcIn.baseUrl || '').trim().replace(/\/+$/, '')
+      : saved.devcollab.baseUrl;
+    if (nextBaseUrl && !/^https?:\/\//i.test(nextBaseUrl)) {
+      return { ok: false, error: '平台地址必须以 http:// 或 https:// 开头' };
+    }
+    const nextToken = dcIn.clearToken
+      ? ''
+      : (String(dcIn.token || '').trim() || saved.devcollab.token);
+    const nextProjectIds = Array.isArray(dcIn.projectIds)
+      ? [...new Set(dcIn.projectIds.map((x) => String(x || '').trim()).filter(Boolean))]
+      : saved.devcollab.projectIds;
+    const nextCfg = {
+      version: 1,
+      provider,
+      devcollab: {
+        baseUrl: nextBaseUrl,
+        token: nextToken,
+        assigneeId: dcIn.assigneeId !== undefined ? String(dcIn.assigneeId || '').trim() : saved.devcollab.assigneeId,
+        assigneeName: dcIn.assigneeName !== undefined ? String(dcIn.assigneeName || '').trim() : saved.devcollab.assigneeName,
+        projectIds: nextProjectIds,
+      },
+    };
+    const { ok } = writeTaskSourceConfig(nextCfg);
+    if (!ok) return { ok: false, error: '保存任务源配置文件失败' };
+    const summary = getTaskSourceSummary({ bypassCache: true });
+    const repoRoot = data?.workspace ? await resolveRepoRoot(data.workspace).catch(() => '') : '';
+    const nextState = repoRoot ? await getRepoState(repoRoot, '', { reuseOtherCache: true }).catch(() => null) : null;
+    return {
+      ok: true,
+      message: summary.available ? `已保存任务源配置（当前启用：${summary.label}）` : '已保存任务源配置（当前未启用任务关联）',
+      taskSource: summary,
+      state: nextState,
+    };
+  } catch (err) {
+    return { ok: false, error: err?.message || '保存任务源配置失败' };
+  }
+}, 'POST');
+
 app.api('/api/zentao/tasks', async (data) => {
   try {
     const repoRoot = data?.workspace ? await resolveRepoRoot(data.workspace).catch(() => '') : '';
@@ -9277,16 +9402,9 @@ app.api('/api/zentao/tasks', async (data) => {
       if (inferred) mainRepoRoot = inferred;
     }
     const forceRefresh = Boolean(data?.refresh);
-    const loadMoreFinished = Boolean(data?.loadMoreFinished);
-    if (forceRefresh) {
-      ztDataDirCache.checkedAt = 0;
-      ztHttpOfflineUntil.clear();
-    }
-    const snap = readZentaoWorkbenchSnapshot({ bypassCache: forceRefresh });
-    // 1. 优先在线拉取最新「指派给我（任务+Bug）」+「由我完成（每页 200 条，支持翻页）」+「由我解决（近期 Bug）」
-    const live = await fetchLiveZentaoItems(snap, { forceRefresh, loadMoreFinished });
-    // 续签后可能已刷新 state.json / workspace-cache.json，重新读取最新快照和绑定状态
-    const latestSnap = readZentaoWorkbenchSnapshot({ bypassCache: forceRefresh });
+    const tsSummary = getTaskSourceSummary({ bypassCache: forceRefresh });
+    const cfg = readTaskSourceConfig({ bypassCache: forceRefresh });
+    const live = await fetchDevCollabItems(cfg.devcollab, { forceRefresh });
     const bindings = mainRepoRoot ? computeZentaoBindingsForRepo(mainRepoRoot) : {};
     const boundBranchByTaskKey = new Map();
     for (const [bName, bItem] of Object.entries(bindings)) {
@@ -9294,99 +9412,90 @@ app.api('/api/zentao/tasks', async (data) => {
         boundBranchByTaskKey.set(bItem.key, bName);
       }
     }
-
     const byKey = new Map();
-    const putItem = (it, priority = 0) => {
-      if (!it || !it.key) return;
-      const prev = byKey.get(it.key);
-      if (!prev) {
-        byKey.set(it.key, { ...it, _prio: priority });
-      } else {
-        const keepPrevScope = (prev._prio || 0) > priority && prev.scopeTag === 'assigned';
-        byKey.set(it.key, {
-          ...prev,
-          title: it.title || prev.title,
-          status: (prev._prio || 0) > priority ? (prev.status || it.status) : (it.status || prev.status),
-          statusLabel: (prev._prio || 0) > priority ? (prev.statusLabel || it.statusLabel) : (it.statusLabel || prev.statusLabel),
-          story: it.story || prev.story,
-          storyTitle: it.storyTitle || prev.storyTitle,
-          url: it.url || prev.url,
-          scopeTag: keepPrevScope ? prev.scopeTag : (it.scopeTag || prev.scopeTag),
-          _prio: Math.max(prev._prio || 0, priority),
-        });
-      }
-    };
-
     for (const it of live.items) {
-      putItem(it, it.scopeTag === 'assigned' ? 3 : 2);
-    }
-
-    // 2. 仅当在线「指派给我」拉取失败时，才用禅道工作台本地缓存兜底，避免陈旧缓存污染「指派给我」
-    if (!live.assignedTasksOk) {
-      for (const t of Array.isArray(latestSnap.cache?.tasks) ? latestSnap.cache.tasks : []) {
-        putItem(normalizeZtItem({ ...t, scopeTag: 'assigned' }, 'task', latestSnap.baseUrl), 1);
-      }
-    }
-    if (!live.assignedBugsOk) {
-      for (const b of Array.isArray(latestSnap.cache?.bugs) ? latestSnap.cache.bugs : []) {
-        putItem(normalizeZtItem({ ...b, scopeTag: 'assigned' }, 'bug', latestSnap.baseUrl), 1);
-      }
-    }
-
-    // 3. 补齐工作流与已绑定分支中的历史任务（保留 history/bound 标签，不混入「指派给我」）
-    for (const [wfKey, wf] of Object.entries(latestSnap.state?.workflows || {})) {
-      const brief = wf?.taskBrief?.detailSnapshot;
-      const type = String(wf?.type || (wfKey.startsWith('bug:') ? 'bug' : 'task')).toLowerCase() === 'bug' ? 'bug' : 'task';
-      const id = Number(wf?.id || wfKey.split(':')[1]);
-      if (!Number.isFinite(id) || id <= 0) continue;
-      if (!byKey.has(`${type}:${id}`) && brief) {
-        putItem(normalizeZtItem({ ...brief, id, itemType: type, scopeTag: 'history' }, type, latestSnap.baseUrl), 0);
-      }
+      if (it?.key) byKey.set(it.key, it);
     }
     for (const bItem of Object.values(bindings)) {
       if (bItem?.key && !byKey.has(bItem.key)) {
-        putItem({ ...bItem, scopeTag: 'bound' }, 0);
+        byKey.set(bItem.key, { ...bItem, scopeTag: 'bound' });
       }
     }
-
     const items = Array.from(byKey.values())
-      .map(({ _prio, ...it }) => ({
+      .map((it) => ({
         ...it,
         boundBranch: boundBranchByTaskKey.get(it.key) || '',
-        _prio,
       }))
       .sort((a, b) => {
         const aActive = a.scopeTag === 'assigned' ? 1 : 0;
         const bActive = b.scopeTag === 'assigned' ? 1 : 0;
         if (aActive !== bActive) return bActive - aActive;
-        if ((b._prio || 0) !== (a._prio || 0)) return (b._prio || 0) - (a._prio || 0);
-        return b.id - a.id;
-      })
-      .map(({ _prio, ...it }) => it);
-
+        const aOpen = ['doing', 'wait', 'pause', 'active'].includes(a.status) ? 1 : 0;
+        const bOpen = ['doing', 'wait', 'pause', 'active'].includes(b.status) ? 1 : 0;
+        if (aOpen !== bOpen) return bOpen - aOpen;
+        return String(b.code || b.id).localeCompare(String(a.code || a.id), undefined, { numeric: true });
+      });
     return {
       ok: true,
-      available: latestSnap.available || items.length > 0,
-      loggedIn: latestSnap.loggedIn,
-      baseUrl: latestSnap.baseUrl,
+      provider: 'devcollab',
+      providerLabel: '研发协作平台',
+      available: tsSummary.available || items.length > 0,
+      loggedIn: tsSummary.devcollabConfigured,
+      baseUrl: cfg.devcollab.baseUrl,
       warning: live.warning || '',
-      finishedMeta: live.finishedMeta || { loadedPages: 0, pageTotal: 0, total: 0, hasMore: false },
+      finishedMeta: { loadedPages: 1, pageTotal: 1, total: 0, hasMore: false },
       items,
       bindings,
     };
   } catch (err) {
-    return { ok: false, error: err?.message || '获取禅道任务列表失败' };
+    return { ok: false, error: err?.message || '获取任务列表失败' };
   }
 }, 'POST');
 
 app.api('/api/zentao/lookup', async (data) => {
   try {
-    const id = Number(data?.id);
     const type = data?.type === 'bug' ? 'bug' : 'task';
-    const item = await lookupZentaoItemById(id, type);
+    const cfg = readTaskSourceConfig();
+    const item = await lookupDevCollabItem(cfg.devcollab, data?.id, type);
     return { ok: true, item };
   } catch (err) {
-    return { ok: false, error: err?.message || '查询禅道任务失败' };
+    return { ok: false, error: err?.message || '查询任务失败' };
+  }
+}, 'POST');
+
+app.api('/api/zentao/detail', async (data) => {
+  try {
+    const raw = (data?.item && typeof data.item === 'object') ? data.item : data;
+    const id = String(raw?.id || '').trim();
+    if (!id) return { ok: false, error: '缺少任务 ID' };
+    const binding = {
+      id,
+      type: raw?.type === 'bug' ? 'bug' : 'task',
+      code: String(raw?.code || '').trim(),
+      displayId: String(raw?.displayId || raw?.code || '').trim(),
+      title: String(raw?.title || '').trim(),
+      story: String(raw?.story || '').trim(),
+      storyCode: String(raw?.storyCode || '').trim(),
+      storyTitle: String(raw?.storyTitle || '').trim(),
+      status: String(raw?.status || '').trim(),
+      statusLabel: String(raw?.statusLabel || '').trim(),
+      rawState: String(raw?.rawState || '').trim(),
+      assigneeName: String(raw?.assigneeName || '').trim(),
+      url: String(raw?.url || '').trim(),
+    };
+    const fetched = await fetchDevCollabDetailForNewSession(binding);
+    if (!fetched) {
+      return { ok: false, error: '未配置研发协作平台任务源，请先在右上角「任务源」中配置' };
+    }
+    if (!fetched.taskDetail && !fetched.defectDetail) {
+      return { ok: false, error: '未能拉取到该任务明细，可能已被删除或无权访问' };
+    }
+    return {
+      ok: true,
+      detail: buildDevCollabDetailView(fetched),
+    };
+  } catch (err) {
+    return { ok: false, error: err?.message || '获取任务明细失败' };
   }
 }, 'POST');
 
@@ -9404,7 +9513,7 @@ app.api('/api/zentao/bind', async (data) => {
       return { ok: false, error: '缺少仓库路径或分支名称' };
     }
 
-    const snap = readZentaoWorkbenchSnapshot();
+    const dcCfg = readTaskSourceConfig().devcollab;
     const store = readLocalZentaoBindingsStore();
     const bKey = ztBindingKey(mainRepoRoot, branch);
     const rawItem = data?.item;
@@ -9416,19 +9525,18 @@ app.api('/api/zentao/bind', async (data) => {
         store.unbound[bKey] = { key: existing.key, unboundAt: new Date().toISOString() };
       }
       writeLocalZentaoBindingsStore(store);
-      await syncBindingToZentaoWorkbench({ mainRepoRoot, branch, worktreePath, item: null });
       const nextState = repoRoot ? await getRepoState(repoRoot, '', { reuseOtherCache: true }).catch(() => null) : null;
       return {
         ok: true,
-        message: `已解除分支 ${branch} 的禅道任务绑定`,
+        message: `已解除分支 ${branch} 的任务绑定`,
         bindings: computeZentaoBindingsForRepo(mainRepoRoot),
         state: nextState,
       };
     }
 
-    const normalized = normalizeZtItem(rawItem, rawItem.type || 'task', snap.baseUrl);
+    const normalized = normalizeZtItem(rawItem, rawItem.type || 'task', dcCfg.baseUrl);
     if (!normalized) {
-      return { ok: false, error: '无效的禅道任务信息' };
+      return { ok: false, error: '无效的任务信息' };
     }
 
     store.bindings[bKey] = {
@@ -9440,17 +9548,17 @@ app.api('/api/zentao/bind', async (data) => {
     delete store.unbound[bKey];
     writeLocalZentaoBindingsStore(store);
 
-    await syncBindingToZentaoWorkbench({ mainRepoRoot, branch, worktreePath, item: normalized });
     const nextState = repoRoot ? await getRepoState(repoRoot, '', { reuseOtherCache: true }).catch(() => null) : null;
     return {
       ok: true,
-      message: `已将 ${branch} 绑定到 #${normalized.id}`,
+      message: `已将 ${branch} 绑定到 ${normalized.displayId || normalized.id}`,
       binding: normalized,
+      item: normalized,
       bindings: computeZentaoBindingsForRepo(mainRepoRoot),
       state: nextState,
     };
   } catch (err) {
-    return { ok: false, error: err?.message || '绑定禅道任务失败' };
+    return { ok: false, error: err?.message || '绑定任务失败' };
   }
 }, 'POST');
 

@@ -3425,6 +3425,34 @@
       border-color: color-mix(in srgb, var(--gb-primary) 48%, transparent);
       font-weight: 600;
     }
+    .zt-scope-chip[data-zt-scope="bug"].active {
+      background: color-mix(in srgb, var(--gb-red) 16%, transparent);
+      color: color-mix(in srgb, var(--gb-red) 84%, var(--gb-fg));
+      border-color: color-mix(in srgb, var(--gb-red) 46%, transparent);
+    }
+    .zt-tab-cnt {
+      opacity: 0.78;
+      font-size: 10px;
+      margin-left: 2px;
+      font-variant-numeric: tabular-nums;
+    }
+    .zt-kind-tag {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 0 5px;
+      height: 16px;
+      line-height: 16px;
+      border-radius: 4px;
+      flex-shrink: 0;
+    }
+    .zt-kind-tag.is-task {
+      color: color-mix(in srgb, #6366f1 82%, var(--gb-fg));
+      background: color-mix(in srgb, #6366f1 14%, transparent);
+    }
+    .zt-kind-tag.is-bug {
+      color: color-mix(in srgb, var(--gb-red) 84%, var(--gb-fg));
+      background: color-mix(in srgb, var(--gb-red) 15%, transparent);
+    }
     .zt-picker-warn {
       padding: 5px 10px;
       font-size: 11px;
@@ -3510,6 +3538,273 @@
       font-weight: 600;
       color: var(--gb-primary-text);
       flex-shrink: 0;
+    }
+    .zt-opt-preview-btn {
+      margin-left: auto;
+      padding: 1px 6px;
+      height: 18px;
+      line-height: 16px;
+      border-radius: 4px;
+      border: 1px solid var(--gb-border);
+      background: var(--gb-card);
+      color: var(--gb-muted);
+      font-size: 10.5px;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: all 0.12s var(--gb-ease);
+    }
+    .zt-opt-preview-btn:hover {
+      color: var(--gb-primary-text);
+      border-color: color-mix(in srgb, var(--gb-primary) 50%, transparent);
+      background: color-mix(in srgb, var(--gb-primary) 14%, transparent);
+    }
+    .zt-opt.is-disabled {
+      cursor: not-allowed;
+      opacity: 0.45;
+      pointer-events: none;
+    }
+    .zt-open-btn svg {
+      width: 12px;
+      height: 12px;
+      display: block;
+    }
+
+    /* Task detail preview modal */
+    .gb-modal.gb-td-modal {
+      width: min(620px, calc(100vw - 24px));
+      max-width: min(620px, calc(100vw - 24px));
+      max-height: calc(100vh - 36px);
+      background: var(--gb-bg);
+      display: flex;
+      flex-direction: column;
+      padding: 0;
+      overflow: hidden;
+    }
+    .gb-td-modal .gb-modal-head {
+      padding: 11px 14px;
+      margin: 0;
+      border-bottom: 1px solid var(--gb-border);
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .td-head-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex: 1;
+      flex-wrap: wrap;
+    }
+    .td-head-code {
+      font-family: var(--gb-font-mono);
+      font-size: 12.5px;
+      font-weight: 700;
+      color: color-mix(in srgb, #6366f1 82%, var(--gb-fg));
+    }
+    .td-head-code.is-bug {
+      color: color-mix(in srgb, var(--gb-red) 84%, var(--gb-fg));
+    }
+    .td-head-actions {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+    .td-title-bar {
+      padding: 10px 14px 8px;
+      border-bottom: 1px solid var(--gb-border);
+      flex-shrink: 0;
+      background: color-mix(in srgb, var(--gb-card) 60%, transparent);
+    }
+    .td-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      line-height: 1.42;
+      color: var(--gb-fg);
+      word-break: break-word;
+      user-select: text;
+    }
+    .td-body {
+      flex: 1;
+      min-height: 120px;
+      overflow-y: auto;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      scrollbar-width: thin;
+      scrollbar-color: color-mix(in srgb, var(--gb-fg) 22%, transparent) transparent;
+    }
+    .td-body::-webkit-scrollbar { width: 6px; height: 6px; }
+    .td-body::-webkit-scrollbar-track { background: transparent; }
+    .td-body::-webkit-scrollbar-thumb {
+      background: color-mix(in srgb, var(--gb-fg) 20%, transparent);
+      border-radius: 999px;
+    }
+    .td-body::-webkit-scrollbar-thumb:hover {
+      background: color-mix(in srgb, var(--gb-fg) 34%, transparent);
+    }
+    .td-loading, .td-error {
+      padding: 28px 14px;
+      text-align: center;
+      font-size: 12px;
+      color: var(--gb-muted);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+    .td-error {
+      color: color-mix(in srgb, var(--gb-red) 84%, var(--gb-fg));
+      flex-direction: column;
+    }
+    .td-meta-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .td-meta-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 5px;
+      font-size: 11px;
+      background: color-mix(in srgb, var(--gb-fg) 7%, transparent);
+      color: var(--gb-fg);
+      max-width: 100%;
+      user-select: text;
+    }
+    .td-meta-chip .td-mk {
+      color: var(--gb-muted);
+      flex-shrink: 0;
+    }
+    .td-meta-chip code {
+      font-family: var(--gb-font-mono);
+      font-size: 10.5px;
+    }
+    .td-banner-warn {
+      padding: 8px 10px;
+      border-radius: 7px;
+      border: 1px solid color-mix(in srgb, var(--gb-amber) 45%, transparent);
+      background: rgba(240, 160, 32, 0.12);
+      color: color-mix(in srgb, var(--gb-amber) 76%, var(--gb-fg));
+      font-size: 11.5px;
+      line-height: 1.48;
+      user-select: text;
+    }
+    .td-section {
+      background: var(--gb-card);
+      border: 1px solid var(--gb-border);
+      border-radius: 8px;
+      padding: 9px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .td-section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--gb-fg);
+    }
+    .td-section-sub {
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--gb-muted);
+      font-family: var(--gb-font-mono);
+    }
+    .td-subhead {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--gb-primary-text);
+      margin-top: 2px;
+    }
+    .td-pre {
+      font-size: 12px;
+      line-height: 1.56;
+      color: var(--gb-fg);
+      white-space: pre-wrap;
+      word-break: break-word;
+      user-select: text;
+      margin: 0;
+    }
+    .td-children {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .td-child-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      line-height: 1.4;
+      color: var(--gb-fg);
+    }
+    .td-child-code {
+      font-family: var(--gb-font-mono);
+      font-size: 10.5px;
+      color: color-mix(in srgb, #6366f1 80%, var(--gb-fg));
+      flex-shrink: 0;
+    }
+    .td-link-list {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .td-link-btn {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      width: 100%;
+      text-align: left;
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--gb-border);
+      background: transparent;
+      color: var(--gb-fg);
+      cursor: pointer;
+      transition: all 0.12s var(--gb-ease);
+    }
+    .td-link-btn:hover {
+      border-color: color-mix(in srgb, var(--gb-primary) 50%, transparent);
+      background: color-mix(in srgb, var(--gb-primary) 10%, transparent);
+    }
+    .td-link-tag {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: color-mix(in srgb, var(--gb-primary) 16%, transparent);
+      color: var(--gb-primary-text);
+      flex-shrink: 0;
+    }
+    .td-link-url {
+      font-size: 11.5px;
+      font-family: var(--gb-font-mono);
+      color: var(--gb-primary-text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+      min-width: 0;
+    }
+    .td-note {
+      font-size: 11px;
+      color: var(--gb-subtle);
+      line-height: 1.45;
+    }
+    .gb-td-modal .gb-modal-foot {
+      padding: 9px 14px;
+      margin: 0;
+      border-top: 1px solid var(--gb-border);
+      flex-shrink: 0;
+      justify-content: space-between;
+      align-items: center;
     }
     .zt-opt-top {
       display: flex;
@@ -3705,6 +4000,72 @@
     .textarea-clear-btn.hidden {
       display: none;
     }
+    .ts-seg-tabs {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4px;
+      padding: 3px;
+      border-radius: var(--gb-radius-sm);
+      background: var(--gb-bg);
+      border: 1px solid var(--gb-border);
+    }
+    .ts-seg-btn {
+      border: 1px solid transparent;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--gb-muted);
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 5px 6px;
+      cursor: pointer;
+      transition: background-color 0.14s var(--gb-ease), color 0.14s var(--gb-ease), border-color 0.14s var(--gb-ease);
+    }
+    .ts-seg-btn:hover {
+      color: var(--gb-fg);
+    }
+    .ts-seg-btn.active {
+      background: color-mix(in srgb, var(--gb-primary) 16%, var(--gb-card));
+      color: var(--gb-primary-text);
+      border-color: color-mix(in srgb, var(--gb-primary) 42%, transparent);
+      font-weight: 600;
+    }
+    .ts-proj-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      max-height: 112px;
+      overflow-y: auto;
+      padding: 6px;
+      border-radius: var(--gb-radius-sm);
+      border: 1px solid var(--gb-border);
+      background: var(--gb-bg);
+      scrollbar-width: thin;
+      scrollbar-color: color-mix(in srgb, var(--gb-fg) 22%, transparent) transparent;
+    }
+    .ts-proj-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--gb-border);
+      background: var(--gb-card);
+      color: var(--gb-muted);
+      font-size: 11px;
+      cursor: pointer;
+      user-select: none;
+      transition: all 0.12s var(--gb-ease);
+    }
+    .ts-proj-chip:hover {
+      border-color: color-mix(in srgb, var(--gb-primary) 50%, transparent);
+      color: var(--gb-fg);
+    }
+    .ts-proj-chip.active {
+      background: color-mix(in srgb, var(--gb-primary) 16%, transparent);
+      border-color: color-mix(in srgb, var(--gb-primary) 52%, transparent);
+      color: var(--gb-primary-text);
+      font-weight: 600;
+    }
   </style>
 </head>
 <body>
@@ -3718,6 +4079,7 @@
         <button class="btn btn-sm" id="btnPull" data-tip="拉取更新 (git pull --ff-only)">Pull</button>
         <button class="btn btn-sm btn-green" id="btnPush" data-tip="推送当前分支到远端">Push</button>
         <button class="btn btn-sm btn-purple hidden" id="btnToggleMr" data-tip="调用项目 npm run mr 快捷建 MR 并合并">建 MR</button>
+        <button class="btn btn-sm" id="btnTaskSource" data-tip="配置研发协作平台任务源（OpenAPI）">任务源</button>
         <button class="btn btn-sm btn-amber hidden" id="btnPluginUpdate" data-tip="发现插件新版本，点击一键更新">新版本</button>
         <button class="btn btn-sm" id="btnRefresh" data-tip="立即刷新状态">刷新</button>
       </div>
@@ -3920,13 +4282,13 @@
           <div class="hidden" id="wtBaseWarn" style="font-size:11px;color:#fbbf24;margin-top:2px"></div>
         </div>
         <div class="field-row hidden" id="wtZentaoRow">
-          <label class="field-label">关联禅道任务（可选）</label>
+          <label class="field-label" id="wtZentaoFieldTitle">关联任务（可选）</label>
           <div class="wt-zt-field">
             <button type="button" class="wt-zt-select-btn is-empty" id="wtZentaoTrigger">
-              <span class="wt-zt-select-main" id="wtZentaoLabel">选择要绑定的禅道任务（留空不绑定）</span>
+              <span class="wt-zt-select-main" id="wtZentaoLabel">选择要绑定的研发任务（留空不绑定）</span>
               <span class="zt-caret"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 6 8 10 12 6"/></svg></span>
             </button>
-            <button type="button" class="wt-zt-clear-btn hidden" id="wtZentaoClear" aria-label="清空已选禅道任务">×</button>
+            <button type="button" class="wt-zt-clear-btn hidden" id="wtZentaoClear" aria-label="清空已选研发任务">×</button>
           </div>
         </div>
         <div class="field-row">
@@ -3946,7 +4308,7 @@
             <input type="checkbox" id="wtOpenSession" checked />
             创建后自动切入会话
           </label>
-          <label class="checkbox-label hidden" id="wtTriggerPlanWrap" title="创建并切入新会话后，自动拉取关联禅道任务与需求内容发送给 AI 制定任务计划（仅整理方案，不改代码）">
+          <label class="checkbox-label hidden" id="wtTriggerPlanWrap" title="创建并切入新会话后，自动拉取关联任务与需求内容发送给 AI 制定任务计划（仅整理方案，不改代码）">
             <input type="checkbox" id="wtTriggerTaskPlan" />
             立即触发任务计划
           </label>
@@ -4147,6 +4509,105 @@
       <div class="gb-modal-foot" style="justify-content:flex-end">
         <button type="button" class="btn btn-sm" id="btnCancelModelPicker">取消</button>
         <button type="button" class="btn btn-primary btn-sm" id="btnApplyModelPicker">应用</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="gb-modal-mask hidden" id="taskSourceModal" style="z-index:955">
+    <div class="gb-modal" role="dialog" aria-modal="true" aria-labelledby="taskSourceModalTitle">
+      <div class="gb-modal-head">
+        <span class="gb-modal-title" id="taskSourceModalTitle">任务数据源配置</span>
+        <button type="button" class="btn btn-xs" id="btnCloseTaskSource">✕</button>
+      </div>
+      <div class="field-row">
+        <span class="field-label">任务来源</span>
+        <div class="ts-seg-tabs" id="tsProviderTabs">
+          <button type="button" class="ts-seg-btn active" data-ts-provider="none">不启用</button>
+          <button type="button" class="ts-seg-btn" data-ts-provider="devcollab">研发协作平台</button>
+        </div>
+      </div>
+      <div class="gb-collapse open" id="tsNoneBox">
+        <div class="gb-collapse-inner">
+          <div class="gb-hint">
+            未启用任务源时，分支与工作树卡片不会显示「关联研发任务」下拉入口；需要时可随时切换启用研发协作平台。
+          </div>
+        </div>
+      </div>
+      <div class="gb-collapse" id="tsDevCollabBox">
+        <div class="gb-collapse-inner">
+          <div class="gb-collapse-stack">
+            <div class="field-row">
+              <label class="field-label" for="tsDcBaseUrl">平台地址</label>
+              <div class="input-clear-wrap">
+                <input class="input" id="tsDcBaseUrl" placeholder="例如：https://devcollab.example.com" autocomplete="off" />
+                <button type="button" class="input-clear-btn hidden" data-auto-clear aria-label="清空">×</button>
+              </div>
+            </div>
+            <div class="field-row">
+              <label class="field-label" for="tsDcToken">个人访问令牌（PAT）</label>
+              <div class="gb-key-wrap">
+                <div class="input-clear-wrap">
+                  <input class="input" id="tsDcToken" type="password" placeholder="在平台「访问令牌」生成的 dcp_... 令牌" autocomplete="off" />
+                  <button type="button" class="input-clear-btn hidden" data-auto-clear aria-label="清空">×</button>
+                </div>
+                <button type="button" class="btn btn-xs" id="btnToggleTsTokenVis" title="显示/隐藏访问令牌">👁</button>
+              </div>
+              <div class="gb-hint hidden" id="tsDcSavedTokenHint"></div>
+            </div>
+            <div class="field-row">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                <label class="field-label" for="tsDcAssigneeSelect">我的身份（仅获取指派给我的任务，必选）</label>
+                <button type="button" class="btn btn-xs" id="btnTestTaskSource">测试连接并加载</button>
+              </div>
+              <select class="select" id="tsDcAssigneeSelect">
+                <option value="">请先点击「测试连接并加载」选择你的身份…</option>
+              </select>
+              <div class="gb-hint" id="tsTestStatus"></div>
+            </div>
+            <div class="field-row hidden" id="tsDcProjectsRow">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                <label class="field-label">关注项目（可选，不选则拉取全部活跃项目）</label>
+                <button type="button" class="btn btn-xs" id="btnClearTsProjects">全部项目</button>
+              </div>
+              <div class="ts-proj-chips" id="tsDcProjectsList"></div>
+            </div>
+            <div class="gb-hint">
+              通过平台开放接口 <code>/open/v1</code>（Bearer Token）拉取任务、需求与缺陷；配置仅保存在本机 <code>~/.gemini/git-branches-task-source.json</code>（权限 0600）。
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="gb-modal-foot" style="justify-content:flex-end">
+        <button type="button" class="btn btn-sm" id="btnCancelTaskSource">取消</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btnSaveTaskSource">保存并应用</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="gb-modal-mask hidden" id="taskDetailModal" style="z-index:10020">
+    <div class="gb-modal gb-td-modal" role="dialog" aria-modal="true" aria-labelledby="tdModalTitle">
+      <div class="gb-modal-head">
+        <div class="td-head-left" id="tdModalHeadLeft">
+          <span class="gb-modal-title">任务明细</span>
+        </div>
+        <div class="td-head-actions">
+          <button type="button" class="btn btn-xs" id="btnRefreshTaskDetail" data-tip="重新拉取最新任务明细">↻ 刷新</button>
+          <button type="button" class="btn btn-xs hidden" id="btnOpenTaskDetailUrl" data-tip="在浏览器打开研发协作平台">↗ 平台</button>
+          <button type="button" class="btn btn-xs" id="btnCloseTaskDetail" aria-label="关闭">✕</button>
+        </div>
+      </div>
+      <div class="td-title-bar">
+        <div class="td-title" id="tdModalTitle">正在加载…</div>
+      </div>
+      <div class="td-body" id="tdModalBody">
+        <div class="td-loading"><span class="zt-spin"></span>正在拉取任务与关联需求明细…</div>
+      </div>
+      <div class="gb-modal-foot">
+        <span class="td-note" id="tdModalFootNote">数据来自研发协作平台开放接口（附件图片需在平台页面查看）</span>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+          <button type="button" class="btn btn-sm" id="btnCopyTaskDetail" disabled>复制明细</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btnCloseTaskDetailFoot">关闭</button>
+        </div>
       </div>
     </div>
   </div>
@@ -5275,6 +5736,28 @@
       return html;
     }
 
+    function formatTaskDisplayId(item) {
+      if (!item) return '';
+      if (item.displayId) return String(item.displayId);
+      if (item.code) return String(item.code);
+      const isBug = item.type === 'bug';
+      const rawId = String(item.id || '').trim();
+      if (!rawId) return '';
+      if (item.provider === 'devcollab') return rawId.length > 10 ? `#${rawId.slice(0, 8)}` : `#${rawId}`;
+      return isBug ? `Bug #${rawId}` : `#${rawId}`;
+    }
+
+    function getTaskProviderInfo() {
+      const ts = state.repo?.taskSource || {};
+      const active = ts.activeProvider || '';
+      return {
+        active,
+        isDc: active === 'devcollab',
+        taskNoun: '研发任务',
+        sourceName: '研发协作平台',
+      };
+    }
+
     function getZentaoBindingForBranch(repo, branchName) {
       if (!repo?.zentaoBindings || !branchName) return null;
       return repo.zentaoBindings[branchName] || null;
@@ -5282,7 +5765,7 @@
 
     function matchesZentaoQuery(binding, q) {
       if (!binding || !q) return false;
-      const hay = `${binding.id || ''} #${binding.id || ''} ${binding.title || ''} ${binding.story || ''} ${binding.statusLabel || ''}`.toLowerCase();
+      const hay = `${binding.id || ''} ${binding.code || ''} ${binding.displayId || ''} #${binding.id || ''} ${binding.title || ''} ${binding.story || ''} ${binding.storyCode || ''} ${binding.projectName || ''} ${binding.statusLabel || ''}`.toLowerCase();
       return hay.includes(q);
     }
 
@@ -5292,25 +5775,29 @@
       const wsAttr = `data-workspace="${escapeHtml(workspace || state.activeWorkspace || '')}"`;
       const bAttr = `data-branch="${escapeHtml(branch)}"`;
       const wtAttr = `data-wt-path="${escapeHtml(worktreePath || '')}"`;
+      const { taskNoun } = getTaskProviderInfo();
       if (!binding) {
-        return `<button type="button" class="zt-trigger is-unbound" data-act="zt-open-picker" ${wsAttr} ${bAttr} ${wtAttr}><span class="zt-title">关联禅道任务</span><span class="zt-caret">${CHEVRON_DOWN_SVG}</span></button>`;
+        return `<button type="button" class="zt-trigger is-unbound" data-act="zt-open-picker" ${wsAttr} ${bAttr} ${wtAttr}><span class="zt-title">关联${escapeHtml(taskNoun)}</span><span class="zt-caret">${CHEVRON_DOWN_SVG}</span></button>`;
       }
       const isBug = binding.type === 'bug';
-      const idLabel = isBug ? `Bug #${binding.id}` : `#${binding.id}`;
+      const idLabel = formatTaskDisplayId(binding);
       const statusCls = binding.status ? ` st-${escapeHtml(binding.status)}` : '';
       const statusHtml = binding.statusLabel
         ? `<span class="zt-status${statusCls}">${escapeHtml(binding.statusLabel)}</span>`
         : '';
+      const detailBtn = `<button type="button" class="zt-open-btn" data-act="zt-preview-detail" data-zt-id="${escapeHtml(String(binding.id || ''))}" data-zt-type="${escapeHtml(isBug ? 'bug' : 'task')}" data-zt-code="${escapeHtml(String(binding.code || ''))}" data-zt-display-id="${escapeHtml(idLabel)}" data-zt-title="${escapeHtml(String(binding.title || ''))}" data-zt-story="${escapeHtml(String(binding.story || ''))}" data-zt-story-code="${escapeHtml(String(binding.storyCode || ''))}" data-zt-status="${escapeHtml(String(binding.status || ''))}" data-zt-status-label="${escapeHtml(String(binding.statusLabel || ''))}" data-zt-url="${escapeHtml(String(binding.url || ''))}" data-tip="查看 ${escapeHtml(idLabel)} 完整任务与需求明细"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5h5.5L13 6v7.5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1z"/><path d="M9.5 2.5V6H13"/><path d="M5.5 9h5M5.5 11.5h3.5"/></svg></button>`;
       const openBtn = binding.url
-        ? `<button type="button" class="zt-open-btn" data-act="zt-open-url" data-url="${escapeHtml(binding.url)}" data-tip="在浏览器打开禅道 #${escapeHtml(String(binding.id))}">↗</button>`
+        ? `<button type="button" class="zt-open-btn" data-act="zt-open-url" data-url="${escapeHtml(binding.url)}" data-tip="在浏览器打开研发协作平台 ${escapeHtml(idLabel)}">↗</button>`
         : '';
       return `<div class="zt-bound-group">
         <button type="button" class="zt-trigger is-bound${isBug ? ' is-bug' : ''}" data-act="zt-open-picker" ${wsAttr} ${bAttr} ${wtAttr}>
+          ${isBug && !idLabel.startsWith('Bug') ? '<span class="zt-kind-tag is-bug">Bug</span>' : ''}
           <span class="zt-id-tag">${escapeHtml(idLabel)}</span>
           <span class="zt-title">${escapeHtml(binding.title || idLabel)}</span>
           ${statusHtml}
           <span class="zt-caret">${CHEVRON_DOWN_SVG}</span>
         </button>
+        ${detailBtn}
         ${openBtn}
       </div>`;
     }
@@ -10083,6 +10570,21 @@
           });
           return;
         }
+        if (act === 'zt-preview-detail') {
+          window.__gbOpenTaskDetail?.({
+            id: btn.dataset.ztId || '',
+            type: btn.dataset.ztType === 'bug' ? 'bug' : 'task',
+            code: btn.dataset.ztCode || '',
+            displayId: btn.dataset.ztDisplayId || '',
+            title: btn.dataset.ztTitle || '',
+            story: btn.dataset.ztStory || '',
+            storyCode: btn.dataset.ztStoryCode || '',
+            status: btn.dataset.ztStatus || '',
+            statusLabel: btn.dataset.ztStatusLabel || '',
+            url: btn.dataset.ztUrl || '',
+          });
+          return;
+        }
         if (act === 'zt-open-url') {
           const url = btn.dataset.url || '';
           if (url) apiPost('/api/open-url', { url }).catch(() => {});
@@ -10133,12 +10635,13 @@
         if (act === 'wt-new-session') {
           const wtPath = btn.dataset.wtPath || '';
           const wtBranch = btn.dataset.branch || '';
-          const ztId = Number(btn.dataset.ztId || 0) || 0;
-          if (ztId > 0 && window.__gbShowSessionPicker) {
+          const ztId = String(btn.dataset.ztId || '').trim();
+          if (ztId && window.__gbShowSessionPicker) {
             window.__gbShowSessionPicker(btn, {
               wtPath,
               branch: wtBranch,
               ztId,
+              ztDisplayId: btn.dataset.ztDisplayId || '',
               ztType: btn.dataset.ztType || 'task',
               ztTitle: btn.dataset.ztTitle || '',
             });
@@ -10710,14 +11213,14 @@
       if (!item || !item.id) return false;
       const type = String(item.type || item.itemType || 'task').toLowerCase() === 'bug' ? 'bug' : 'task';
       const st = String(item.status || '').trim().toLowerCase();
-      return type === 'bug' ? st === 'active' : (st === 'doing' || st === 'wait');
+      return type === 'bug' ? st === 'active' : (st === 'doing' || st === 'wait' || st === 'pause');
     }
 
     function renderNewSessionBtnHtml(wtPath, branch, ztBind) {
       const eligible = isZentaoPlanEligible(ztBind);
       if (eligible) {
-        const idTag = ztBind.type === 'bug' ? `Bug #${ztBind.id}` : `#${ztBind.id}`;
-        return `<button class="btn btn-sm" data-act="wt-new-session" data-wt-path="${escapeHtml(wtPath)}" data-branch="${escapeHtml(branch || '')}" data-zt-id="${escapeHtml(String(ztBind.id))}" data-zt-type="${escapeHtml(ztBind.type || 'task')}" data-zt-title="${escapeHtml(ztBind.title || '')}" data-tip="选择新建空白会话，或带入禅道 ${escapeHtml(idTag)} 立即触发任务计划" style="display:inline-flex;align-items:center;gap:3px">+会话 <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 6 8 10 12 6"/></svg></button>`;
+        const idTag = formatTaskDisplayId(ztBind);
+        return `<button class="btn btn-sm" data-act="wt-new-session" data-wt-path="${escapeHtml(wtPath)}" data-branch="${escapeHtml(branch || '')}" data-zt-id="${escapeHtml(String(ztBind.id))}" data-zt-display-id="${escapeHtml(idTag)}" data-zt-type="${escapeHtml(ztBind.type || 'task')}" data-zt-title="${escapeHtml(ztBind.title || '')}" data-tip="选择新建空白会话，或带入任务 ${escapeHtml(idTag)} 立即触发任务计划" style="display:inline-flex;align-items:center;gap:3px">+会话 <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 6 8 10 12 6"/></svg></button>`;
       }
       return `<button class="btn btn-sm" data-act="wt-new-session" data-wt-path="${escapeHtml(wtPath)}" data-branch="${escapeHtml(branch || '')}" data-tip="为该工作树新建一个 Antigravity 会话窗口">+会话</button>`;
     }
@@ -10767,6 +11270,7 @@
       const btn = $('wtZentaoTrigger');
       const lbl = $('wtZentaoLabel');
       const clr = $('wtZentaoClear');
+      const titleEl = $('wtZentaoFieldTitle');
       if (!row || !btn || !lbl || !clr) return;
       const show = Boolean(state.repo?.zentaoAvailable && state.wtMode !== 'detach');
       row.classList.toggle('hidden', !show);
@@ -10774,17 +11278,20 @@
         syncWtClearBtns();
         return;
       }
+      const { taskNoun } = getTaskProviderInfo();
+      if (titleEl) titleEl.textContent = `关联${taskNoun}（可选）`;
       const it = state.wtZentaoItem;
       if (!it) {
         btn.classList.add('is-empty');
-        lbl.innerHTML = '选择要绑定的禅道任务（留空不绑定）';
+        lbl.innerHTML = `选择要绑定的${escapeHtml(taskNoun)}（留空不绑定）`;
         clr.classList.add('hidden');
       } else {
         const isBug = it.type === 'bug';
-        const idText = isBug ? `Bug #${it.id}` : `#${it.id}`;
+        const idText = formatTaskDisplayId(it);
         const statusCls = it.status ? ` st-${escapeHtml(it.status)}` : '';
         btn.classList.remove('is-empty');
-        lbl.innerHTML = `<span class="zt-id-tag" style="${isBug ? 'color:color-mix(in srgb, var(--gb-red) 82%, var(--gb-fg))' : ''}">${escapeHtml(idText)}</span><span class="zt-title">${escapeHtml(it.title || idText)}</span>${it.statusLabel ? `<span class="zt-status${statusCls}">${escapeHtml(it.statusLabel)}</span>` : ''}`;
+        const bugBadge = isBug && !idText.startsWith('Bug') ? '<span class="zt-kind-tag is-bug">Bug</span>' : '';
+        lbl.innerHTML = `${bugBadge}<span class="zt-id-tag" style="${isBug ? 'color:color-mix(in srgb, var(--gb-red) 82%, var(--gb-fg))' : ''}">${escapeHtml(idText)}</span><span class="zt-title">${escapeHtml(it.title || idText)}</span>${it.statusLabel ? `<span class="zt-status${statusCls}">${escapeHtml(it.statusLabel)}</span>` : ''}`;
         clr.classList.remove('hidden');
       }
       syncWtClearBtns();
@@ -10904,7 +11411,7 @@
         workspace: state.activeWorkspace,
         selectMode: true,
         selectedItem: state.wtZentaoItem,
-        hintLabel: '为新建工作树选择禅道任务',
+        hintLabel: `为新建工作树选择${getTaskProviderInfo().taskNoun}`,
         onSelect(item) {
           state.wtZentaoItem = item || null;
           renderWtZentaoField();
@@ -11363,7 +11870,8 @@
           const folderLabel = isMacPlatform() ? '在访达中显示' : (isWinPlatform() ? '在资源管理器打开' : '打开目录');
           if (state.repo?.zentaoAvailable && branch) {
             const curZt = getZentaoBindingForBranch(state.repo, branch);
-            rows.push(`<button class="ctx-item primary" data-act="zt-open-picker" ${wsAttr} ${bAttr} data-wt-path="${escapeHtml(wtPath)}"><span class="ctx-item-left">${menuIcons.branch}<span>${curZt ? `切换禅道任务 (#${curZt.id})` : '绑定禅道任务'}</span></span><span class="ctx-sub">禅道</span></button>`);
+            const curTag = curZt ? formatTaskDisplayId(curZt) : '';
+            rows.push(`<button class="ctx-item primary" data-act="zt-open-picker" ${wsAttr} ${bAttr} data-wt-path="${escapeHtml(wtPath)}"><span class="ctx-item-left">${menuIcons.branch}<span>${curZt ? `切换研发任务 (${escapeHtml(curTag)})` : '绑定研发任务'}</span></span><span class="ctx-sub">任务</span></button>`);
           }
           rows.push(`<button class="ctx-item" data-act="copy-branch" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.copy}<span>复制分支名</span></span><span class="ctx-sub">复制</span></button>`);
           rows.push(`<button class="ctx-item" data-act="branch-from" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.branch}<span>基于此新建分支</span></span><span class="ctx-sub">+分支</span></button>`);
@@ -11383,7 +11891,8 @@
           const needsPush = !isProtected && (ahead > 0 || !upstream || gone);
           if (state.repo?.zentaoAvailable && branch) {
             const curZt = getZentaoBindingForBranch(state.repo, branch);
-            rows.push(`<button class="ctx-item primary" data-act="zt-open-picker" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.branch}<span>${curZt ? `切换禅道任务 (#${curZt.id})` : '绑定禅道任务'}</span></span><span class="ctx-sub">禅道</span></button>`);
+            const curTag = curZt ? formatTaskDisplayId(curZt) : '';
+            rows.push(`<button class="ctx-item primary" data-act="zt-open-picker" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.branch}<span>${curZt ? `切换研发任务 (${escapeHtml(curTag)})` : '绑定研发任务'}</span></span><span class="ctx-sub">任务</span></button>`);
           }
           rows.push(`<button class="ctx-item" data-act="copy-branch" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.copy}<span>复制分支名</span></span><span class="ctx-sub">复制</span></button>`);
           rows.push(`<button class="ctx-item" data-act="wt-from-local" ${wsAttr} ${bAttr}><span class="ctx-item-left">${menuIcons.tree}<span>基于此新建工作树</span></span><span class="ctx-sub">+树</span></button>`);
@@ -11795,7 +12304,7 @@
         }
         activeBtn = anchorEl;
         activeCtx = ctx;
-        const idTag = ctx.ztType === 'bug' ? `Bug #${ctx.ztId}` : `#${ctx.ztId}`;
+        const idTag = ctx.ztDisplayId || (ctx.ztType === 'bug' ? `Bug #${ctx.ztId}` : `#${ctx.ztId}`);
         sessMenu.innerHTML = `
           <button type="button" class="ctx-item" data-sess-mode="blank">
             <span>新建空白会话</span>
@@ -11854,18 +12363,18 @@
       picker.innerHTML = `
         <div class="zt-picker-head">
           <div class="zt-picker-branch" id="ztPickerBranch"></div>
-          <button type="button" class="btn btn-xs" id="ztPickerRefresh" data-zt-refresh="1" title="从禅道重新拉取最新任务列表">↻ 刷新</button>
+          <button type="button" class="btn btn-xs" id="ztPickerRefresh" data-zt-refresh="1" title="重新拉取最新任务列表">↻ 刷新</button>
         </div>
         <div class="zt-picker-controls">
           <div class="input-clear-wrap">
-            <input class="zt-picker-search" id="ztPickerSearch" type="text" placeholder="搜索任务 ID、标题或需求号…" autocomplete="off" />
+            <input class="zt-picker-search" id="ztPickerSearch" type="text" placeholder="搜索任务编号 / ID、标题或需求号…" autocomplete="off" />
             <button type="button" class="input-clear-btn hidden" id="ztPickerSearchClear" aria-label="清空搜索内容">×</button>
           </div>
           <div class="zt-picker-tabs" id="ztPickerTabs">
             <button type="button" class="zt-scope-chip active" data-zt-scope="assigned">指派给我</button>
-            <button type="button" class="zt-scope-chip" data-zt-scope="all">全部</button>
+            <button type="button" class="zt-scope-chip" data-zt-scope="all">全部需求</button>
             <button type="button" class="zt-scope-chip" data-zt-scope="finished">已完成</button>
-            <button type="button" class="zt-scope-chip" data-zt-scope="bug">Bug</button>
+            <button type="button" class="zt-scope-chip" data-zt-scope="bug">缺陷/Bug</button>
           </div>
         </div>
         <div class="zt-picker-warn hidden" id="ztPickerWarn"></div>
@@ -11896,6 +12405,14 @@
       let itemsCache = [];
       let finishedMeta = { loadedPages: 0, pageTotal: 0, total: 0, hasMore: false };
       let loadedAt = 0;
+      let loadedProvider = '';
+
+      window.__gbResetTaskPickerCache = () => {
+        itemsCache = [];
+        loadedAt = 0;
+        loadedProvider = '';
+        warning = '';
+      };
 
       searchInput.addEventListener('compositionstart', () => {
         isComposing = true;
@@ -11973,10 +12490,16 @@
       function renderPicker(reposition = true) {
         if (!ctx) return;
         const curBind = getCurrentBinding();
+        const { isDc, taskNoun, sourceName } = getTaskProviderInfo();
         const branchNums = extractBranchNumbers(ctx.branch);
+        const branchLower = String(ctx.branch || '').toLowerCase();
         const q = query.trim().toLowerCase();
+        const rawQ = query.trim();
         const pureNumMatch = q.replace(/^#/, '').match(/^(\d{2,8})$/);
         const pureNum = pureNumMatch ? Number(pureNumMatch[1]) : 0;
+        const dcLookupCandidate = isDc && (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawQ) || /^[a-z0-9]{1,12}(?:-[a-z0-9]{1,12}){1,4}$/i.test(rawQ))
+          ? rawQ
+          : '';
 
         branchEl.title = ctx.hintLabel || ctx.branch;
         branchEl.innerHTML = ctx.hintLabel
@@ -11985,8 +12508,20 @@
         refreshBtn.disabled = loading || busy;
         refreshBtn.innerHTML = loading ? '<span class="zt-spin"></span> 刷新中…' : '↻ 刷新';
 
+        const cntAssigned = itemsCache.filter((it) => it.type !== 'bug' && it.scopeTag === 'assigned').length;
+        const cntAllTasks = itemsCache.filter((it) => it.type !== 'bug').length;
+        const cntFinished = itemsCache.filter((it) => it.type !== 'bug' && (it.scopeTag === 'finished' || ['done', 'resolved', 'closed'].includes(it.status))).length;
+        const cntBugs = itemsCache.filter((it) => it.type === 'bug').length;
+        const tabLabels = {
+          assigned: `指派给我${itemsCache.length ? `<span class="zt-tab-cnt">(${cntAssigned})</span>` : ''}`,
+          all: `全部需求${itemsCache.length ? `<span class="zt-tab-cnt">(${cntAllTasks})</span>` : ''}`,
+          finished: `已完成${itemsCache.length ? `<span class="zt-tab-cnt">(${cntFinished})</span>` : ''}`,
+          bug: `缺陷/Bug${itemsCache.length ? `<span class="zt-tab-cnt">(${cntBugs})</span>` : ''}`,
+        };
         tabsEl.querySelectorAll('[data-zt-scope]').forEach((btn) => {
-          btn.classList.toggle('active', btn.dataset.ztScope === scope);
+          const s = btn.dataset.ztScope || '';
+          btn.classList.toggle('active', s === scope);
+          if (tabLabels[s]) btn.innerHTML = tabLabels[s];
         });
 
         if (warning) {
@@ -11997,64 +12532,105 @@
           warnEl.classList.add('hidden');
         }
 
+        const matchQuery = (it) => {
+          if (!q) return true;
+          const hay = `${it.id} ${it.code || ''} ${it.displayId || ''} #${it.id} ${it.title || ''} ${it.story || ''} ${it.storyCode || ''} #${it.story || ''} ${it.projectName || ''} ${it.assigneeName || ''} ${it.statusLabel || ''} ${it.boundBranch || ''}`.toLowerCase();
+          return hay.includes(q);
+        };
+
         const filtered = itemsCache
           .filter((it) => {
+            // 需求任务与缺陷/Bug 严格分离，不混在一起
+            if (scope === 'bug') return it.type === 'bug';
+            if (it.type === 'bug') return false;
             if (scope === 'assigned') return it.scopeTag === 'assigned';
             if (scope === 'finished') return it.scopeTag === 'finished' || ['done', 'resolved', 'closed'].includes(it.status);
-            if (scope === 'bug') return it.type === 'bug';
             return true;
           })
-          .filter((it) => {
-            if (!q) return true;
-            const hay = `${it.id} #${it.id} ${it.title || ''} ${it.story || ''} #${it.story || ''} ${it.statusLabel || ''} ${it.boundBranch || ''}`.toLowerCase();
-            return hay.includes(q);
-          })
+          .filter(matchQuery)
           .map((it) => {
             const isCur = Boolean(curBind && curBind.key === it.key);
-            const isRec = !isCur && (branchNums.has(Number(it.id)) || (it.story > 0 && branchNums.has(Number(it.story))));
+            const codeMatch = Boolean(
+              (it.code && branchLower.includes(String(it.code).toLowerCase()))
+              || (it.storyCode && branchLower.includes(String(it.storyCode).toLowerCase()))
+            );
+            const numMatch = branchNums.has(Number(it.id)) || (Number(it.story) > 0 && branchNums.has(Number(it.story)));
+            const isRec = !isCur && (codeMatch || numMatch);
             return { it, isCur, isRec };
           })
           .sort((a, b) => {
             if (a.isCur !== b.isCur) return a.isCur ? -1 : 1;
             if (a.isRec !== b.isRec) return a.isRec ? -1 : 1;
+            if (scope === 'bug') {
+              const aAct = a.it.status === 'active' ? 1 : 0;
+              const bAct = b.it.status === 'active' ? 1 : 0;
+              if (aAct !== bAct) return bAct - aAct;
+            }
             return 0;
           });
 
-        const hasExactId = pureNum > 0 && filtered.some(({ it }) => Number(it.id) === pureNum);
+        const otherTypeScope = scope === 'bug' ? 'all' : 'bug';
+        const otherTypeHits = q
+          ? itemsCache.filter((it) => (scope === 'bug' ? it.type !== 'bug' : it.type === 'bug') && matchQuery(it)).length
+          : 0;
+        const selfAssigneeId = state.repo?.taskSource?.assigneeId || '';
+
+        const hasExactId = isDc
+          ? Boolean(dcLookupCandidate && filtered.some(({ it }) => (
+            String(it.id).toLowerCase() === dcLookupCandidate.toLowerCase()
+            || String(it.code || '').toLowerCase() === dcLookupCandidate.toLowerCase()
+          )))
+          : Boolean(pureNum > 0 && filtered.some(({ it }) => Number(it.id) === pureNum));
 
         let listHtml = '';
         if (loading && !itemsCache.length) {
-          listHtml = '<div class="zt-picker-empty"><span class="zt-spin" style="margin-right:6px"></span>正在加载禅道任务列表…</div>';
+          listHtml = `<div class="zt-picker-empty"><span class="zt-spin" style="margin-right:6px"></span>正在加载${escapeHtml(taskNoun)}列表…</div>`;
         } else if (!filtered.length) {
-          listHtml = `<div class="zt-picker-empty">${q ? '没有匹配的禅道任务' : '暂无可选禅道任务，可点右上角刷新或直接输入任务 ID 查询'}</div>`;
+          const emptyKind = scope === 'bug' ? '缺陷/Bug' : taskNoun;
+          listHtml = `<div class="zt-picker-empty">${q ? `没有匹配的${escapeHtml(emptyKind)}` : `暂无可选${escapeHtml(emptyKind)}，可点右上角「↻ 刷新」重试`}</div>`;
         } else {
           listHtml = filtered.map(({ it, isCur, isRec }) => {
             const isBug = it.type === 'bug';
-            const idText = isBug ? `Bug #${it.id}` : `#${it.id}`;
+            const idText = formatTaskDisplayId(it);
             const statusCls = it.status ? ` st-${escapeHtml(it.status)}` : '';
+            const storyTag = it.storyCode ? `需求 ${it.storyCode}` : (it.story ? `需求 #${it.story}` : '');
+            const showAssignee = Boolean(it.assigneeName && (!selfAssigneeId || it.assigneeId !== selfAssigneeId));
             const otherBound = !isCur && it.boundBranch && it.boundBranch !== ctx.branch ? it.boundBranch : '';
             const isBusyRow = busy && busyTarget === `pick:${it.key}`;
-            return `<button type="button" class="zt-opt${isCur ? ' is-selected' : ''}${isBug ? ' is-bug' : ''}${isBusyRow ? ' is-busy' : ''}" data-zt-pick="${escapeHtml(it.key)}" ${busy ? 'disabled' : ''}>
+            return `<div role="button" tabindex="${busy ? '-1' : '0'}" class="zt-opt${isCur ? ' is-selected' : ''}${isBug ? ' is-bug' : ''}${isBusyRow ? ' is-busy' : ''}${busy && !isBusyRow ? ' is-disabled' : ''}" data-zt-pick="${escapeHtml(it.key)}">
               <div class="zt-opt-top">
+                <span class="zt-kind-tag ${isBug ? 'is-bug' : 'is-task'}">${isBug ? 'Bug' : '需求'}</span>
                 <span class="zt-opt-id">${escapeHtml(idText)}</span>
                 ${it.statusLabel ? `<span class="zt-status${statusCls}">${escapeHtml(it.statusLabel)}</span>` : ''}
-                ${it.story ? `<span class="zt-opt-meta">需求 #${escapeHtml(String(it.story))}</span>` : ''}
+                ${storyTag ? `<span class="zt-opt-meta">${escapeHtml(storyTag)}</span>` : ''}
+                ${it.projectName ? `<span class="zt-opt-meta">${escapeHtml(it.projectName)}</span>` : ''}
+                ${showAssignee ? `<span class="zt-opt-meta">${escapeHtml(it.assigneeName)}</span>` : ''}
                 ${isCur && !isBusyRow ? '<span class="zt-opt-meta is-cur">✓ 当前已绑</span>' : ''}
                 ${isRec && !isBusyRow ? '<span class="zt-opt-meta is-rec">推荐匹配</span>' : ''}
                 ${otherBound && !isBusyRow ? `<span class="zt-opt-meta" title="已绑定分支 ${escapeHtml(otherBound)}">已绑: ${escapeHtml(otherBound)}</span>` : ''}
-                ${isBusyRow ? '<span class="zt-opt-busy-tag"><span class="zt-spin"></span>绑定中…</span>' : ''}
+                ${isBusyRow
+                  ? '<span class="zt-opt-busy-tag"><span class="zt-spin"></span>绑定中…</span>'
+                  : `<button type="button" class="zt-opt-preview-btn" data-zt-preview="${escapeHtml(it.key)}" ${busy ? 'disabled' : ''}>明细</button>`}
               </div>
               <div class="zt-opt-title">${escapeHtml(it.title || idText)}</div>
-            </button>`;
+            </div>`;
           }).join('');
         }
+        if (otherTypeHits > 0 && !filtered.length) {
+          const otherLabel = otherTypeScope === 'bug' ? '缺陷/Bug' : '全部需求';
+          listHtml += `<div class="zt-lookup-row">
+            <button type="button" class="btn btn-sm" data-zt-scope="${otherTypeScope}">在「${otherLabel}」中找到 ${otherTypeHits} 条匹配，点击切换</button>
+          </div>`;
+        }
 
-        if (pureNum > 0 && !hasExactId) {
+        const lookupId = isDc ? dcLookupCandidate : (pureNum > 0 ? String(pureNum) : '');
+        if (lookupId && !hasExactId) {
           const isTaskBusy = busy && busyTarget === 'lookup:task';
           const isBugBusy = busy && busyTarget === 'lookup:bug';
+          const dispLookup = isDc ? lookupId : `#${lookupId}`;
           listHtml += `<div class="zt-lookup-row">
-            <button type="button" class="btn btn-sm btn-primary" data-zt-lookup-type="task" data-zt-lookup-id="${pureNum}" ${busy ? 'disabled' : ''}>${isTaskBusy ? '<span class="zt-spin"></span> 正在查询绑定…' : `查询并绑定任务 #${pureNum}`}</button>
-            <button type="button" class="btn btn-sm" data-zt-lookup-type="bug" data-zt-lookup-id="${pureNum}" ${busy ? 'disabled' : ''}>${isBugBusy ? '<span class="zt-spin"></span> 查询中…' : `Bug #${pureNum}`}</button>
+            <button type="button" class="btn btn-sm btn-primary" data-zt-lookup-type="task" data-zt-lookup-id="${escapeHtml(lookupId)}" ${busy ? 'disabled' : ''}>${isTaskBusy ? '<span class="zt-spin"></span> 正在查询绑定…' : `查询并绑定任务 ${escapeHtml(dispLookup)}`}</button>
+            <button type="button" class="btn btn-sm" data-zt-lookup-type="bug" data-zt-lookup-id="${escapeHtml(lookupId)}" ${busy ? 'disabled' : ''}>${isBugBusy ? '<span class="zt-spin"></span> 查询中…' : `缺陷/Bug ${escapeHtml(dispLookup)}`}</button>
           </div>`;
         }
         if (finishedMeta?.hasMore && (scope === 'all' || scope === 'finished')) {
@@ -12069,8 +12645,9 @@
         if (curBind) {
           const isUnbindBusy = busy && busyTarget === 'unbind';
           const clearLabel = ctx.selectMode ? '清空选择' : (isUnbindBusy ? '<span class="zt-spin"></span> 解绑中…' : '解除绑定');
+          const openLabel = curBind.provider === 'devcollab' ? '打开平台页面 ↗' : `打开${sourceName}页面 ↗`;
           footEl.innerHTML = `
-            ${curBind.url ? `<button type="button" class="btn btn-xs" data-zt-foot="open" data-url="${escapeHtml(curBind.url)}" ${busy ? 'disabled' : ''}>打开禅道页面 ↗</button>` : '<span></span>'}
+            ${curBind.url ? `<button type="button" class="btn btn-xs" data-zt-foot="open" data-url="${escapeHtml(curBind.url)}" ${busy ? 'disabled' : ''}>${escapeHtml(openLabel)}</button>` : '<span></span>'}
             <button type="button" class="btn btn-xs btn-danger" data-zt-foot="unbind" ${busy ? 'disabled' : ''}>${clearLabel}</button>
           `;
           footEl.classList.remove('hidden');
@@ -12083,7 +12660,8 @@
       }
 
       async function loadTasks(forceRefresh = false, loadMoreFinished = false) {
-        if (!forceRefresh && !loadMoreFinished && itemsCache.length > 0 && Date.now() - loadedAt < 120000) {
+        const curProvider = state.repo?.taskSource?.activeProvider || '';
+        if (!forceRefresh && !loadMoreFinished && loadedProvider === curProvider && itemsCache.length > 0 && Date.now() - loadedAt < 60000) {
           return;
         }
         if (loadMoreFinished) {
@@ -12102,16 +12680,17 @@
           if (res?.ok) {
             itemsCache = Array.isArray(res.items) ? res.items : [];
             warning = res.warning || '';
+            loadedProvider = res.provider || curProvider;
             if (res.finishedMeta) finishedMeta = res.finishedMeta;
             loadedAt = Date.now();
             if (res.bindings && state.repo) {
               state.repo.zentaoBindings = res.bindings;
             }
           } else {
-            warning = res?.error || '加载禅道任务失败';
+            warning = res?.error || '加载任务失败';
           }
         } catch (err) {
-          warning = err?.message || '加载禅道任务失败';
+          warning = err?.message || '加载任务失败';
         } finally {
           loading = false;
           loadingMore = false;
@@ -12138,7 +12717,7 @@
             item,
           });
           if (!res?.ok) {
-            showToast(res?.error || '绑定禅道任务失败', 'err');
+            showToast(res?.error || '绑定任务失败', 'err');
             return;
           }
           if (res.state) {
@@ -12158,7 +12737,7 @@
           render();
           return;
         } catch (err) {
-          showToast(err?.message || '绑定禅道任务失败', 'err');
+          showToast(err?.message || '绑定任务失败', 'err');
         } finally {
           busy = false;
           busyTarget = '';
@@ -12215,8 +12794,17 @@
           await loadTasks(false, true);
           return;
         }
+        const previewBtn = e.target.closest('[data-zt-preview]');
+        if (previewBtn) {
+          e.stopPropagation();
+          const key = previewBtn.dataset.ztPreview || '';
+          const found = itemsCache.find((it) => it.key === key);
+          if (found) window.__gbOpenTaskDetail?.(found);
+          return;
+        }
         const pickBtn = e.target.closest('[data-zt-pick]');
         if (pickBtn) {
+          if (busy) return;
           const key = pickBtn.dataset.ztPick || '';
           const found = itemsCache.find((it) => it.key === key);
           if (found) await bindItem(found);
@@ -12224,7 +12812,7 @@
         }
         const lookupBtn = e.target.closest('[data-zt-lookup-id]');
         if (lookupBtn) {
-          const id = Number(lookupBtn.dataset.ztLookupId);
+          const id = String(lookupBtn.dataset.ztLookupId || '').trim();
           const type = lookupBtn.dataset.ztLookupType === 'bug' ? 'bug' : 'task';
           if (!id || busy) return;
           const tag = `lookup:${type}`;
@@ -12234,7 +12822,7 @@
           try {
             const res = await apiPost('/api/zentao/lookup', { id, type });
             if (!res?.ok || !res.item) {
-              showToast(res?.error || `未找到 #${id}`, 'err');
+              showToast(res?.error || `未找到 ${id}`, 'err');
               busy = false;
               busyTarget = '';
               renderPicker(false);
@@ -12245,7 +12833,7 @@
           } catch (err) {
             busy = false;
             busyTarget = '';
-            showToast(err?.message || '查询禅道失败', 'err');
+            showToast(err?.message || '查询任务失败', 'err');
             renderPicker(false);
           }
           return;
@@ -12263,6 +12851,15 @@
         }
       });
 
+      picker.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        if (e.target.closest('[data-zt-preview]')) return;
+        const pickEl = e.target.closest('[data-zt-pick]');
+        if (!pickEl || busy) return;
+        e.preventDefault();
+        pickEl.click();
+      });
+
       $('currentZentaoRow')?.addEventListener('click', (e) => {
         const btn = e.target.closest('button[data-act]');
         if (!btn) return;
@@ -12274,6 +12871,19 @@
             worktreePath: btn.dataset.wtPath || state.repo?.repoRoot || '',
             workspace: btn.dataset.workspace || state.activeWorkspace,
           });
+        } else if (act === 'zt-preview-detail') {
+          window.__gbOpenTaskDetail?.({
+            id: btn.dataset.ztId || '',
+            type: btn.dataset.ztType === 'bug' ? 'bug' : 'task',
+            code: btn.dataset.ztCode || '',
+            displayId: btn.dataset.ztDisplayId || '',
+            title: btn.dataset.ztTitle || '',
+            story: btn.dataset.ztStory || '',
+            storyCode: btn.dataset.ztStoryCode || '',
+            status: btn.dataset.ztStatus || '',
+            statusLabel: btn.dataset.ztStatusLabel || '',
+            url: btn.dataset.ztUrl || '',
+          });
         } else if (act === 'zt-open-url') {
           const url = btn.dataset.url || '';
           if (url) apiPost('/api/open-url', { url }).catch(() => {});
@@ -12281,12 +12891,21 @@
       });
 
       document.addEventListener('mousedown', (e) => {
-        if (!busy && !picker.classList.contains('hidden') && !picker.contains(e.target) && !e.target.closest('[data-act="zt-open-picker"]') && !e.target.closest('#wtZentaoTrigger')) {
+        if (
+          !busy
+          && !picker.classList.contains('hidden')
+          && !picker.contains(e.target)
+          && !e.target.closest('#taskDetailModal')
+          && !e.target.closest('[data-act="zt-open-picker"]')
+          && !e.target.closest('#wtZentaoTrigger')
+        ) {
           hidePicker();
         }
       });
       document.addEventListener('keydown', (e) => {
         if (e.isComposing || e.keyCode === 229 || isComposing) return;
+        const tdModal = $('taskDetailModal');
+        if (tdModal && !tdModal.classList.contains('hidden')) return;
         if (!busy && e.key === 'Escape' && !picker.classList.contains('hidden')) hidePicker();
       });
       $('listContainer')?.addEventListener('scroll', () => {
@@ -12455,6 +13074,552 @@
           scrollTimers.delete(el);
           if (hovered !== el) el.classList.remove('sb-visible');
         }, 900));
+      }, true);
+    })();
+
+    // Task source configuration modal (DevCollab OpenAPI / ZenTao)
+    (function initTaskSourceModal() {
+      const modal = $('taskSourceModal');
+      if (!modal) return;
+      const tabsEl = $('tsProviderTabs');
+      const noneBox = $('tsNoneBox');
+      const dcBox = $('tsDevCollabBox');
+      const baseUrlEl = $('tsDcBaseUrl');
+      const tokenEl = $('tsDcToken');
+      const toggleVisBtn = $('btnToggleTsTokenVis');
+      const savedTokenHint = $('tsDcSavedTokenHint');
+      const assigneeSel = $('tsDcAssigneeSelect');
+      const testBtn = $('btnTestTaskSource');
+      const testStatusEl = $('tsTestStatus');
+      const projRow = $('tsDcProjectsRow');
+      const projListEl = $('tsDcProjectsList');
+      const clearProjBtn = $('btnClearTsProjects');
+      const saveBtn = $('btnSaveTaskSource');
+
+      let curProvider = 'none';
+      let hasSavedToken = false;
+      let loadedPeople = [];
+      let loadedProjects = [];
+      let selectedProjectIds = new Set();
+      let selectedAssigneeId = '';
+      let selectedAssigneeName = '';
+
+      function syncModalModeUi() {
+        tabsEl?.querySelectorAll('[data-ts-provider]').forEach((b) => {
+          b.classList.toggle('active', b.dataset.tsProvider === curProvider);
+        });
+        noneBox?.classList.toggle('open', curProvider === 'none');
+        dcBox?.classList.toggle('open', curProvider === 'devcollab');
+      }
+
+      function renderAssigneeSelect() {
+        if (!assigneeSel) return;
+        const opts = ['<option value="">请选择你的身份（仅拉取指派给我的任务）…</option>'];
+        const seen = new Set();
+        if (selectedAssigneeId && !loadedPeople.some((p) => p.id === selectedAssigneeId)) {
+          seen.add(selectedAssigneeId);
+          opts.push(`<option value="${escapeHtml(selectedAssigneeId)}">${escapeHtml(selectedAssigneeName || selectedAssigneeId)}（当前已选）</option>`);
+        }
+        for (const p of loadedPeople) {
+          if (!p?.id || seen.has(p.id)) continue;
+          seen.add(p.id);
+          const sub = p.username && p.username !== p.name ? ` (${p.username})` : '';
+          opts.push(`<option value="${escapeHtml(p.id)}">${escapeHtml(p.name + sub)}</option>`);
+        }
+        assigneeSel.innerHTML = opts.join('');
+        assigneeSel.value = selectedAssigneeId || '';
+      }
+
+      async function runTestAndLoad({ silent = false } = {}) {
+        const baseUrl = String(baseUrlEl?.value || '').trim();
+        const token = String(tokenEl?.value || '').trim();
+        if (!baseUrl) {
+          if (!silent) { showToast('请先填写平台地址', 'err'); baseUrlEl?.focus(); }
+          return false;
+        }
+        if (!token && !hasSavedToken) {
+          if (!silent) { showToast('请先填写个人访问令牌', 'err'); tokenEl?.focus(); }
+          return false;
+        }
+        if (testBtn) {
+          testBtn.disabled = true;
+          testBtn.dataset.prevTxt = testBtn.dataset.prevTxt || testBtn.textContent;
+          testBtn.textContent = '加载中…';
+        }
+        if (testStatusEl && !silent) {
+          testStatusEl.textContent = '正在校验令牌并拉取项目与人员列表…';
+          testStatusEl.style.color = '';
+        }
+        try {
+          const res = await apiPost('/api/task-source/test', {
+            baseUrl,
+            token,
+            projectIds: Array.from(selectedProjectIds),
+          });
+          if (!res?.ok) {
+            if (testStatusEl && !silent) {
+              testStatusEl.textContent = `❌ ${res?.error || '连接失败'}`;
+              testStatusEl.style.color = 'color-mix(in srgb, var(--gb-danger) 85%, var(--gb-fg))';
+            }
+            return false;
+          }
+          loadedProjects = Array.isArray(res.projects) ? res.projects : [];
+          loadedPeople = Array.isArray(res.people) ? res.people : [];
+          // 若尚未选身份但后端根据本机信息唯一命中当前用户，自动预选
+          let autoPicked = '';
+          if (!selectedAssigneeId && res.suggestedAssigneeId) {
+            selectedAssigneeId = res.suggestedAssigneeId;
+            selectedAssigneeName = res.suggestedAssigneeName || '';
+            autoPicked = selectedAssigneeName ? `，已自动预选「${selectedAssigneeName}」` : '';
+          }
+          renderAssigneeSelect();
+          renderProjectChips();
+          if (testStatusEl) {
+            testStatusEl.textContent = `✅ ${res.message || '连接成功'}（已加载 ${loadedPeople.length} 位成员${autoPicked}）`;
+            testStatusEl.style.color = 'color-mix(in srgb, var(--gb-green) 80%, var(--gb-fg))';
+          }
+          return true;
+        } catch (err) {
+          if (testStatusEl && !silent) {
+            testStatusEl.textContent = `❌ ${err?.message || '连接失败'}`;
+            testStatusEl.style.color = 'color-mix(in srgb, var(--gb-danger) 85%, var(--gb-fg))';
+          }
+          return false;
+        } finally {
+          if (testBtn) {
+            testBtn.disabled = false;
+            testBtn.textContent = testBtn.dataset.prevTxt || '测试连接并加载';
+          }
+        }
+      }
+
+      function renderProjectChips() {
+        if (!projRow || !projListEl) return;
+        if (!loadedProjects.length) {
+          projRow.classList.add('hidden');
+          projListEl.innerHTML = '';
+          return;
+        }
+        projRow.classList.remove('hidden');
+        projListEl.innerHTML = loadedProjects.map((p) => {
+          const active = selectedProjectIds.has(p.id);
+          return `<button type="button" class="ts-proj-chip${active ? ' active' : ''}" data-ts-proj-id="${escapeHtml(p.id)}">${escapeHtml(p.name)}${p.active === false ? ' (已归档)' : ''}</button>`;
+        }).join('');
+      }
+
+      async function openTaskSourceModal() {
+        if (testStatusEl) { testStatusEl.textContent = ''; testStatusEl.style.color = ''; }
+        if (tokenEl) { tokenEl.value = ''; tokenEl.type = 'password'; }
+        loadedPeople = [];
+        loadedProjects = [];
+        try {
+          const res = await apiGet('/api/task-source/config');
+          if (res?.ok) {
+            curProvider = res.provider === 'devcollab' ? 'devcollab' : 'none';
+            const dc = res.devcollab || {};
+            if (baseUrlEl) baseUrlEl.value = dc.baseUrl || '';
+            hasSavedToken = Boolean(dc.hasToken);
+            selectedAssigneeId = dc.assigneeId || '';
+            selectedAssigneeName = dc.assigneeName || '';
+            selectedProjectIds = new Set(Array.isArray(dc.projectIds) ? dc.projectIds : []);
+            if (savedTokenHint) {
+              if (hasSavedToken) {
+                savedTokenHint.textContent = `当前已保存令牌：${dc.tokenMasked || 'dcp_****'}（留空则保持不变）`;
+                savedTokenHint.classList.remove('hidden');
+              } else {
+                savedTokenHint.textContent = '';
+                savedTokenHint.classList.add('hidden');
+              }
+            }
+          }
+        } catch {}
+        renderAssigneeSelect();
+        renderProjectChips();
+        noneBox?.classList.add('gb-no-trans');
+        dcBox?.classList.add('gb-no-trans');
+        syncModalModeUi();
+        void modal.offsetWidth;
+        noneBox?.classList.remove('gb-no-trans');
+        dcBox?.classList.remove('gb-no-trans');
+        modal.classList.remove('hidden');
+        window.__gbSyncClearBtns?.(modal);
+        // 已保存过地址与令牌时，打开弹窗自动静默加载项目与成员列表
+        if ((baseUrlEl?.value || '').trim() && hasSavedToken) {
+          runTestAndLoad({ silent: true });
+        }
+      }
+
+      function closeTaskSourceModal() {
+        modal.classList.add('hidden');
+      }
+
+      window.__gbOpenTaskSourceModal = openTaskSourceModal;
+      $('btnTaskSource')?.addEventListener('click', openTaskSourceModal);
+      $('btnCloseTaskSource')?.addEventListener('click', closeTaskSourceModal);
+      $('btnCancelTaskSource')?.addEventListener('click', closeTaskSourceModal);
+      modal.addEventListener('mousedown', (e) => {
+        if (e.target === modal) closeTaskSourceModal();
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !modal.classList.contains('hidden')) closeTaskSourceModal();
+      });
+
+      tabsEl?.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-ts-provider]');
+        if (!btn) return;
+        curProvider = btn.dataset.tsProvider || 'none';
+        syncModalModeUi();
+      });
+
+      toggleVisBtn?.addEventListener('click', () => {
+        if (!tokenEl) return;
+        tokenEl.type = tokenEl.type === 'password' ? 'text' : 'password';
+      });
+
+      assigneeSel?.addEventListener('change', () => {
+        selectedAssigneeId = assigneeSel.value || '';
+        const matched = loadedPeople.find((p) => p.id === selectedAssigneeId);
+        selectedAssigneeName = matched ? matched.name : '';
+      });
+
+      projListEl?.addEventListener('click', (e) => {
+        const chip = e.target.closest('[data-ts-proj-id]');
+        if (!chip) return;
+        const pid = chip.dataset.tsProjId || '';
+        if (!pid) return;
+        if (selectedProjectIds.has(pid)) selectedProjectIds.delete(pid);
+        else selectedProjectIds.add(pid);
+        renderProjectChips();
+      });
+
+      clearProjBtn?.addEventListener('click', () => {
+        selectedProjectIds.clear();
+        renderProjectChips();
+      });
+
+      testBtn?.addEventListener('click', () => runTestAndLoad({ silent: false }));
+
+      saveBtn?.addEventListener('click', async () => {
+        const baseUrl = String(baseUrlEl?.value || '').trim();
+        const token = String(tokenEl?.value || '').trim();
+        if (curProvider === 'devcollab') {
+          if (!baseUrl) {
+            showToast('请填写研发协作平台地址', 'err');
+            baseUrlEl?.focus();
+            return;
+          }
+          if (!token && !hasSavedToken) {
+            showToast('请填写个人访问令牌', 'err');
+            tokenEl?.focus();
+            return;
+          }
+          if (!selectedAssigneeId) {
+            showToast('请先选择你的身份（仅拉取指派给你的任务）', 'err');
+            assigneeSel?.focus();
+            return;
+          }
+        }
+        saveBtn.disabled = true;
+        const prevTxt = saveBtn.textContent;
+        saveBtn.textContent = '保存中…';
+        try {
+          const res = await apiPost('/api/task-source/config', {
+            workspace: state.activeWorkspace,
+            provider: curProvider,
+            devcollab: {
+              baseUrl,
+              token,
+              assigneeId: selectedAssigneeId,
+              assigneeName: selectedAssigneeName,
+              projectIds: Array.from(selectedProjectIds),
+            },
+          });
+          if (!res?.ok) {
+            showToast(res?.error || '保存任务源配置失败', 'err');
+            return;
+          }
+          window.__gbResetTaskPickerCache?.();
+          if (res.state) {
+            state.repo = res.state;
+            state.etag = res.state.etag || '';
+          }
+          closeTaskSourceModal();
+          render();
+          showToast(res.message || '任务源配置已生效', 'ok');
+        } catch (err) {
+          showToast(err?.message || '保存任务源配置失败', 'err');
+        } finally {
+          saveBtn.disabled = false;
+          saveBtn.textContent = prevTxt;
+        }
+      });
+    })();
+
+    // Task detail preview modal
+    (function initTaskDetailModal() {
+      const modal = $('taskDetailModal');
+      if (!modal) return;
+      const headLeftEl = $('tdModalHeadLeft');
+      const titleEl = $('tdModalTitle');
+      const bodyEl = $('tdModalBody');
+      const btnRefresh = $('btnRefreshTaskDetail');
+      const btnOpenUrl = $('btnOpenTaskDetailUrl');
+      const btnClose = $('btnCloseTaskDetail');
+      const btnCloseFoot = $('btnCloseTaskDetailFoot');
+      const btnCopy = $('btnCopyTaskDetail');
+
+      const cache = new Map();
+      const CACHE_TTL_MS = 30 * 1000;
+      let activeItem = null;
+      let activeDetail = null;
+      let reqSeq = 0;
+
+      function closeModal() {
+        modal.classList.add('hidden');
+        activeItem = null;
+        activeDetail = null;
+      }
+
+      function renderHeader(item, detail) {
+        const d = detail || item || {};
+        const isBug = d.type === 'bug';
+        const disp = d.displayId || d.code || (d.id ? String(d.id).slice(0, 8) : '');
+        const stCls = d.status ? ` st-${escapeHtml(d.status)}` : '';
+        const tags = [
+          `<span class="zt-kind-tag ${isBug ? 'is-bug' : 'is-task'}">${isBug ? 'Bug' : '需求任务'}</span>`,
+          disp ? `<span class="td-head-code${isBug ? ' is-bug' : ''}">${escapeHtml(disp)}</span>` : '',
+          d.statusLabel ? `<span class="zt-status${stCls}">${escapeHtml(d.statusLabel)}</span>` : '',
+          d.priority ? `<span class="td-meta-chip">${escapeHtml(d.priority)}</span>` : '',
+          d.severity ? `<span class="td-meta-chip">${escapeHtml(d.severity)}</span>` : '',
+        ].filter(Boolean);
+        headLeftEl.innerHTML = tags.join('');
+        titleEl.textContent = d.title || disp || '任务明细';
+        const url = d.url || d.baseUrl || '';
+        if (url) {
+          btnOpenUrl.dataset.url = url;
+          btnOpenUrl.classList.remove('hidden');
+        } else {
+          btnOpenUrl.dataset.url = '';
+          btnOpenUrl.classList.add('hidden');
+        }
+      }
+
+      function renderDetailBody(d) {
+        const parts = [];
+        const metaChips = [];
+        const addChip = (k, v, isCode = false) => {
+          if (!v) return;
+          metaChips.push(`<span class="td-meta-chip"><span class="td-mk">${escapeHtml(k)}</span>${isCode ? `<code>${escapeHtml(v)}</code>` : `<span>${escapeHtml(v)}</span>`}</span>`);
+        };
+        if (d.requirement?.code || d.requirement?.title) {
+          addChip('关联需求', [d.requirement.code, d.requirement.title].filter(Boolean).join(' '));
+        }
+        if (d.startDate || d.endDate) addChip('排期', `${d.startDate || '?'} ~ ${d.endDate || '?'}`);
+        if (d.estimateHours) addChip('预估工时', `${d.estimateHours}h`);
+        if (d.baseBranch) addChip('基线分支', d.baseBranch, true);
+        if (d.environment) addChip('环境', d.environment);
+        if (d.assigneeName) addChip('负责人', d.assigneeName);
+        if (d.createdByName) addChip('创建人', d.createdByName);
+        if (d.resolution) addChip('解决状态', d.resolution);
+        if (metaChips.length) {
+          parts.push(`<div class="td-meta-grid">${metaChips.join('')}</div>`);
+        }
+
+        if (d.blockingReason) {
+          parts.push(`<div class="td-banner-warn"><strong>阻塞原因：</strong>${escapeHtml(d.blockingReason)}</div>`);
+        }
+
+        if (d.parent) {
+          const pHead = [d.parent.code, d.parent.title].filter(Boolean).join(' ');
+          parts.push(`<div class="td-section">
+            <div class="td-section-head"><span>父任务上下文</span>${d.parent.stateLabel ? `<span class="td-section-sub">${escapeHtml(d.parent.stateLabel)}</span>` : ''}</div>
+            <div class="td-pre"><strong>${escapeHtml(pHead)}</strong>${d.parent.description && d.parent.description !== d.description ? `\n${escapeHtml(d.parent.description)}` : ''}</div>
+          </div>`);
+        }
+
+        if (d.type === 'bug') {
+          const bugBlocks = [];
+          if (d.description) bugBlocks.push(`<div class="td-pre">${escapeHtml(d.description)}</div>`);
+          if (d.actualResult) bugBlocks.push(`<div class="td-subhead">实际结果</div><div class="td-pre">${escapeHtml(d.actualResult)}</div>`);
+          if (d.expectedResult) bugBlocks.push(`<div class="td-subhead">预期结果</div><div class="td-pre">${escapeHtml(d.expectedResult)}</div>`);
+          if (bugBlocks.length) {
+            parts.push(`<div class="td-section">
+              <div class="td-section-head"><span>缺陷详情与复现</span></div>
+              ${bugBlocks.join('')}
+            </div>`);
+          }
+        } else {
+          if (d.description) {
+            parts.push(`<div class="td-section">
+              <div class="td-section-head"><span>任务描述</span></div>
+              <div class="td-pre">${escapeHtml(d.description)}</div>
+            </div>`);
+          }
+          if (d.acceptance) {
+            parts.push(`<div class="td-section">
+              <div class="td-section-head"><span>任务验收标准</span></div>
+              <div class="td-pre">${escapeHtml(d.acceptance)}</div>
+            </div>`);
+          }
+          if (Array.isArray(d.children) && d.children.length) {
+            parts.push(`<div class="td-section">
+              <div class="td-section-head"><span>子任务清单</span><span class="td-section-sub">${d.children.length} 项</span></div>
+              <div class="td-children">
+                ${d.children.map((ch) => `<div class="td-child-row">
+                  ${ch.code ? `<span class="td-child-code">${escapeHtml(ch.code)}</span>` : ''}
+                  <span style="flex:1;min-width:0">${escapeHtml(ch.title)}</span>
+                  ${ch.stateLabel ? `<span class="td-section-sub">${escapeHtml(ch.stateLabel)}</span>` : ''}
+                </div>`).join('')}
+              </div>
+            </div>`);
+          }
+        }
+
+        if (d.requirement?.sections?.length) {
+          parts.push(`<div class="td-section">
+            <div class="td-section-head">
+              <span>关联需求正文</span>
+              ${d.requirement.code ? `<span class="td-section-sub">${escapeHtml(d.requirement.code)}</span>` : ''}
+            </div>
+            ${d.requirement.sections.map((sec) => `
+              <div class="td-subhead">${escapeHtml(sec.heading)}</div>
+              <div class="td-pre">${escapeHtml(sec.body)}</div>
+            `).join('')}
+          </div>`);
+        }
+
+        if (d.pool && (d.pool.description || d.pool.acceptance || d.pool.analyses?.length)) {
+          const poolBlocks = [];
+          if (d.pool.description) poolBlocks.push(`<div class="td-pre">${escapeHtml(d.pool.description)}</div>`);
+          if (d.pool.acceptance) poolBlocks.push(`<div class="td-subhead">需求池验收标准</div><div class="td-pre">${escapeHtml(d.pool.acceptance)}</div>`);
+          (d.pool.analyses || []).forEach((an, idx) => {
+            if (an.summary) poolBlocks.push(`<div class="td-subhead">外部分析摘要${d.pool.analyses.length > 1 ? ` ${idx + 1}` : ''}</div><div class="td-pre">${escapeHtml(an.summary)}</div>`);
+            if (an.prdMarkdown) poolBlocks.push(`<div class="td-subhead">需求分析文档</div><div class="td-pre">${escapeHtml(an.prdMarkdown)}</div>`);
+          });
+          if (poolBlocks.length) {
+            parts.push(`<div class="td-section">
+              <div class="td-section-head"><span>需求池补充资料</span>${d.pool.title ? `<span class="td-section-sub">${escapeHtml(d.pool.title)}</span>` : ''}</div>
+              ${poolBlocks.join('')}
+            </div>`);
+          }
+        }
+
+        if (Array.isArray(d.links) && d.links.length) {
+          parts.push(`<div class="td-section">
+            <div class="td-section-head"><span>相关文档链接</span><span class="td-section-sub">${d.links.length} 个</span></div>
+            <div class="td-link-list">
+              ${d.links.map((lk) => `<button type="button" class="td-link-btn" data-td-open-url="${escapeHtml(lk.url)}">
+                <span class="td-link-tag">${escapeHtml(lk.label || '链接')}</span>
+                <span class="td-link-url">${escapeHtml(lk.url)}</span>
+                <span style="flex-shrink:0;opacity:0.75">↗</span>
+              </button>`).join('')}
+            </div>
+          </div>`);
+        }
+
+        if (!parts.length) {
+          parts.push('<div class="td-loading">该任务暂无更多文本描述</div>');
+        }
+        bodyEl.innerHTML = parts.join('');
+      }
+
+      async function loadDetail(item, forceRefresh = false) {
+        if (!item?.id) return;
+        const cacheKey = `${item.type === 'bug' ? 'bug' : 'task'}:${item.id}`;
+        const hit = !forceRefresh ? cache.get(cacheKey) : null;
+        if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
+          activeDetail = hit.detail;
+          renderHeader(item, hit.detail);
+          renderDetailBody(hit.detail);
+          btnCopy.disabled = !hit.detail?.markdown;
+          return;
+        }
+        const mySeq = ++reqSeq;
+        activeDetail = null;
+        btnCopy.disabled = true;
+        btnRefresh.disabled = true;
+        bodyEl.innerHTML = '<div class="td-loading"><span class="zt-spin"></span>正在拉取任务与关联需求明细…</div>';
+        try {
+          const res = await apiPost('/api/zentao/detail', { item });
+          if (mySeq !== reqSeq) return;
+          if (!res?.ok || !res.detail) {
+            bodyEl.innerHTML = `<div class="td-error"><div>${escapeHtml(res?.error || '拉取任务明细失败')}</div><button type="button" class="btn btn-xs" id="btnRetryTaskDetail">重试</button></div>`;
+            $('btnRetryTaskDetail')?.addEventListener('click', () => loadDetail(item, true));
+            return;
+          }
+          cache.set(cacheKey, { at: Date.now(), detail: res.detail });
+          activeDetail = res.detail;
+          renderHeader(item, res.detail);
+          renderDetailBody(res.detail);
+          btnCopy.disabled = !res.detail?.markdown;
+        } catch (err) {
+          if (mySeq !== reqSeq) return;
+          bodyEl.innerHTML = `<div class="td-error"><div>${escapeHtml(err?.message || '拉取任务明细失败')}</div><button type="button" class="btn btn-xs" id="btnRetryTaskDetail">重试</button></div>`;
+          $('btnRetryTaskDetail')?.addEventListener('click', () => loadDetail(item, true));
+        } finally {
+          if (mySeq === reqSeq) btnRefresh.disabled = false;
+        }
+      }
+
+      function openTaskDetail(item, opts = {}) {
+        if (!item?.id) {
+          showToast('无效的任务 ID', 'err');
+          return;
+        }
+        activeItem = { ...item };
+        renderHeader(activeItem, null);
+        modal.classList.remove('hidden');
+        bodyEl.scrollTop = 0;
+        loadDetail(activeItem, Boolean(opts?.refresh));
+      }
+
+      window.__gbOpenTaskDetail = openTaskDetail;
+
+      btnClose?.addEventListener('click', closeModal);
+      btnCloseFoot?.addEventListener('click', closeModal);
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) closeModal();
+      });
+      btnRefresh?.addEventListener('click', () => {
+        if (activeItem) loadDetail(activeItem, true);
+      });
+      btnOpenUrl?.addEventListener('click', () => {
+        const url = btnOpenUrl.dataset.url || '';
+        if (url) apiPost('/api/open-url', { url }).catch(() => {});
+      });
+      bodyEl.addEventListener('click', (e) => {
+        const linkBtn = e.target.closest('[data-td-open-url]');
+        if (!linkBtn) return;
+        const url = linkBtn.dataset.tdOpenUrl || '';
+        if (url) apiPost('/api/open-url', { url }).catch(() => {});
+      });
+      btnCopy?.addEventListener('click', async () => {
+        const text = activeDetail?.markdown || '';
+        if (!text) return;
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(text);
+          } else {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            ta.remove();
+          }
+          showToast('已复制任务明细（Markdown）', 'ok');
+        } catch {
+          showToast('复制失败，请手动选中文本复制', 'err');
+        }
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === 'Escape' && !modal.classList.contains('hidden')) {
+          e.stopPropagation();
+          closeModal();
+        }
       }, true);
     })();
 
