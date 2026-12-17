@@ -2586,7 +2586,7 @@
     /* Floating instant tooltip */
     .gb-tooltip {
       position: fixed;
-      z-index: 9999;
+      z-index: 10100;
       pointer-events: none;
       padding: 6px 10px;
       border-radius: var(--gb-radius-sm);
@@ -2633,7 +2633,7 @@
       pointer-events: none;
       transform: translateY(8px);
       transition: opacity 0.2s var(--gb-ease), transform 0.2s var(--gb-ease);
-      z-index: 9990;
+      z-index: 10090;
       word-break: break-word;
       max-height: 120px;
       overflow-y: auto;
@@ -3312,6 +3312,19 @@
       background: rgba(240, 160, 32, 0.14);
       color: color-mix(in srgb, var(--gb-amber) 72%, var(--gb-fg));
     }
+    .zt-backend-pill {
+      font-size: 10px;
+      padding: 0 5px;
+      border-radius: 999px;
+      flex-shrink: 0;
+      line-height: 1.55;
+      max-width: 96px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      background: rgba(6, 182, 212, 0.14);
+      color: color-mix(in srgb, #0891b2 78%, var(--gb-fg));
+    }
     .zt-caret {
       display: inline-flex;
       align-items: center;
@@ -3323,10 +3336,10 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      width: 22px;
-      height: 22px;
+      width: 20px;
+      height: 20px;
       padding: 0;
-      border-radius: 5px;
+      border-radius: 4px;
       border: 1px solid var(--gb-border);
       background: transparent;
       color: var(--gb-muted);
@@ -3340,17 +3353,45 @@
       border-color: color-mix(in srgb, var(--gb-primary) 46%, transparent);
       background: color-mix(in srgb, var(--gb-primary) 12%, transparent);
     }
+    .zt-open-btn.is-start {
+      color: var(--gb-primary-text);
+      border-color: color-mix(in srgb, var(--gb-primary) 38%, transparent);
+      background: color-mix(in srgb, var(--gb-primary) 10%, transparent);
+    }
+    .zt-open-btn.is-start:hover:not(:disabled) {
+      color: var(--gb-primary-text);
+      border-color: var(--gb-primary);
+      background: color-mix(in srgb, var(--gb-primary) 20%, transparent);
+    }
+    .zt-open-btn.is-complete {
+      color: color-mix(in srgb, var(--gb-green) 80%, var(--gb-fg));
+      border-color: color-mix(in srgb, var(--gb-green) 36%, transparent);
+      background: color-mix(in srgb, var(--gb-green) 10%, transparent);
+    }
+    .zt-open-btn.is-complete:hover:not(:disabled) {
+      color: color-mix(in srgb, var(--gb-green) 90%, var(--gb-fg));
+      border-color: var(--gb-green);
+      background: color-mix(in srgb, var(--gb-green) 20%, transparent);
+    }
+    .zt-open-btn:disabled {
+      opacity: 0.48;
+      cursor: not-allowed;
+    }
     .zt-row.is-compact .zt-open-btn {
-      width: 19px;
-      height: 19px;
+      width: 18px;
+      height: 18px;
       font-size: 10px;
+    }
+    .zt-row.is-compact .zt-open-btn svg {
+      width: 12px;
+      height: 12px;
     }
 
     /* ZenTao task picker popover */
     .zt-picker {
       position: fixed;
       z-index: 10005;
-      width: min(500px, calc(100vw - 16px));
+      width: min(600px, calc(100vw - 16px));
       max-width: calc(100vw - 16px);
       background: color-mix(in srgb, var(--gb-bg) 98%, var(--gb-fg));
       border: 1px solid color-mix(in srgb, var(--gb-fg) 16%, transparent);
@@ -3539,24 +3580,100 @@
       color: var(--gb-primary-text);
       flex-shrink: 0;
     }
-    .zt-opt-preview-btn {
+    .zt-opt-actions {
       margin-left: auto;
-      padding: 1px 6px;
-      height: 18px;
-      line-height: 16px;
-      border-radius: 4px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .zt-opt-actions .zt-open-btn {
+      width: 19px;
+      height: 19px;
+    }
+    .zt-opt-actions .zt-open-btn svg {
+      width: 12.5px;
+      height: 12.5px;
+    }
+    /* Complete task modal */
+    .gb-modal.gb-tc-modal {
+      width: min(460px, calc(100vw - 24px));
+      max-width: min(460px, calc(100vw - 24px));
+      background: var(--gb-bg);
+      display: flex;
+      flex-direction: column;
+      padding: 0;
+      overflow: hidden;
+    }
+    .gb-tc-modal .gb-modal-head {
+      padding: 11px 16px;
+      margin: 0;
+      border-bottom: 1px solid var(--gb-border);
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .gb-tc-modal .gb-modal-foot {
+      padding: 10px 16px;
+      margin: 0;
+      border-top: 1px solid var(--gb-border);
+      background: color-mix(in srgb, var(--gb-fg) 2%, transparent);
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .tc-body {
+      padding: 14px 16px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .tc-task-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--gb-fg);
+      line-height: 1.45;
+      word-break: break-word;
+    }
+    .tc-hint {
+      font-size: 11.5px;
+      color: var(--gb-subtle);
+      line-height: 1.45;
+    }
+    .tc-hint .tc-warn {
+      color: color-mix(in srgb, var(--gb-amber) 76%, var(--gb-fg));
+    }
+    .tc-textarea {
+      width: 100%;
+      min-height: 96px;
+      max-height: 220px;
+      resize: vertical;
+      padding: 8px 10px;
+      border-radius: var(--gb-radius-sm);
       border: 1px solid var(--gb-border);
       background: var(--gb-card);
-      color: var(--gb-muted);
-      font-size: 10.5px;
-      cursor: pointer;
-      flex-shrink: 0;
-      transition: all 0.12s var(--gb-ease);
+      color: var(--gb-fg);
+      font-family: inherit;
+      font-size: 12.5px;
+      line-height: 1.5;
+      outline: none;
+      box-sizing: border-box;
+      transition: border-color 0.14s var(--gb-ease), box-shadow 0.14s var(--gb-ease);
     }
-    .zt-opt-preview-btn:hover {
-      color: var(--gb-primary-text);
-      border-color: color-mix(in srgb, var(--gb-primary) 50%, transparent);
-      background: color-mix(in srgb, var(--gb-primary) 14%, transparent);
+    .tc-textarea::placeholder {
+      color: var(--gb-subtle);
+    }
+    .tc-textarea:focus {
+      border-color: var(--gb-primary);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--gb-primary) 20%, transparent);
+    }
+    .tc-counter {
+      text-align: right;
+      font-size: 11px;
+      color: var(--gb-subtle);
+      font-variant-numeric: tabular-nums;
+      margin-top: -4px;
     }
     .zt-opt.is-disabled {
       cursor: not-allowed;
@@ -3564,9 +3681,10 @@
       pointer-events: none;
     }
     .zt-open-btn svg {
-      width: 12px;
-      height: 12px;
+      width: 13px;
+      height: 13px;
       display: block;
+      flex-shrink: 0;
     }
 
     /* Task detail preview modal */
@@ -3836,6 +3954,12 @@
       background: rgba(24, 160, 88, 0.14);
       color: color-mix(in srgb, var(--gb-green) 84%, var(--gb-fg));
       font-weight: 600;
+    }
+    .zt-opt-meta.is-backend {
+      color: color-mix(in srgb, #0891b2 78%, var(--gb-fg));
+      background: rgba(6, 182, 212, 0.14);
+      border-radius: 999px;
+      padding: 0 6px;
     }
     .zt-opt-meta.is-cur {
       background: color-mix(in srgb, #6366f1 16%, transparent);
@@ -4608,6 +4732,32 @@
           <button type="button" class="btn btn-sm" id="btnCopyTaskDetail" disabled>复制明细</button>
           <button type="button" class="btn btn-primary btn-sm" id="btnCloseTaskDetailFoot">关闭</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="gb-modal-mask hidden" id="taskCompleteModal" style="z-index:10030">
+    <div class="gb-modal gb-tc-modal" role="dialog" aria-modal="true" aria-labelledby="tcModalTitle">
+      <div class="gb-modal-head">
+        <div class="td-head-left" id="tcModalHeadLeft">
+          <span class="gb-modal-title" id="tcModalHeading">完成任务</span>
+        </div>
+        <button type="button" class="btn btn-xs" id="btnCloseTaskComplete" aria-label="关闭">✕</button>
+      </div>
+      <div class="tc-body">
+        <div class="tc-task-title" id="tcModalTitle"></div>
+        <div class="tc-hint" id="tcModalHint"></div>
+        <textarea
+          class="tc-textarea"
+          id="tcReasonInput"
+          maxlength="4000"
+          placeholder="可选填完成依据（留空默认：已完成开发）"
+        ></textarea>
+        <div class="tc-counter" id="tcReasonCounter">0 / 4000</div>
+      </div>
+      <div class="gb-modal-foot" style="justify-content:flex-end;gap:6px">
+        <button type="button" class="btn btn-sm" id="btnCancelTaskComplete">取消</button>
+        <button type="button" class="btn btn-green btn-sm" id="btnConfirmTaskComplete">确认完成</button>
       </div>
     </div>
   </div>
@@ -5763,10 +5913,42 @@
       return repo.zentaoBindings[branchName] || null;
     }
 
+    function formatShortPersonName(rawName) {
+      const s = String(rawName || '').trim();
+      if (!s) return '';
+      return s
+        .split('、')
+        .map((part) => {
+          const p = part.trim();
+          const m = p.match(/[（(]([^（）()]+)[）)]/);
+          return (m && m[1].trim()) ? m[1].trim() : p;
+        })
+        .filter(Boolean)
+        .join('、');
+    }
+
     function matchesZentaoQuery(binding, q) {
       if (!binding || !q) return false;
-      const hay = `${binding.id || ''} ${binding.code || ''} ${binding.displayId || ''} #${binding.id || ''} ${binding.title || ''} ${binding.story || ''} ${binding.storyCode || ''} ${binding.projectName || ''} ${binding.statusLabel || ''}`.toLowerCase();
+      const hay = `${binding.id || ''} ${binding.code || ''} ${binding.displayId || ''} #${binding.id || ''} ${binding.title || ''} ${binding.story || ''} ${binding.storyCode || ''} ${binding.projectName || ''} ${binding.statusLabel || ''} ${binding.backendName || ''}`.toLowerCase();
       return hay.includes(q);
+    }
+
+    const ZT_ICON_DETAIL = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.8h6.2L13 5.6v8.6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1z"/><path d="M9 1.8v4h4"/><path d="M4.8 9h5.4M4.8 11.8h3.6"/></svg>';
+    const ZT_ICON_START = '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M3.8 2.4a.9.9 0 0 1 1.4-.75l8.4 5.6a.9.9 0 0 1 0 1.5l-8.4 5.6A.9.9 0 0 1 3.8 13.6V2.4z"/></svg>';
+    const ZT_ICON_COMPLETE = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 8.4l3.8 3.8 7.8-8.2"/></svg>';
+    const ZT_ICON_OPEN_EXT = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 3h7.5v7.5"/><path d="M13 3L3 13"/></svg>';
+
+    function getTaskFlowAction(item) {
+      if (!item || item.provider !== 'devcollab') return '';
+      if (item.type === 'bug') {
+        if (item.status !== 'active') return '';
+        return String(item.rawState || '').toLowerCase() === 'triage' || item.statusLabel === '待分派'
+          ? 'start'
+          : 'complete';
+      }
+      if (item.status === 'wait' || item.status === 'pause') return 'start';
+      if (item.status === 'doing') return 'complete';
+      return '';
     }
 
     function renderZentaoControlHtml({ branch, worktreePath = '', workspace = '', binding = null, compact = false, showUnbound = true }) {
@@ -5785,19 +5967,36 @@
       const statusHtml = binding.statusLabel
         ? `<span class="zt-status${statusCls}">${escapeHtml(binding.statusLabel)}</span>`
         : '';
-      const detailBtn = `<button type="button" class="zt-open-btn" data-act="zt-preview-detail" data-zt-id="${escapeHtml(String(binding.id || ''))}" data-zt-type="${escapeHtml(isBug ? 'bug' : 'task')}" data-zt-code="${escapeHtml(String(binding.code || ''))}" data-zt-display-id="${escapeHtml(idLabel)}" data-zt-title="${escapeHtml(String(binding.title || ''))}" data-zt-story="${escapeHtml(String(binding.story || ''))}" data-zt-story-code="${escapeHtml(String(binding.storyCode || ''))}" data-zt-status="${escapeHtml(String(binding.status || ''))}" data-zt-status-label="${escapeHtml(String(binding.statusLabel || ''))}" data-zt-url="${escapeHtml(String(binding.url || ''))}" data-tip="查看 ${escapeHtml(idLabel)} 完整任务与需求明细"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5h5.5L13 6v7.5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1z"/><path d="M9.5 2.5V6H13"/><path d="M5.5 9h5M5.5 11.5h3.5"/></svg></button>`;
+      const backendFull = String(binding.backendName || '').trim();
+      const backendShort = formatShortPersonName(backendFull);
+      const backendHtml = backendShort
+        ? `<span class="zt-backend-pill" data-tip="对应后端：${escapeHtml(backendFull)}">后端:${escapeHtml(backendShort)}</span>`
+        : '';
+      const itemDataAttrs = `data-zt-id="${escapeHtml(String(binding.id || ''))}" data-zt-key="${escapeHtml(String(binding.key || ''))}" data-zt-type="${escapeHtml(isBug ? 'bug' : 'task')}" data-zt-code="${escapeHtml(String(binding.code || ''))}" data-zt-display-id="${escapeHtml(idLabel)}" data-zt-title="${escapeHtml(String(binding.title || ''))}" data-zt-story="${escapeHtml(String(binding.story || ''))}" data-zt-story-code="${escapeHtml(String(binding.storyCode || ''))}" data-zt-status="${escapeHtml(String(binding.status || ''))}" data-zt-status-label="${escapeHtml(String(binding.statusLabel || ''))}" data-zt-raw-state="${escapeHtml(String(binding.rawState || ''))}" data-zt-url="${escapeHtml(String(binding.url || ''))}"`;
+      const detailBtn = `<button type="button" class="zt-open-btn" data-act="zt-preview-detail" ${itemDataAttrs} data-tip="查看 ${escapeHtml(idLabel)} 完整任务与需求明细">${ZT_ICON_DETAIL}</button>`;
+      const flowAct = getTaskFlowAction(binding);
+      let flowBtn = '';
+      if (flowAct === 'start') {
+        const startTip = isBug ? `开始修复：${idLabel}` : (binding.status === 'pause' ? `继续任务：${idLabel}` : `开始任务：${idLabel}`);
+        flowBtn = `<button type="button" class="zt-open-btn is-start" data-act="zt-quick-start" ${wsAttr} ${bAttr} ${wtAttr} ${itemDataAttrs} data-tip="${escapeHtml(startTip)}">${ZT_ICON_START}</button>`;
+      } else if (flowAct === 'complete') {
+        const completeTip = isBug ? `提交复测：${idLabel}` : `完成任务：${idLabel}`;
+        flowBtn = `<button type="button" class="zt-open-btn is-complete" data-act="zt-quick-complete" ${wsAttr} ${bAttr} ${wtAttr} ${itemDataAttrs} data-tip="${escapeHtml(completeTip)}">${ZT_ICON_COMPLETE}</button>`;
+      }
       const openBtn = binding.url
-        ? `<button type="button" class="zt-open-btn" data-act="zt-open-url" data-url="${escapeHtml(binding.url)}" data-tip="在浏览器打开研发协作平台 ${escapeHtml(idLabel)}">↗</button>`
+        ? `<button type="button" class="zt-open-btn" data-act="zt-open-url" data-url="${escapeHtml(binding.url)}" data-tip="在浏览器打开研发协作平台 ${escapeHtml(idLabel)}">${ZT_ICON_OPEN_EXT}</button>`
         : '';
       return `<div class="zt-bound-group">
         <button type="button" class="zt-trigger is-bound${isBug ? ' is-bug' : ''}" data-act="zt-open-picker" ${wsAttr} ${bAttr} ${wtAttr}>
           ${isBug && !idLabel.startsWith('Bug') ? '<span class="zt-kind-tag is-bug">Bug</span>' : ''}
           <span class="zt-id-tag">${escapeHtml(idLabel)}</span>
           <span class="zt-title">${escapeHtml(binding.title || idLabel)}</span>
+          ${backendHtml}
           ${statusHtml}
           <span class="zt-caret">${CHEVRON_DOWN_SVG}</span>
         </button>
         ${detailBtn}
+        ${flowBtn}
         ${openBtn}
       </div>`;
     }
@@ -10611,6 +10810,36 @@
           });
           return;
         }
+        if (act === 'zt-quick-start') {
+          window.__gbOpenTaskActionModal?.('start', {
+            id: btn.dataset.ztId || '',
+            key: btn.dataset.ztKey || '',
+            provider: 'devcollab',
+            type: btn.dataset.ztType === 'bug' ? 'bug' : 'task',
+            code: btn.dataset.ztCode || '',
+            displayId: btn.dataset.ztDisplayId || '',
+            title: btn.dataset.ztTitle || '',
+            status: btn.dataset.ztStatus || '',
+            statusLabel: btn.dataset.ztStatusLabel || '',
+            rawState: btn.dataset.ztRawState || '',
+          }, { workspace: targetWs, branch: btn.dataset.branch || '' });
+          return;
+        }
+        if (act === 'zt-quick-complete') {
+          window.__gbOpenTaskActionModal?.('complete', {
+            id: btn.dataset.ztId || '',
+            key: btn.dataset.ztKey || '',
+            provider: 'devcollab',
+            type: btn.dataset.ztType === 'bug' ? 'bug' : 'task',
+            code: btn.dataset.ztCode || '',
+            displayId: btn.dataset.ztDisplayId || '',
+            title: btn.dataset.ztTitle || '',
+            status: btn.dataset.ztStatus || '',
+            statusLabel: btn.dataset.ztStatusLabel || '',
+            rawState: btn.dataset.ztRawState || '',
+          }, { workspace: targetWs, branch: btn.dataset.branch || '' });
+          return;
+        }
         if (act === 'zt-preview-detail') {
           window.__gbOpenTaskDetail?.({
             id: btn.dataset.ztId || '',
@@ -12452,12 +12681,14 @@
       let loading = false;
       let loadingMore = false;
       let busy = false;
-      let busyTarget = ''; // 'pick:<key>' | 'lookup:task' | 'lookup:bug' | 'unbind'
+      let busyTarget = ''; // 'pick:<key>' | 'lookup:task' | 'lookup:bug' | 'unbind' | 'start:<key>'
       let warning = '';
       let itemsCache = [];
       let finishedMeta = { loadedPages: 0, pageTotal: 0, total: 0, hasMore: false };
       let loadedAt = 0;
       let loadedProvider = '';
+      let activePlacement = '';
+      let anchorMeta = null;
 
       window.__gbResetTaskPickerCache = () => {
         itemsCache = [];
@@ -12473,20 +12704,20 @@
         isComposing = false;
         query = ev.target.value || '';
         searchClearBtn?.classList.toggle('hidden', !query.length);
-        renderPicker(false);
+        renderPicker(true);
       });
       searchInput.addEventListener('input', (ev) => {
         searchClearBtn?.classList.toggle('hidden', !(ev.target.value || '').length);
         if (isComposing || ev.isComposing) return;
         query = ev.target.value || '';
-        renderPicker(false);
+        renderPicker(true);
       });
       searchClearBtn?.addEventListener('click', (ev) => {
         ev.stopPropagation();
         query = '';
         searchInput.value = '';
         searchClearBtn.classList.add('hidden');
-        renderPicker(false);
+        renderPicker(true);
         searchInput.focus();
       });
 
@@ -12497,6 +12728,8 @@
           activeAnchor = null;
         }
         ctx = null;
+        activePlacement = '';
+        anchorMeta = null;
         isComposing = false;
       }
 
@@ -12507,30 +12740,101 @@
         return nums;
       }
 
-      function positionPicker(anchorEl) {
-        if (!anchorEl) return;
-        const rect = anchorEl.getBoundingClientRect();
+      function captureAnchorMeta(anchorEl, targetCtx) {
+        let kind = 'other';
+        if (anchorEl?.id === 'wtZentaoTrigger') kind = 'wt-form';
+        else if (anchorEl?.closest?.('#currentZentaoRow')) kind = 'current-card';
+        else if (anchorEl?.closest?.('#listContainer')) kind = 'list-item';
+        let fallbackRect = null;
+        if (anchorEl && anchorEl.isConnected) {
+          const r = anchorEl.getBoundingClientRect();
+          if (r.width > 0 || r.height > 0) {
+            fallbackRect = { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+          }
+        }
+        return {
+          kind,
+          branch: String(targetCtx?.branch || anchorEl?.dataset?.branch || '').trim(),
+          worktreePath: String(targetCtx?.worktreePath || anchorEl?.dataset?.wtPath || '').trim(),
+          workspace: String(targetCtx?.workspace || anchorEl?.dataset?.workspace || '').trim(),
+          fallbackRect,
+        };
+      }
+
+      function resolveLiveAnchorRect() {
+        if ((!activeAnchor || !activeAnchor.isConnected) && anchorMeta) {
+          let next = null;
+          if (anchorMeta.kind === 'wt-form') {
+            next = $('wtZentaoTrigger');
+          } else if (anchorMeta.kind === 'current-card') {
+            next = $('currentZentaoRow')?.querySelector('[data-act="zt-open-picker"]') || null;
+          } else if (anchorMeta.kind === 'list-item') {
+            const candidates = Array.from($('listContainer')?.querySelectorAll('[data-act="zt-open-picker"]') || []);
+            next = candidates.find((el) => (
+              (el.dataset.branch || '') === anchorMeta.branch
+              && (!anchorMeta.worktreePath || (el.dataset.wtPath || '') === anchorMeta.worktreePath)
+              && (!anchorMeta.workspace || (el.dataset.workspace || '') === anchorMeta.workspace)
+            )) || candidates.find((el) => (el.dataset.branch || '') === anchorMeta.branch) || null;
+          }
+          if (next) {
+            activeAnchor = next;
+            activeAnchor.classList.add('is-open');
+          }
+        }
+        if (activeAnchor && activeAnchor.isConnected) {
+          const r = activeAnchor.getBoundingClientRect();
+          if (r.width > 0 || r.height > 0) {
+            if (anchorMeta) {
+              anchorMeta.fallbackRect = { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+            }
+            return r;
+          }
+        }
+        return anchorMeta?.fallbackRect || null;
+      }
+
+      function positionPicker(anchorEl, { allowFlip = false } = {}) {
+        if (anchorEl && anchorEl.isConnected && anchorEl !== activeAnchor) {
+          activeAnchor = anchorEl;
+        }
+        const rect = resolveLiveAnchorRect();
+        if (!rect) return;
         const pad = 8;
+        const gap = 4;
         const maxW = Math.max(260, window.innerWidth - pad * 2);
         const desiredW = ctx?.selectMode
-          ? Math.min(maxW, Math.max(Math.round(rect.width), Math.min(500, maxW)))
-          : Math.min(500, maxW);
+          ? Math.min(maxW, Math.max(Math.round(rect.width), Math.min(600, maxW)))
+          : Math.min(600, maxW);
         picker.style.width = `${desiredW}px`;
+
+        const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - pad - gap);
+        const spaceAbove = Math.max(0, rect.top - pad - gap);
+        // 打开时锁定展开方向：下方空间充足（>=260px）或下方不小于上方时优先向下；刷新/筛选/切标签不再上下跳变
+        if (!activePlacement || allowFlip) {
+          activePlacement = (spaceBelow >= 260 || spaceBelow >= spaceAbove) ? 'bottom' : 'top';
+        }
+        const availSide = activePlacement === 'bottom' ? spaceBelow : spaceAbove;
+        const chromeH = Math.max(90, picker.offsetHeight - listEl.offsetHeight);
+        const listMaxH = Math.max(96, Math.min(280, Math.floor(availSide - chromeH)));
+        listEl.style.maxHeight = `${listMaxH}px`;
+
         const menuRect = picker.getBoundingClientRect();
         const maxLeft = Math.max(pad, window.innerWidth - menuRect.width - pad);
         let left = rect.left;
         if (left > maxLeft) left = Math.max(pad, rect.right - menuRect.width);
         left = Math.min(Math.max(pad, left), maxLeft);
-        const spaceBelow = window.innerHeight - rect.bottom - pad;
-        const spaceAbove = rect.top - pad;
+
         let top;
-        if (spaceBelow >= menuRect.height + 4 || spaceBelow >= spaceAbove) {
-          top = Math.min(rect.bottom + 4, Math.max(pad, window.innerHeight - menuRect.height - pad));
+        if (activePlacement === 'bottom') {
+          top = rect.bottom + gap;
+          if (top + menuRect.height > window.innerHeight - pad) {
+            top = Math.max(pad, window.innerHeight - menuRect.height - pad);
+          }
         } else {
-          top = Math.max(pad, rect.top - menuRect.height - 4);
+          top = Math.max(pad, rect.top - menuRect.height - gap);
         }
-        picker.style.left = `${left}px`;
-        picker.style.top = `${top}px`;
+        picker.style.left = `${Math.round(left)}px`;
+        picker.style.top = `${Math.round(top)}px`;
       }
 
       function getCurrentBinding() {
@@ -12586,7 +12890,7 @@
 
         const matchQuery = (it) => {
           if (!q) return true;
-          const hay = `${it.id} ${it.code || ''} ${it.displayId || ''} #${it.id} ${it.title || ''} ${it.story || ''} ${it.storyCode || ''} #${it.story || ''} ${it.projectName || ''} ${it.assigneeName || ''} ${it.statusLabel || ''} ${it.boundBranch || ''}`.toLowerCase();
+          const hay = `${it.id} ${it.code || ''} ${it.displayId || ''} #${it.id} ${it.title || ''} ${it.story || ''} ${it.storyCode || ''} #${it.story || ''} ${it.projectName || ''} ${it.assigneeName || ''} ${it.backendName || ''} ${it.statusLabel || ''} ${it.boundBranch || ''}`.toLowerCase();
           return hay.includes(q);
         };
 
@@ -12648,12 +12952,23 @@
             const storyTag = it.storyCode ? `需求 ${it.storyCode}` : (it.story ? `需求 #${it.story}` : '');
             const showAssignee = Boolean(it.assigneeName && (!selfAssigneeId || it.assigneeId !== selfAssigneeId));
             const otherBound = !isCur && it.boundBranch && it.boundBranch !== ctx.branch ? it.boundBranch : '';
-            const isBusyRow = busy && busyTarget === `pick:${it.key}`;
+            const isBusyRow = busy && (busyTarget === `pick:${it.key}` || busyTarget === `start:${it.key}`);
+            const busyRowLabel = busyTarget === `start:${it.key}` ? '启动中…' : '绑定中…';
+            const rowFlowAct = !ctx.selectMode ? getTaskFlowAction(it) : '';
+            let rowFlowBtn = '';
+            if (rowFlowAct === 'start') {
+              const startTip = isBug ? `开始修复：${idText}` : (it.status === 'pause' ? `继续任务：${idText}` : `开始任务：${idText}`);
+              rowFlowBtn = `<button type="button" class="zt-open-btn is-start" data-zt-start="${escapeHtml(it.key)}" data-tip="${escapeHtml(startTip)}" ${busy ? 'disabled' : ''}>${ZT_ICON_START}</button>`;
+            } else if (rowFlowAct === 'complete') {
+              const completeTip = isBug ? `提交复测：${idText}` : `完成任务：${idText}`;
+              rowFlowBtn = `<button type="button" class="zt-open-btn is-complete" data-zt-complete="${escapeHtml(it.key)}" data-tip="${escapeHtml(completeTip)}" ${busy ? 'disabled' : ''}>${ZT_ICON_COMPLETE}</button>`;
+            }
             return `<div role="button" tabindex="${busy ? '-1' : '0'}" class="zt-opt${isCur ? ' is-selected' : ''}${isBug ? ' is-bug' : ''}${isBusyRow ? ' is-busy' : ''}${busy && !isBusyRow ? ' is-disabled' : ''}" data-zt-pick="${escapeHtml(it.key)}">
               <div class="zt-opt-top">
                 <span class="zt-kind-tag ${isBug ? 'is-bug' : 'is-task'}">${isBug ? 'Bug' : '需求'}</span>
                 <span class="zt-opt-id">${escapeHtml(idText)}</span>
                 ${it.statusLabel ? `<span class="zt-status${statusCls}">${escapeHtml(it.statusLabel)}</span>` : ''}
+                ${it.backendName ? `<span class="zt-opt-meta is-backend" data-tip="对应后端负责人：${escapeHtml(it.backendName)}">后端:${escapeHtml(formatShortPersonName(it.backendName))}</span>` : ''}
                 ${storyTag ? `<span class="zt-opt-meta">${escapeHtml(storyTag)}</span>` : ''}
                 ${it.projectName ? `<span class="zt-opt-meta">${escapeHtml(it.projectName)}</span>` : ''}
                 ${showAssignee ? `<span class="zt-opt-meta">${escapeHtml(it.assigneeName)}</span>` : ''}
@@ -12661,8 +12976,11 @@
                 ${isRec && !isBusyRow ? '<span class="zt-opt-meta is-rec">推荐匹配</span>' : ''}
                 ${otherBound && !isBusyRow ? `<span class="zt-opt-meta" title="已绑定分支 ${escapeHtml(otherBound)}">已绑: ${escapeHtml(otherBound)}</span>` : ''}
                 ${isBusyRow
-                  ? '<span class="zt-opt-busy-tag"><span class="zt-spin"></span>绑定中…</span>'
-                  : `<button type="button" class="zt-opt-preview-btn" data-zt-preview="${escapeHtml(it.key)}" ${busy ? 'disabled' : ''}>明细</button>`}
+                  ? `<span class="zt-opt-busy-tag"><span class="zt-spin"></span>${busyRowLabel}</span>`
+                  : `<span class="zt-opt-actions">
+                      ${rowFlowBtn}
+                      <button type="button" class="zt-open-btn" data-zt-preview="${escapeHtml(it.key)}" data-tip="查看 ${escapeHtml(idText)} 完整任务与需求明细" ${busy ? 'disabled' : ''}>${ZT_ICON_DETAIL}</button>
+                    </span>`}
               </div>
               <div class="zt-opt-title">${escapeHtml(it.title || idText)}</div>
             </div>`;
@@ -12737,6 +13055,7 @@
             loadedAt = Date.now();
             if (res.bindings && state.repo) {
               state.repo.zentaoBindings = res.bindings;
+              render();
             }
           } else {
             warning = res?.error || '加载任务失败';
@@ -12797,6 +13116,21 @@
         }
       }
 
+      function patchItemInPickerCache(updatedItem) {
+        if (!updatedItem) return;
+        itemsCache = itemsCache.map((x) => (
+          x.key === updatedItem.key || (String(x.id) === String(updatedItem.id) && x.type === updatedItem.type)
+            ? { ...x, ...updatedItem }
+            : x
+        ));
+        loadedAt = 0;
+        if (ctx && !picker.classList.contains('hidden')) {
+          renderPicker(false);
+        }
+      }
+
+      window.__gbPatchTaskPickerItem = patchItemInPickerCache;
+
       async function showZentaoPicker(anchorEl, targetCtx) {
         const branch = String(targetCtx?.branch || '').trim();
         if (!branch && !targetCtx?.selectMode) return showToast('无法识别当前分支名称', 'err');
@@ -12806,6 +13140,7 @@
         }
         hidePicker();
         activeAnchor = anchorEl;
+        anchorMeta = captureAnchorMeta(anchorEl, targetCtx);
         if (activeAnchor) activeAnchor.classList.add('is-open');
         ctx = {
           branch,
@@ -12844,6 +13179,32 @@
         }
         if (e.target.closest('[data-zt-load-more]')) {
           await loadTasks(false, true);
+          return;
+        }
+        const startBtn = e.target.closest('[data-zt-start]');
+        if (startBtn) {
+          e.stopPropagation();
+          if (busy) return;
+          const key = startBtn.dataset.ztStart || '';
+          const found = itemsCache.find((it) => it.key === key);
+          if (!found) return;
+          window.__gbOpenTaskActionModal?.('start', found, {
+            workspace: ctx?.workspace || state.activeWorkspace,
+            branch: ctx?.branch || '',
+          });
+          return;
+        }
+        const completeBtn = e.target.closest('[data-zt-complete]');
+        if (completeBtn) {
+          e.stopPropagation();
+          if (busy) return;
+          const key = completeBtn.dataset.ztComplete || '';
+          const found = itemsCache.find((it) => it.key === key);
+          if (!found) return;
+          window.__gbOpenTaskActionModal?.('complete', found, {
+            workspace: ctx?.workspace || state.activeWorkspace,
+            branch: ctx?.branch || '',
+          });
           return;
         }
         const previewBtn = e.target.closest('[data-zt-preview]');
@@ -12905,7 +13266,7 @@
 
       picker.addEventListener('keydown', (e) => {
         if (e.key !== 'Enter' && e.key !== ' ') return;
-        if (e.target.closest('[data-zt-preview]')) return;
+        if (e.target.closest('[data-zt-preview]') || e.target.closest('[data-zt-complete]') || e.target.closest('[data-zt-start]')) return;
         const pickEl = e.target.closest('[data-zt-pick]');
         if (!pickEl || busy) return;
         e.preventDefault();
@@ -12922,6 +13283,38 @@
             branch: btn.dataset.branch || state.repo?.currentBranch || '',
             worktreePath: btn.dataset.wtPath || state.repo?.repoRoot || '',
             workspace: btn.dataset.workspace || state.activeWorkspace,
+          });
+        } else if (act === 'zt-quick-start') {
+          window.__gbOpenTaskActionModal?.('start', {
+            id: btn.dataset.ztId || '',
+            key: btn.dataset.ztKey || '',
+            provider: 'devcollab',
+            type: btn.dataset.ztType === 'bug' ? 'bug' : 'task',
+            code: btn.dataset.ztCode || '',
+            displayId: btn.dataset.ztDisplayId || '',
+            title: btn.dataset.ztTitle || '',
+            status: btn.dataset.ztStatus || '',
+            statusLabel: btn.dataset.ztStatusLabel || '',
+            rawState: btn.dataset.ztRawState || '',
+          }, {
+            workspace: btn.dataset.workspace || state.activeWorkspace,
+            branch: btn.dataset.branch || state.repo?.currentBranch || '',
+          });
+        } else if (act === 'zt-quick-complete') {
+          window.__gbOpenTaskActionModal?.('complete', {
+            id: btn.dataset.ztId || '',
+            key: btn.dataset.ztKey || '',
+            provider: 'devcollab',
+            type: btn.dataset.ztType === 'bug' ? 'bug' : 'task',
+            code: btn.dataset.ztCode || '',
+            displayId: btn.dataset.ztDisplayId || '',
+            title: btn.dataset.ztTitle || '',
+            status: btn.dataset.ztStatus || '',
+            statusLabel: btn.dataset.ztStatusLabel || '',
+            rawState: btn.dataset.ztRawState || '',
+          }, {
+            workspace: btn.dataset.workspace || state.activeWorkspace,
+            branch: btn.dataset.branch || state.repo?.currentBranch || '',
           });
         } else if (act === 'zt-preview-detail') {
           window.__gbOpenTaskDetail?.({
@@ -12948,7 +13341,10 @@
           && !picker.classList.contains('hidden')
           && !picker.contains(e.target)
           && !e.target.closest('#taskDetailModal')
+          && !e.target.closest('#taskCompleteModal')
           && !e.target.closest('[data-act="zt-open-picker"]')
+          && !e.target.closest('[data-act="zt-quick-complete"]')
+          && !e.target.closest('[data-act="zt-quick-start"]')
           && !e.target.closest('#wtZentaoTrigger')
         ) {
           hidePicker();
@@ -12958,10 +13354,17 @@
         if (e.isComposing || e.keyCode === 229 || isComposing) return;
         const tdModal = $('taskDetailModal');
         if (tdModal && !tdModal.classList.contains('hidden')) return;
+        const tcModal = $('taskCompleteModal');
+        if (tcModal && !tcModal.classList.contains('hidden')) return;
         if (!busy && e.key === 'Escape' && !picker.classList.contains('hidden')) hidePicker();
       });
       $('listContainer')?.addEventListener('scroll', () => {
         if (!busy) hidePicker();
+      });
+      window.addEventListener('resize', () => {
+        if (!picker.classList.contains('hidden')) {
+          positionPicker(activeAnchor, { allowFlip: true });
+        }
       });
     })();
 
@@ -13727,6 +14130,168 @@
       }, true);
 
       syncAll();
+    })();
+
+    (function initTaskFlowActions() {
+      const modal = $('taskCompleteModal');
+      const headingEl = $('tcModalHeading');
+      const titleEl = $('tcModalTitle');
+      const hintEl = $('tcModalHint');
+      const inputEl = $('tcReasonInput');
+      const counterEl = $('tcReasonCounter');
+      const closeBtn = $('btnCloseTaskComplete');
+      const cancelBtn = $('btnCancelTaskComplete');
+      const confirmBtn = $('btnConfirmTaskComplete');
+
+      let activeMode = 'complete'; // 'start' | 'complete'
+      let activeItem = null;
+      let activeOpts = {};
+      let submitting = false;
+
+      function updateCounter() {
+        if (!counterEl || !inputEl) return;
+        counterEl.textContent = `${(inputEl.value || '').length} / 4000`;
+      }
+
+      function getActionLabels() {
+        const isBug = activeItem?.type === 'bug';
+        if (activeMode === 'start') {
+          const isResume = !isBug && activeItem?.status === 'pause';
+          return {
+            heading: isBug ? '开始修复' : (isResume ? '继续任务' : '开始任务'),
+            confirmText: isBug ? '确认开始' : (isResume ? '确认继续' : '确认开始'),
+            hintHtml: '可选填本次操作说明。',
+            placeholder: isBug
+              ? '可选填本次操作说明（留空默认：开始修复缺陷）'
+              : (isResume ? '可选填本次操作说明（留空默认：解除阻塞，继续开发）' : '可选填本次操作说明（留空默认：开始开发任务）'),
+            defaultReason: isBug ? '开始修复缺陷' : (isResume ? '解除阻塞，继续开发' : '开始开发任务'),
+            btnClass: 'btn-primary',
+          };
+        }
+        return {
+          heading: isBug ? '提交复测' : '完成任务',
+          confirmText: isBug ? '确认提交' : '确认完成',
+          hintHtml: isBug
+            ? '可选填修复说明，确认后将同步缺陷状态为「待回归」（已修复）。'
+            : '可选填完成依据。<span class="tc-warn">同步至研发协作平台后不可重开。</span>',
+          placeholder: isBug
+            ? '可选填修复说明（留空默认：已修复，提交复测）'
+            : '可选填完成依据（留空默认：已完成开发）',
+          defaultReason: isBug ? '已修复，提交复测' : '已完成开发',
+          btnClass: 'btn-green',
+        };
+      }
+
+      function setSubmitting(flag) {
+        submitting = Boolean(flag);
+        if (inputEl) inputEl.disabled = submitting;
+        if (closeBtn) closeBtn.disabled = submitting;
+        if (cancelBtn) cancelBtn.disabled = submitting;
+        if (confirmBtn) {
+          const labels = getActionLabels();
+          confirmBtn.disabled = submitting;
+          confirmBtn.classList.remove('btn-primary', 'btn-green');
+          confirmBtn.classList.add(labels.btnClass);
+          confirmBtn.innerHTML = submitting
+            ? '<span class="zt-spin"></span> 同步中…'
+            : labels.confirmText;
+        }
+      }
+
+      function closeModal() {
+        if (submitting || !modal) return;
+        modal.classList.add('hidden');
+        activeItem = null;
+        activeOpts = {};
+      }
+
+      function openActionModal(mode, item, opts = {}) {
+        if (!modal || !item?.id) return;
+        activeMode = mode === 'start' ? 'start' : 'complete';
+        activeItem = item;
+        activeOpts = opts || {};
+        const labels = getActionLabels();
+        const dispId = formatTaskDisplayId(item);
+        const titleText = item.title && item.title !== dispId ? `${dispId}  ${item.title}` : dispId;
+        if (headingEl) headingEl.textContent = labels.heading;
+        if (titleEl) titleEl.textContent = titleText;
+        if (hintEl) hintEl.innerHTML = labels.hintHtml;
+        if (inputEl) {
+          inputEl.value = '';
+          inputEl.placeholder = labels.placeholder;
+        }
+        updateCounter();
+        setSubmitting(false);
+        modal.classList.remove('hidden');
+        setTimeout(() => inputEl?.focus(), 0);
+      }
+
+      async function submitAction() {
+        if (submitting || !activeItem?.id) return;
+        const labels = getActionLabels();
+        const rawReason = String(inputEl?.value || '').trim();
+        const reason = rawReason || labels.defaultReason;
+        const endpoint = activeMode === 'start' ? '/api/zentao/start' : '/api/zentao/complete';
+        const failText = activeMode === 'start' ? '同步开始任务失败' : '同步完成任务失败';
+        const okText = activeMode === 'start' ? '已开始任务并同步至研发协作平台' : '已同步完成至研发协作平台';
+        setSubmitting(true);
+        try {
+          const res = await apiPost(endpoint, {
+            workspace: activeOpts.workspace || state.activeWorkspace,
+            mainRepoRoot: state.repo?.mainRepoRoot || '',
+            branch: activeOpts.branch || '',
+            item: activeItem,
+            reason,
+          });
+          if (!res?.ok) {
+            showToast(res?.error || failText, 'err');
+            return;
+          }
+          if (res.state) {
+            state.repo = res.state;
+            state.etag = res.state.etag || '';
+          } else if (res.bindings && state.repo) {
+            state.repo.zentaoBindings = res.bindings;
+          }
+          if (res.item) {
+            window.__gbPatchTaskPickerItem?.(res.item);
+          }
+          showToast(res.message || okText, 'ok');
+          setSubmitting(false);
+          closeModal();
+          render();
+          return;
+        } catch (err) {
+          showToast(err?.message || failText, 'err');
+        } finally {
+          if (submitting) setSubmitting(false);
+        }
+      }
+
+      window.__gbOpenTaskActionModal = openActionModal;
+      window.__gbOpenTaskCompleteModal = (item, opts) => openActionModal('complete', item, opts);
+
+      inputEl?.addEventListener('input', updateCounter);
+      inputEl?.addEventListener('keydown', (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+          e.preventDefault();
+          submitAction();
+        }
+      });
+      closeBtn?.addEventListener('click', closeModal);
+      cancelBtn?.addEventListener('click', closeModal);
+      confirmBtn?.addEventListener('click', submitAction);
+      modal?.addEventListener('mousedown', (e) => {
+        if (e.target === modal) closeModal();
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === 'Escape' && modal && !modal.classList.contains('hidden')) {
+          e.preventDefault();
+          closeModal();
+        }
+      });
     })();
 
     (function bootStandaloneCompareIfNeeded() {

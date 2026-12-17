@@ -2685,7 +2685,7 @@ async function getRepoState(workspaceInput, prevEtag = '', opts = {}) {
   const mainRepoRoot = worktrees[0]?.path || repoRoot;
   const taskSource = getTaskSourceSummary();
   const ztBindings = computeZentaoBindingsForRepo(mainRepoRoot);
-  const ztSig = Object.keys(ztBindings).sort().map((k) => `${k}=${ztBindings[k].key}:${ztBindings[k].status || ''}:${ztBindings[k].title || ''}`).join('|');
+  const ztSig = Object.keys(ztBindings).sort().map((k) => `${k}=${ztBindings[k].key}:${ztBindings[k].status || ''}:${ztBindings[k].title || ''}:${ztBindings[k].backendName || ''}`).join('|');
   hash.update('\0').update(`${taskSource.activeProvider}|${taskSource.devcollabConfigured ? 1 : 0}|${taskSource.assigneeId || ''}|${ztSig}`);
   const etag = hash.digest('hex').slice(0, 16);
 
@@ -3081,6 +3081,7 @@ function normalizeZtItem(raw, fallbackType = 'task', baseUrl = '') {
     projectName: String(raw.projectName || '').trim(),
     assigneeId: String(raw.assigneeId || '').trim(),
     assigneeName: String(raw.assigneeName || '').trim(),
+    backendName: String(raw.backendName || '').trim(),
     url,
     scopeTag: String(raw.scopeTag || '').trim(),
   };
@@ -3117,6 +3118,7 @@ function computeZentaoBindingsForRepo(mainRepoRoot) {
           storyTitle: cached.storyTitle || rec.storyTitle,
           code: cached.code || rec.code,
           displayId: cached.displayId || rec.displayId,
+          backendName: cached.backendName || rec.backendName,
           url: cached.url || rec.url,
         } : {}),
       },
@@ -3214,10 +3216,16 @@ async function devCollabApiRequest(dcCfg, apiPath, { method = 'GET', body, timeo
     }
     const errCode = String(json?.code || '').trim();
     let msg = String(json?.message || `HTTP ${res.status}`).trim();
+    if (Array.isArray(json?.fields) && json.fields.length) {
+      const firstFieldMsg = String(json.fields[0]?.message || '').trim();
+      if (firstFieldMsg && !msg.includes(firstFieldMsg)) {
+        msg = `${msg}（${firstFieldMsg}）`;
+      }
+    }
     if (res.status === 401 || errCode === 'UNAUTHENTICATED') {
       msg = '访问令牌无效、已吊销或已过期，请在平台「访问令牌」中重新生成';
     } else if (errCode === 'TOKEN_SCOPE_INSUFFICIENT') {
-      msg = '访问令牌权限不足（当前操作需要 read_write 权限）';
+      msg = '访问令牌权限不足：当前令牌仅支持只读，请在平台「访问令牌」生成 read_write 权限令牌并在「任务源」中更新';
     }
     return { ok: false, status: res.status, code: errCode, error: msg };
   } catch (err) {
@@ -3326,7 +3334,13 @@ async function testDevCollabConnection({ baseUrl, token, projectIds = [] }) {
   };
 }
 
-function mapDevCollabTaskToItem(task, { req, project, peopleMap, baseUrl, assigneeId }) {
+function isBackendTaskTitle(title) {
+  const s = String(title || '').trim();
+  if (!s) return false;
+  return /后端|服务端/i.test(s);
+}
+
+function mapDevCollabTaskToItem(task, { req, project, peopleMap, baseUrl, assigneeId, backendName = '' }) {
   if (!task || !task.id) return null;
   const content = task.content && typeof task.content === 'object' ? task.content : {};
   const rawState = String(task.state || 'pending').trim().toLowerCase();
@@ -3356,6 +3370,7 @@ function mapDevCollabTaskToItem(task, { req, project, peopleMap, baseUrl, assign
       projectName: String(project?.name || '').trim(),
       assigneeId: taskAssigneeId,
       assigneeName,
+      backendName: String(backendName || '').trim(),
       url: baseUrl ? `${baseUrl}/` : '',
       scopeTag,
     },
@@ -3364,7 +3379,7 @@ function mapDevCollabTaskToItem(task, { req, project, peopleMap, baseUrl, assign
   );
 }
 
-function mapDevCollabDefectToItem(defect, { reqMap, project, peopleMap, baseUrl, assigneeId }) {
+function mapDevCollabDefectToItem(defect, { reqMap, project, peopleMap, baseUrl, assigneeId, backendName = '' }) {
   if (!defect || !defect.id) return null;
   const rawState = String(defect.state || 'triage').trim().toLowerCase();
   const st = DC_DEFECT_STATE_MAP[rawState] || { status: 'active', label: rawState || '激活' };
@@ -3394,6 +3409,7 @@ function mapDevCollabDefectToItem(defect, { reqMap, project, peopleMap, baseUrl,
       projectName: String(project?.name || '').trim(),
       assigneeId: defAssigneeId,
       assigneeName,
+      backendName: String(backendName || '').trim(),
       url: baseUrl ? `${baseUrl}/` : '',
       scopeTag,
     },
@@ -3492,18 +3508,68 @@ async function fetchDevCollabItems(dcCfg, { forceRefresh = false } = {}) {
     .slice(0, 60);
 
   const collected = [];
+  const reqBackendMap = new Map();
   await runWithConcurrency(sortedReqs, 6, async ({ req, project }) => {
     const tRes = await fetchDevCollabPaged(dcCfg, `/open/v1/requirements/${encodeURIComponent(String(req.id))}/local-tasks?limit=100`, { maxPages: 3, timeoutMs: 8000 });
     if (!tRes.ok) return;
+    // 从同需求全量任务中直接提取对应后端负责人（零额外请求）
+    const backendPeople = [];
+    const seenBackend = new Set();
     for (const t of tRes.items) {
-      const it = mapDevCollabTaskToItem(t, { req, project, peopleMap, baseUrl, assigneeId });
+      if (!isBackendTaskTitle(t?.content?.title)) continue;
+      const aid = String(t?.content?.assigneeId || '').trim();
+      const aname = peopleMap.get(aid)?.name || '';
+      const dedupKey = aid || aname;
+      if (aname && !seenBackend.has(dedupKey)) {
+        seenBackend.add(dedupKey);
+        backendPeople.push({ id: aid, name: aname });
+      }
+    }
+    const reqBackendFull = backendPeople.map((p) => p.name).join('、');
+    if (reqBackendFull) reqBackendMap.set(String(req.id), reqBackendFull);
+
+    for (const t of tRes.items) {
+      const taskAid = String(t?.content?.assigneeId || '').trim();
+      const selfIsBackend = isBackendTaskTitle(t?.content?.title);
+      const taskBackendName = selfIsBackend
+        ? backendPeople.filter((p) => p.id !== taskAid).map((p) => p.name).join('、')
+        : reqBackendFull;
+      const it = mapDevCollabTaskToItem(t, { req, project, peopleMap, baseUrl, assigneeId, backendName: taskBackendName });
       if (it) collected.push(it);
     }
   });
 
   for (const { defect, project } of defectPairs) {
-    const it = mapDevCollabDefectToItem(defect, { reqMap, project, peopleMap, baseUrl, assigneeId });
+    const defectBackendName = defect.requirementId ? (reqBackendMap.get(String(defect.requirementId)) || '') : '';
+    const it = mapDevCollabDefectToItem(defect, { reqMap, project, peopleMap, baseUrl, assigneeId, backendName: defectBackendName });
     if (it) collected.push(it);
+  }
+
+  // 若本地已绑定记录缺失或变更了 backendName / 状态，按需回写一次以便下次冷启动即刻展示
+  if (collected.length) {
+    const byKey = new Map(collected.map((it) => [it.key, it]));
+    const store = readLocalZentaoBindingsStore();
+    let changed = false;
+    for (const [k, rec] of Object.entries(store.bindings || {})) {
+      if (!rec) continue;
+      const hit = byKey.get(rec.key || `dc:${rec.type || 'task'}:${rec.id}`);
+      if (!hit) continue;
+      if (
+        (hit.backendName || '') !== (rec.backendName || '')
+        || (hit.status || '') !== (rec.status || '')
+        || (hit.statusLabel || '') !== (rec.statusLabel || '')
+      ) {
+        store.bindings[k] = {
+          ...rec,
+          status: hit.status || rec.status,
+          statusLabel: hit.statusLabel || rec.statusLabel,
+          rawState: hit.rawState || rec.rawState,
+          backendName: hit.backendName || '',
+        };
+        changed = true;
+      }
+    }
+    if (changed) writeLocalZentaoBindingsStore(store);
   }
 
   const warning = '';
@@ -9621,6 +9687,345 @@ app.api('/api/zentao/bind', async (data) => {
     };
   } catch (err) {
     return { ok: false, error: err?.message || '绑定任务失败' };
+  }
+}, 'POST');
+
+function syncDevCollabItemStateLocally(itemId, isBug, patchedFields) {
+  if (Array.isArray(devCollabLiveCache.items) && devCollabLiveCache.items.length) {
+    devCollabLiveCache.items = devCollabLiveCache.items.map((it) => (
+      String(it.id) === itemId && (it.type === 'bug') === isBug
+        ? { ...it, ...patchedFields }
+        : it
+    ));
+  }
+  const store = readLocalZentaoBindingsStore();
+  let storeChanged = false;
+  for (const [k, rec] of Object.entries(store.bindings || {})) {
+    if (rec && String(rec.id) === itemId && (rec.type === 'bug') === isBug) {
+      store.bindings[k] = { ...rec, ...patchedFields };
+      storeChanged = true;
+    }
+  }
+  if (storeChanged) {
+    writeLocalZentaoBindingsStore(store);
+  }
+}
+
+async function startDevCollabItem(dcCfg, rawItem, rawReason = '') {
+  const itemId = String(rawItem?.id || '').trim();
+  if (!itemId) {
+    return { ok: false, error: '缺少任务/缺陷 ID' };
+  }
+  const isBug = rawItem?.type === 'bug' || rawItem?.itemType === 'bug';
+  const customReason = String(rawReason || '').trim().slice(0, 4000);
+  let finalRawState = 'in_progress';
+  let alreadyStarted = false;
+
+  if (isBug) {
+    const dRes = await devCollabApiRequest(dcCfg, `/open/v1/defects/${encodeURIComponent(itemId)}`, { timeoutMs: 8000 });
+    if (!dRes.ok || !dRes.data?.id) {
+      return { ok: false, code: dRes.code, error: dRes.error || '读取缺陷最新状态失败' };
+    }
+    const defect = dRes.data;
+    const curState = String(defect.state || '').trim().toLowerCase();
+    let lockVersion = Number(defect.lockVersion || 1);
+    if (curState === 'retest' || curState === 'closed') {
+      const mappedDone = DC_DEFECT_STATE_MAP[curState] || { status: 'resolved', label: '待回归' };
+      syncDevCollabItemStateLocally(itemId, true, { status: mappedDone.status, statusLabel: mappedDone.label, rawState: curState, scopeTag: 'finished' });
+      return { ok: false, error: `该缺陷在平台已是「${mappedDone.label}」，无法重新开始` };
+    }
+    if (curState === 'in_progress' && !defect.blocked) {
+      alreadyStarted = true;
+      finalRawState = 'in_progress';
+    } else {
+      if (curState === 'triage') {
+        const startRes = await devCollabApiRequest(
+          dcCfg,
+          `/open/v1/defects/${encodeURIComponent(itemId)}/actions`,
+          {
+            method: 'POST',
+            body: { expectedLockVersion: lockVersion, action: 'start', reason: customReason || '开始修复缺陷' },
+            timeoutMs: 10000,
+          },
+        );
+        if (!startRes.ok) return { ok: false, code: startRes.code, error: startRes.error || '开始修复缺陷失败' };
+        lockVersion = Number(startRes.data?.lockVersion || lockVersion + 1);
+        finalRawState = String(startRes.data?.state || 'in_progress').trim().toLowerCase();
+      }
+      if (defect.blocked) {
+        const unblockRes = await devCollabApiRequest(
+          dcCfg,
+          `/open/v1/defects/${encodeURIComponent(itemId)}/actions`,
+          {
+            method: 'POST',
+            body: { expectedLockVersion: lockVersion, action: 'unblock', reason: customReason || '解除阻塞，继续修复' },
+            timeoutMs: 10000,
+          },
+        );
+        if (!unblockRes.ok) return { ok: false, code: unblockRes.code, error: unblockRes.error || '解除阻塞失败' };
+        finalRawState = String(unblockRes.data?.state || 'in_progress').trim().toLowerCase();
+      }
+    }
+  } else {
+    const tRes = await devCollabApiRequest(dcCfg, `/open/v1/local-tasks/${encodeURIComponent(itemId)}`, { timeoutMs: 8000 });
+    if (!tRes.ok || !tRes.data?.task?.id) {
+      return { ok: false, code: tRes.code, error: tRes.error || '读取任务最新状态失败' };
+    }
+    const task = tRes.data.task;
+    const curState = String(task.state || '').trim().toLowerCase();
+    const lockVersion = Number(task.lockVersion || 1);
+    const adoptionId = String(tRes.data?.technicalGate?.adoptionId || task.technicalAdoptionId || '').trim();
+    if (curState === 'in_progress') {
+      alreadyStarted = true;
+      finalRawState = 'in_progress';
+    } else if (['completed', 'released', 'cancelled'].includes(curState)) {
+      const mappedDone = DC_TASK_STATE_MAP[curState] || { status: 'done', label: '已完成' };
+      syncDevCollabItemStateLocally(itemId, false, { status: mappedDone.status, statusLabel: mappedDone.label, rawState: curState, scopeTag: 'finished' });
+      return { ok: false, error: `该任务在平台已是「${mappedDone.label}」，无法重新开始` };
+    } else {
+      const startBody = {
+        expectedLockVersion: lockVersion,
+        state: 'in_progress',
+        reason: customReason || (curState === 'blocked' ? '解除阻塞，继续开发' : '开始开发任务'),
+      };
+      if (adoptionId) startBody.expectedAdoptionId = adoptionId;
+      const startRes = await devCollabApiRequest(
+        dcCfg,
+        `/open/v1/local-tasks/${encodeURIComponent(itemId)}/transitions`,
+        { method: 'POST', body: startBody, timeoutMs: 10000 },
+      );
+      if (!startRes.ok) return { ok: false, code: startRes.code, error: startRes.error || '开始任务失败' };
+      finalRawState = String(startRes.data?.state || 'in_progress').trim().toLowerCase();
+    }
+  }
+
+  const mapped = isBug
+    ? (DC_DEFECT_STATE_MAP[finalRawState] || { status: 'active', label: '修复中' })
+    : (DC_TASK_STATE_MAP[finalRawState] || { status: 'doing', label: '进行中' });
+  const patchedFields = {
+    status: mapped.status,
+    statusLabel: mapped.label,
+    rawState: finalRawState,
+    scopeTag: 'assigned',
+  };
+  syncDevCollabItemStateLocally(itemId, isBug, patchedFields);
+
+  const displayId = rawItem?.displayId || rawItem?.code || `#${itemId.slice(0, 8)}`;
+  const msg = alreadyStarted
+    ? `${displayId} 在研发协作平台已是「${mapped.label}」，已同步最新状态`
+    : (isBug
+      ? `已开始修复缺陷 ${displayId} 并同步至研发协作平台（${mapped.label}）`
+      : `已开始任务 ${displayId} 并同步至研发协作平台（${mapped.label}）`);
+
+  return {
+    ok: true,
+    alreadyStarted,
+    message: msg,
+    patchedFields,
+  };
+}
+
+app.api('/api/zentao/start', async (data) => {
+  try {
+    const cfg = readTaskSourceConfig();
+    if (cfg.provider !== 'devcollab' || !cfg.devcollab.baseUrl || !cfg.devcollab.token) {
+      return { ok: false, error: '请先在顶部「任务源」配置研发协作平台与访问令牌' };
+    }
+    const workspace = String(data?.workspace || '').trim();
+    let mainRepoRoot = String(data?.mainRepoRoot || '').trim();
+    if (!mainRepoRoot && workspace) {
+      mainRepoRoot = inferMainRepoFromWorktreePath(workspace) || await resolveRepoRoot(workspace).catch(() => '');
+    }
+    const rawItem = data?.item;
+    if (!rawItem?.id) {
+      return { ok: false, error: '缺少需要开始的任务信息' };
+    }
+    const res = await startDevCollabItem(cfg.devcollab, rawItem, data?.reason || '');
+    if (!res.ok) return res;
+
+    const updatedItem = { ...rawItem, ...res.patchedFields };
+    // 任务状态变更不涉及 Git 仓库改动，直接返回纯内存计算的最新 bindings，避免 Windows 下额外拉起 6+ 个 git.exe 进程造成卡顿
+    return {
+      ok: true,
+      alreadyStarted: Boolean(res.alreadyStarted),
+      message: res.message,
+      item: updatedItem,
+      bindings: mainRepoRoot ? computeZentaoBindingsForRepo(mainRepoRoot) : undefined,
+    };
+  } catch (err) {
+    return { ok: false, error: err?.message || '同步开始任务失败' };
+  }
+}, 'POST');
+
+async function completeDevCollabItem(dcCfg, rawItem, rawReason = '') {
+  const itemId = String(rawItem?.id || '').trim();
+  if (!itemId) {
+    return { ok: false, error: '缺少任务/缺陷 ID' };
+  }
+  const isBug = rawItem?.type === 'bug' || rawItem?.itemType === 'bug';
+  const defaultReason = isBug ? '已修复，提交复测' : '已完成开发';
+  const cleanReason = (String(rawReason || '').trim() || defaultReason).slice(0, 4000);
+
+  let finalRawState = isBug ? 'retest' : 'completed';
+  let alreadyDone = false;
+
+  if (isBug) {
+    const dRes = await devCollabApiRequest(dcCfg, `/open/v1/defects/${encodeURIComponent(itemId)}`, { timeoutMs: 8000 });
+    if (!dRes.ok || !dRes.data?.id) {
+      return { ok: false, code: dRes.code, error: dRes.error || '读取缺陷最新状态失败' };
+    }
+    const defect = dRes.data;
+    const curState = String(defect.state || '').trim().toLowerCase();
+    let lockVersion = Number(defect.lockVersion || 1);
+    if (curState === 'retest' || curState === 'closed') {
+      finalRawState = curState;
+      alreadyDone = true;
+    } else {
+      if (curState === 'triage') {
+        const startRes = await devCollabApiRequest(
+          dcCfg,
+          `/open/v1/defects/${encodeURIComponent(itemId)}/actions`,
+          {
+            method: 'POST',
+            body: { expectedLockVersion: lockVersion, action: 'start', reason: '开始修复缺陷' },
+            timeoutMs: 10000,
+          },
+        );
+        if (!startRes.ok) return { ok: false, code: startRes.code, error: startRes.error || '开始修复缺陷失败' };
+        lockVersion = Number(startRes.data?.lockVersion || lockVersion + 1);
+      }
+      if (defect.blocked) {
+        const unblockRes = await devCollabApiRequest(
+          dcCfg,
+          `/open/v1/defects/${encodeURIComponent(itemId)}/actions`,
+          {
+            method: 'POST',
+            body: { expectedLockVersion: lockVersion, action: 'unblock', reason: '解除阻塞并提交复测' },
+            timeoutMs: 10000,
+          },
+        );
+        if (!unblockRes.ok) return { ok: false, code: unblockRes.code, error: unblockRes.error || '解除缺陷阻塞失败' };
+        lockVersion = Number(unblockRes.data?.lockVersion || lockVersion + 1);
+      }
+      const retestRes = await devCollabApiRequest(
+        dcCfg,
+        `/open/v1/defects/${encodeURIComponent(itemId)}/actions`,
+        {
+          method: 'POST',
+          body: {
+            expectedLockVersion: lockVersion,
+            action: 'submit_retest',
+            resolution: 'fixed',
+            reason: cleanReason,
+          },
+          timeoutMs: 10000,
+        },
+      );
+      if (!retestRes.ok) return { ok: false, code: retestRes.code, error: retestRes.error || '提交缺陷复测失败' };
+      finalRawState = String(retestRes.data?.state || 'retest').trim().toLowerCase();
+    }
+  } else {
+    const tRes = await devCollabApiRequest(dcCfg, `/open/v1/local-tasks/${encodeURIComponent(itemId)}`, { timeoutMs: 8000 });
+    if (!tRes.ok || !tRes.data?.task?.id) {
+      return { ok: false, code: tRes.code, error: tRes.error || '读取任务最新状态失败' };
+    }
+    const task = tRes.data.task;
+    const curState = String(task.state || '').trim().toLowerCase();
+    let lockVersion = Number(task.lockVersion || 1);
+    let adoptionId = String(tRes.data?.technicalGate?.adoptionId || task.technicalAdoptionId || '').trim();
+    if (curState === 'completed' || curState === 'released') {
+      finalRawState = curState;
+      alreadyDone = true;
+    } else if (curState === 'cancelled') {
+      return { ok: false, error: '该任务已在平台取消，无法标记完成' };
+    } else {
+      if (curState === 'pending' || curState === 'blocked') {
+        const startBody = {
+          expectedLockVersion: lockVersion,
+          state: 'in_progress',
+          reason: curState === 'blocked' ? '解除阻塞并完成任务' : '开始并完成任务',
+        };
+        if (adoptionId) startBody.expectedAdoptionId = adoptionId;
+        const startRes = await devCollabApiRequest(
+          dcCfg,
+          `/open/v1/local-tasks/${encodeURIComponent(itemId)}/transitions`,
+          { method: 'POST', body: startBody, timeoutMs: 10000 },
+        );
+        if (!startRes.ok) return { ok: false, code: startRes.code, error: startRes.error || '推进任务至进行中失败' };
+        lockVersion = Number(startRes.data?.lockVersion || lockVersion + 1);
+        if (startRes.data?.technicalAdoptionId) adoptionId = String(startRes.data.technicalAdoptionId).trim();
+      }
+      const doneBody = {
+        expectedLockVersion: lockVersion,
+        state: 'completed',
+        reason: cleanReason,
+      };
+      if (adoptionId) doneBody.expectedAdoptionId = adoptionId;
+      const doneRes = await devCollabApiRequest(
+        dcCfg,
+        `/open/v1/local-tasks/${encodeURIComponent(itemId)}/transitions`,
+        { method: 'POST', body: doneBody, timeoutMs: 10000 },
+      );
+      if (!doneRes.ok) return { ok: false, code: doneRes.code, error: doneRes.error || '同步完成任务失败' };
+      finalRawState = String(doneRes.data?.state || 'completed').trim().toLowerCase();
+    }
+  }
+
+  const mapped = isBug
+    ? (DC_DEFECT_STATE_MAP[finalRawState] || { status: 'resolved', label: '待回归' })
+    : (DC_TASK_STATE_MAP[finalRawState] || { status: 'done', label: '已完成' });
+  const patchedFields = {
+    status: mapped.status,
+    statusLabel: mapped.label,
+    rawState: finalRawState,
+    scopeTag: 'finished',
+  };
+  syncDevCollabItemStateLocally(itemId, isBug, patchedFields);
+
+  const displayId = rawItem?.displayId || rawItem?.code || `#${itemId.slice(0, 8)}`;
+  const msg = alreadyDone
+    ? `${displayId} 在研发协作平台已是「${mapped.label}」，已同步最新状态`
+    : (isBug
+      ? `已将缺陷 ${displayId} 标记已修复并提交复测（${mapped.label}）`
+      : `已完成任务 ${displayId} 并同步至研发协作平台（${mapped.label}）`);
+
+  return {
+    ok: true,
+    alreadyDone,
+    message: msg,
+    patchedFields,
+  };
+}
+
+app.api('/api/zentao/complete', async (data) => {
+  try {
+    const cfg = readTaskSourceConfig();
+    if (cfg.provider !== 'devcollab' || !cfg.devcollab.baseUrl || !cfg.devcollab.token) {
+      return { ok: false, error: '请先在顶部「任务源」配置研发协作平台与访问令牌' };
+    }
+    const workspace = String(data?.workspace || '').trim();
+    let mainRepoRoot = String(data?.mainRepoRoot || '').trim();
+    if (!mainRepoRoot && workspace) {
+      mainRepoRoot = inferMainRepoFromWorktreePath(workspace) || await resolveRepoRoot(workspace).catch(() => '');
+    }
+    const rawItem = data?.item;
+    if (!rawItem?.id) {
+      return { ok: false, error: '缺少需要完成的任务信息' };
+    }
+    const res = await completeDevCollabItem(cfg.devcollab, rawItem, data?.reason || '');
+    if (!res.ok) return res;
+
+    const updatedItem = { ...rawItem, ...res.patchedFields };
+    // 任务状态变更不涉及 Git 仓库改动，直接返回纯内存计算的最新 bindings，避免 Windows 下额外拉起 6+ 个 git.exe 进程造成卡顿
+    return {
+      ok: true,
+      alreadyDone: Boolean(res.alreadyDone),
+      message: res.message,
+      item: updatedItem,
+      bindings: mainRepoRoot ? computeZentaoBindingsForRepo(mainRepoRoot) : undefined,
+    };
+  } catch (err) {
+    return { ok: false, error: err?.message || '同步完成任务失败' };
   }
 }, 'POST');
 
