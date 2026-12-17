@@ -321,6 +321,7 @@ async function readAllRefsOnce(cwd) {
   ]).catch(() => ({ stdout: '' }));
   const localLines = [];
   const remoteLines = [];
+  const remoteHashLines = [];
   const remoteShortSet = new Set();
   const baseCandidates = new Map();
   for (const line of String(stdout || '').split(/\r?\n/)) {
@@ -342,7 +343,10 @@ async function readAllRefsOnce(cwd) {
       const relTime = cols[2] || '';
       const subj = cols.slice(6).join('\t');
       remoteLines.push(`${shortName}\t${hash}\t${relTime}\t${subj}`);
-      if (shortName) remoteShortSet.add(shortName);
+      if (shortName) {
+        remoteShortSet.add(shortName);
+        remoteHashLines.push(`${shortName}=${hash}`);
+      }
       if (fullRef === 'refs/remotes/origin/master' || fullRef === 'refs/remotes/origin/main') {
         baseCandidates.set(fullRef, { ref: shortName, hash });
       }
@@ -357,6 +361,7 @@ async function readAllRefsOnce(cwd) {
   return {
     localStdout: localLines.join('\n'),
     remoteStdout: remoteLines.join('\n'),
+    remoteHashSig: remoteHashLines.sort().join('\n'),
     remoteShortSet,
     mainBase,
   };
@@ -2664,7 +2669,7 @@ async function getRepoState(workspaceInput, prevEtag = '', opts = {}) {
     .update('\0')
     .update(refsInfo.localStdout)
     .update('\0')
-    .update(String(refsInfo.remoteStdout.length))
+    .update(refsInfo.remoteHashSig || String(refsInfo.remoteStdout.length))
     .update('\0')
     .update(stashRes.stdout)
     .update('\0')
@@ -8577,6 +8582,21 @@ app.api('/api/ai-resolve-cancel', async (data) => {
   }
 }, 'POST');
 
+const mrCheckFetchInFlight = new Map();
+const mrCheckFetchQueue = new Map();
+
+function runSerializedRepoFetch(commonDirKey, fn) {
+  const prev = mrCheckFetchQueue.get(commonDirKey) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  const tail = next.finally(() => {
+    if (mrCheckFetchQueue.get(commonDirKey) === tail) {
+      mrCheckFetchQueue.delete(commonDirKey);
+    }
+  });
+  mrCheckFetchQueue.set(commonDirKey, tail);
+  return next;
+}
+
 app.api('/api/mr/check-status', async (data) => {
   try {
     const repoRoot = await resolveRepoRoot(data.workspace);
@@ -8585,20 +8605,62 @@ app.api('/api/mr/check-status', async (data) => {
       : [];
     if (!targets.length) return { ok: true, envs: {} };
 
-    await runGit(repoRoot, ['fetch', 'origin', ...targets], 30000).catch(() => {});
+    const localOnly = Boolean(data.localOnly);
     const envs = {};
+    const needFetchTargets = [];
+    // 1) 先走本地 ref 快速判定（纯只读、无 .git/*.lock 锁争用；HEAD 已是 origin/<env> 祖先则必然已合入）
     for (const env of targets) {
       const remoteRef = `origin/${env}`;
-      const merged = await runGit(repoRoot, ['merge-base', '--is-ancestor', 'HEAD', remoteRef])
+      const mergedLocal = await runGit(repoRoot, ['merge-base', '--is-ancestor', 'HEAD', remoteRef])
         .then(() => true)
         .catch(() => false);
-      let hasConflict = !merged;
-      if (!merged) {
-        hasConflict = await runGit(repoRoot, ['merge-tree', '--write-tree', 'HEAD', remoteRef])
-          .then(() => false)
-          .catch(() => true);
+      if (mergedLocal) {
+        envs[env] = { merged: true, hasConflict: false };
+      } else {
+        needFetchTargets.push(env);
       }
-      envs[env] = { merged, hasConflict };
+    }
+    if (needFetchTargets.length) {
+      if (localOnly) {
+        // 仅本地只读检测时，未命中的分支不基于可能过期的本地 origin/<env> 做 merge-tree，避免误报「冲突已消除」
+        for (const env of needFetchTargets) {
+          envs[env] = { merged: false, hasConflict: true };
+        }
+        return { ok: true, envs };
+      }
+      // 2) 按共享 .git 目录串行化 + 同目标复用 in-flight fetch，避免 Windows 下多工作树并发写 FETCH_HEAD.lock
+      const commonDirRaw = await runGit(repoRoot, ['rev-parse', '--git-common-dir'])
+        .then((r) => String(r.stdout || '').trim())
+        .catch(() => '');
+      const commonDirKey = normalizeWsJobKey(commonDirRaw ? resolve(repoRoot, commonDirRaw) : repoRoot);
+      const fetchKey = `${commonDirKey}::${[...needFetchTargets].sort().join(',')}`;
+      let fetchPromise = mrCheckFetchInFlight.get(fetchKey);
+      if (!fetchPromise) {
+        fetchPromise = runSerializedRepoFetch(
+          commonDirKey,
+          () => runGit(repoRoot, ['fetch', 'origin', ...needFetchTargets], 30000).catch(() => {})
+        ).finally(() => {
+          if (mrCheckFetchInFlight.get(fetchKey) === fetchPromise) {
+            mrCheckFetchInFlight.delete(fetchKey);
+          }
+        });
+        mrCheckFetchInFlight.set(fetchKey, fetchPromise);
+      }
+      await fetchPromise;
+
+      for (const env of needFetchTargets) {
+        const remoteRef = `origin/${env}`;
+        const merged = await runGit(repoRoot, ['merge-base', '--is-ancestor', 'HEAD', remoteRef])
+          .then(() => true)
+          .catch(() => false);
+        let hasConflict = !merged;
+        if (!merged) {
+          hasConflict = await runGit(repoRoot, ['merge-tree', '--write-tree', 'HEAD', remoteRef])
+            .then(() => false)
+            .catch(() => true);
+        }
+        envs[env] = { merged, hasConflict };
+      }
     }
     return { ok: true, envs };
   } catch (err) {

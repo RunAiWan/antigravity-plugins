@@ -6358,6 +6358,9 @@
         if (!silent) state.pendingAction = null;
         render();
         if (!state.aiModelsLoaded) loadAiModels();
+        if (state.mrConflictEnvs?.length) {
+          triggerAutoMrStatusCheck(2000);
+        }
       } catch (err) {
         if (!silent) showToast(err.message || '加载失败', 'err');
       } finally {
@@ -6608,18 +6611,30 @@
     });
 
     let lastMrAutoCheckAt = 0;
-    function triggerAutoMrStatusCheck() {
-      if (!state.mrConflictEnvs?.length) return;
+    let mrStatusCheckInFlight = false;
+    let mrPanelEpoch = 0;
+    const mrNotifiedResolvedEnvs = new Set();
+
+    function hasActiveConflictWorktree() {
+      return (state.repo?.worktrees || []).some(
+        (wt) => wt.conflictTarget && (wt.isMerging || wt.conflictsCount > 0)
+      );
+    }
+
+    function triggerAutoMrStatusCheck(minGapMs = 2000, opts = {}) {
+      if (!state.mrConflictEnvs?.length || mrStatusCheckInFlight || state.busy) return;
       const now = Date.now();
-      if (now - lastMrAutoCheckAt > 2000) {
+      if (now - lastMrAutoCheckAt >= minGapMs) {
         lastMrAutoCheckAt = now;
-        checkMrConflictStatus(true);
+        // 若仍有解冲突工作树处于合并/冲突中，自动轮询仅走纯只读本地检测，避免 Windows 下并发 git fetch 争抢 .git 锁
+        const localOnly = Boolean(opts.localOnly || hasActiveConflictWorktree());
+        checkMrConflictStatus(true, { localOnly });
       }
     }
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') triggerAutoMrStatusCheck();
+      if (document.visibilityState === 'visible') triggerAutoMrStatusCheck(2000);
     });
-    window.addEventListener('focus', triggerAutoMrStatusCheck);
+    window.addEventListener('focus', () => triggerAutoMrStatusCheck(2000));
 
     $('btnPull').addEventListener('click', async () => {
       setBusy(true, $('btnPull'));
@@ -6693,7 +6708,8 @@
         if (summaryEl && !summaryEl.classList.contains('hidden')) {
           summaryEl.innerHTML = `<div class="mr-summary-item is-ok">✅ ${mergedSet.size ? `所有冲突已解决并合入 origin/${[...mergedSet].join(', ')}` : `所有冲突已消除，可直接点「开始建 MR」`}</div>`;
         }
-        if (activeMrJobId && !$('mrPromptBar')?.classList.contains('hidden')) {
+        const isJenkinsPrompt = Boolean(!$('btnMrJenkinsConfirm')?.classList.contains('hidden'));
+        if (activeMrJobId && !$('mrPromptBar')?.classList.contains('hidden') && !isJenkinsPrompt) {
           const stopJobId = activeMrJobId;
           // 先停止前端轮询并恢复表单按钮，防止 cancel 回调触发 pollOnce 用旧冲突日志覆盖刚同步的绿状态
           if (mrPollTimer) {
@@ -6715,16 +6731,27 @@
       }
     }
 
-    async function checkMrConflictStatus(silent = false) {
+    async function checkMrConflictStatus(silent = false, opts = {}) {
       const targets = Array.isArray(state.mrConflictEnvs) ? [...state.mrConflictEnvs] : [];
       if (!targets.length || !state.activeWorkspace) return;
+      if (mrStatusCheckInFlight) {
+        if (!silent) showToast('正在检测目标分支状态，请稍候…', 'ok');
+        return;
+      }
+      mrStatusCheckInFlight = true;
+      lastMrAutoCheckAt = Date.now();
+      const reqEpoch = mrPanelEpoch;
+      const reqWsKey = normalizeWsPath(state.activeWorkspace);
       const btn = $('btnCheckMrStatus');
       if (btn && !silent) btn.disabled = true;
       try {
         const res = await apiPost('/api/mr/check-status', {
           workspace: state.activeWorkspace,
           targets,
+          localOnly: Boolean(silent && opts.localOnly),
         });
+        // 若请求期间面板已重置、重跑 MR 或切换了工作区，直接丢弃过期响应，避免串台
+        if (reqEpoch !== mrPanelEpoch || normalizeWsPath(state.activeWorkspace) !== reqWsKey) return;
         if (!res?.ok || !res.envs) return;
         const mergedEnvs = [];
         const cleanEnvs = [];
@@ -6733,12 +6760,18 @@
           const info = res.envs[env];
           if (info?.merged) {
             mergedEnvs.push(env);
+          } else if (info && !info.hasConflict) {
+            // 冲突已消除（无须再拉工作树解冲突），移出冲突待检列表防止重复轮询和重复追加日志
+            cleanEnvs.push(env);
           } else {
             remaining.push(env);
-            if (info && !info.hasConflict) cleanEnvs.push(env);
           }
         }
         state.mrConflictEnvs = remaining;
+        // 先同步面板状态并收尾挂起的冲突 MR 进程（其内部依赖 mrPromptBar 可见态），再隐藏冲突操作条
+        if (mergedEnvs.length || cleanEnvs.length) {
+          applyMrResolvedStatusToPanel(mergedEnvs, cleanEnvs, remaining);
+        }
         if (remaining.length) {
           $('mrResolveBtns').innerHTML = remaining
             .map((env) => `<button class="btn btn-sm btn-purple" data-mr-resolve-env="${escapeHtml(env)}">⚡ 工作树解冲突 (${escapeHtml(env)})</button>`)
@@ -6749,10 +6782,11 @@
           $('mrResolveBtns').innerHTML = '';
           $('mrPromptBar').classList.add('hidden');
         }
-        if (mergedEnvs.length || cleanEnvs.length) {
-          applyMrResolvedStatusToPanel(mergedEnvs, cleanEnvs, remaining);
-        }
         const mergedBanner = $('mrMergedBanner');
+        const newMerged = mergedEnvs.filter((env) => !mrNotifiedResolvedEnvs.has(`m:${env}`));
+        const newClean = cleanEnvs.filter((env) => !mrNotifiedResolvedEnvs.has(`c:${env}`));
+        newMerged.forEach((env) => mrNotifiedResolvedEnvs.add(`m:${env}`));
+        newClean.forEach((env) => mrNotifiedResolvedEnvs.add(`c:${env}`));
         if (mergedEnvs.length || cleanEnvs.length) {
           const parts = [];
           if (mergedEnvs.length) parts.push(`✅ 已检测到当前分支合入 origin/${mergedEnvs.join(', ')}，冲突已解决并完成合并`);
@@ -6761,10 +6795,12 @@
             mergedBanner.textContent = parts.join('；');
             mergedBanner.classList.remove('hidden');
           }
-          const logEl = $('mrLog');
-          if (logEl) {
-            logEl.innerHTML += `\n${formatMrLogHtml(parts.join('\n'))}`;
-            logEl.scrollTop = logEl.scrollHeight;
+          if (newMerged.length || newClean.length) {
+            const logEl = $('mrLog');
+            if (logEl) {
+              logEl.innerHTML += `\n${formatMrLogHtml(parts.join('\n'))}`;
+              logEl.scrollTop = logEl.scrollHeight;
+            }
           }
           renderList();
           if (!silent) showToast(parts[0], 'ok');
@@ -6772,6 +6808,7 @@
           showToast(`目标分支 (${remaining.join(', ')}) 仍存在冲突或尚未合入`, 'ok');
         }
       } finally {
+        mrStatusCheckInFlight = false;
         if (btn) btn.disabled = false;
       }
     }
@@ -6779,6 +6816,8 @@
     $('btnCheckMrStatus')?.addEventListener('click', () => checkMrConflictStatus(false));
 
     function resetMrResultPanel() {
+      mrPanelEpoch += 1;
+      mrNotifiedResolvedEnvs.clear();
       $('mrResult').classList.add('hidden');
       $('mrMergedBanner')?.classList.add('hidden');
       if ($('mrMergedBanner')) $('mrMergedBanner').textContent = '';
@@ -7286,6 +7325,8 @@
       btn.classList.add('is-loading');
       setMrFormDisabled(true);
       $('btnStopMr').classList.remove('hidden');
+      mrPanelEpoch += 1;
+      mrNotifiedResolvedEnvs.clear();
       $('mrMergedBanner')?.classList.add('hidden');
       $('mrResolveBar').classList.add('hidden');
       $('mrResolveBtns').innerHTML = '';
@@ -11765,6 +11806,8 @@
       } else if (!state.repo && primary && state.loadingWsKey !== primaryKey) {
         state.activeWorkspace = primary;
         loadState(false, null, true);
+      } else if (primary && primaryKey === normalizeWsPath(state.activeWorkspace) && state.mrConflictEnvs?.length) {
+        triggerAutoMrStatusCheck(1500);
       }
     }
 
@@ -11793,7 +11836,16 @@
       });
 
       // Auto-refresh: single adaptive ETag polling (Windows 10s / macOS 3s) + throttled refresh on window focus / tab visible
-      setInterval(() => loadState(true), isWinPlatform() ? 10000 : 3000);
+      setInterval(() => {
+        loadState(true);
+        if (
+          document.visibilityState === 'visible'
+          && state.mrConflictEnvs?.length
+          && !$('mrBox')?.classList.contains('hidden')
+        ) {
+          triggerAutoMrStatusCheck(isWinPlatform() ? 20000 : 12000);
+        }
+      }, isWinPlatform() ? 10000 : 3000);
       window.addEventListener('focus', () => {
         if (Date.now() - state.lastLoadAt >= 2000) loadState(true);
       });
