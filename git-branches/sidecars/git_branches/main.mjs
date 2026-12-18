@@ -1952,6 +1952,22 @@ function isDirNonEmpty(dirPath) {
   }
 }
 
+async function repairSubmoduleOrigin(mainRepoRoot, wtPath, subPath) {
+  const mainSub = join(mainRepoRoot, subPath);
+  const wtSub = join(wtPath, subPath);
+  if (!existsSync(join(mainSub, '.git')) || !existsSync(join(wtSub, '.git'))) return;
+  try {
+    const wtUrlRes = await runGit(wtSub, ['remote', 'get-url', 'origin']).catch(() => ({ stdout: '' }));
+    const wtUrl = wtUrlRes.stdout.trim();
+    if (wtUrl && !/^file:\/\//i.test(wtUrl)) return;
+    const origUrlRes = await runGit(mainSub, ['remote', 'get-url', 'origin']).catch(() => ({ stdout: '' }));
+    const origUrl = origUrlRes.stdout.trim();
+    if (origUrl && !/^file:\/\//i.test(origUrl)) {
+      await runGit(wtSub, ['remote', 'set-url', 'origin', origUrl]).catch(() => {});
+    }
+  } catch {}
+}
+
 async function initWorktreeSubmodules(mainRepoRoot, wtPath) {
   const entries = await getSubmoduleEntries(mainRepoRoot);
   if (!entries.length) return;
@@ -1991,26 +2007,38 @@ async function initWorktreeSubmodules(mainRepoRoot, wtPath) {
       // Windows 优先走离线直克隆：彻底跳过 git submodule 内部拉起 sh.exe/conhost 闪黑框，同时绕过协议限制
       if (process.platform === 'win32') {
         try {
-          if (await tryOfflineClone()) continue;
+          if (await tryOfflineClone()) {
+            await repairSubmoduleOrigin(mainRepoRoot, wtPath, subPath);
+            continue;
+          }
         } catch {}
       }
 
       // 1. 尝试标准 git submodule update（使用标准 file:/// URL + protocol.file.allow=always，禁用 hooks）
       try {
         await runGit(wtPath, [...NO_HOOKS_ARGS, '-c', 'protocol.file.allow=always', '-c', 'checkout.workers=0', '-c', `submodule.${subName}.url=${mainSubFileUrl}`, 'submodule', 'update', '--init', '--', subPath], 60000);
-        if (isDirNonEmpty(wtSub)) continue;
+        if (isDirNonEmpty(wtSub)) {
+          await repairSubmoduleOrigin(mainRepoRoot, wtPath, subPath);
+          continue;
+        }
       } catch {}
 
       // 2. 非 Windows 离线直克隆兜底
       if (process.platform !== 'win32') {
         try {
-          if (await tryOfflineClone()) continue;
+          if (await tryOfflineClone()) {
+            await repairSubmoduleOrigin(mainRepoRoot, wtPath, subPath);
+            continue;
+          }
         } catch {}
       }
 
       try {
         await runGit(wtPath, [...NO_HOOKS_ARGS, '-c', 'protocol.file.allow=always', '-c', 'checkout.workers=0', 'submodule', 'update', '--init', '--reference', mainSubFileUrl, '--', subPath], 60000);
-        if (isDirNonEmpty(wtSub)) continue;
+        if (isDirNonEmpty(wtSub)) {
+          await repairSubmoduleOrigin(mainRepoRoot, wtPath, subPath);
+          continue;
+        }
       } catch {}
     }
 
@@ -6769,11 +6797,11 @@ function spawnMrJob({ repoRoot, scriptPath, pkg, sourceBranch, targets, autoMerg
   const args = [
     scriptPath,
     '--pkg', pkg,
-    '--source', sourceBranch,
     '--targets', targets.join(','),
     autoMerge !== false ? '--auto-merge' : '--no-merge',
     toMaster ? '--to-master' : '--no-master',
   ];
+  if (sourceBranch) args.push('--source', sourceBranch);
   if (!jenkins) args.push('--no-jenkins');
   if (title) args.push('--title', title);
 
@@ -6903,9 +6931,36 @@ app.api('/api/create-mr/start', async (data) => {
       return { ok: false, error: '当前仓库未找到 MR 批量脚本' };
     }
     const curState = await getRepoState(repoRoot);
-    if (curState.detached || !curState.currentBranch) {
-      return { ok: false, error: '当前处于 detached HEAD，无法创建 MR' };
+    const pkg = ['root', 'mods', 'all'].includes(data.pkg) ? data.pkg : 'root';
+    const modsTarget = String(curState.modsName || '').trim();
+    const subs = Array.isArray(curState.submodules) ? curState.submodules : [];
+    const modsSub = (modsTarget && subs.find((s) => s.name === modsTarget || s.relPath === modsTarget)) || subs[0] || null;
+
+    if (pkg !== 'root' && modsSub && curState.mainRepoRoot) {
+      await repairSubmoduleOrigin(curState.mainRepoRoot, repoRoot, modsSub.relPath || modsSub.name).catch(() => {});
     }
+
+    let sourceBranch = '';
+    if (pkg === 'root') {
+      if (curState.detached || !curState.currentBranch) {
+        return { ok: false, error: '当前处于 detached HEAD，无法创建 MR' };
+      }
+      sourceBranch = curState.currentBranch;
+    } else if (pkg === 'mods') {
+      if (!modsSub || modsSub.detached || !modsSub.currentBranch) {
+        return { ok: false, error: '子包当前处于 detached HEAD 或未就绪，无法创建 MR' };
+      }
+      sourceBranch = modsSub.currentBranch;
+    } else {
+      if (curState.detached || !curState.currentBranch) {
+        return { ok: false, error: '主仓库处于 detached HEAD，无法创建 MR' };
+      }
+      if (modsSub && (modsSub.detached || !modsSub.currentBranch)) {
+        return { ok: false, error: '子包处于 detached HEAD，无法创建 MR' };
+      }
+      sourceBranch = modsSub && modsSub.currentBranch === curState.currentBranch ? curState.currentBranch : '';
+    }
+
     const targets = Array.isArray(data.targets)
       ? data.targets.map((t) => String(t).trim()).filter(Boolean)
       : [];
@@ -6913,12 +6968,11 @@ app.api('/api/create-mr/start', async (data) => {
       return { ok: false, error: '请至少选择一个目标分支（如 uat / test）' };
     }
 
-    const pkg = ['root', 'mods', 'all'].includes(data.pkg) ? data.pkg : 'root';
     const job = spawnMrJob({
       repoRoot,
       scriptPath,
       pkg,
-      sourceBranch: curState.currentBranch,
+      sourceBranch,
       targets,
       autoMerge: data.autoMerge !== false,
       toMaster: Boolean(data.toMaster),
