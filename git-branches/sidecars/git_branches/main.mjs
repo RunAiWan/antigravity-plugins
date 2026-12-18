@@ -6823,6 +6823,8 @@ function spawnMrJob({ repoRoot, scriptPath, pkg, sourceBranch, targets, autoMerg
     }
     clearPromptState();
     const tail = job.output.slice(-300);
+    const lastNewline = job.output.lastIndexOf('\n');
+    const lastLine = (lastNewline >= 0 ? job.output.slice(lastNewline + 1) : job.output).trim();
     if (!answeredPrompts.has('title') && /请输入 MR 标题[^\n]*:\s*$/.test(tail)) {
       answeredPrompts.add('title');
       try { child.stdin.write(`${title || ''}\n`); } catch {}
@@ -6846,9 +6848,8 @@ function spawnMrJob({ repoRoot, scriptPath, pkg, sourceBranch, targets, autoMerg
       job.pendingPrompt = lastLine || '请选择需要构建的环境 [勾选分支/跳过构建]:';
       return;
     }
-    const lastNewline = job.output.lastIndexOf('\n');
-    const lastLine = (lastNewline >= 0 ? job.output.slice(lastNewline + 1) : job.output).trim();
-    if (/是否需要关闭冲突 MR[？?]/.test(tail)) {
+    if (!answeredPrompts.has('conflict') && /是否需要关闭冲突 MR[？?][^\n]*:\s*$/.test(tail)) {
+      answeredPrompts.add('conflict');
       job.waitingConflictChoice = true;
       job.pendingPrompt = lastLine || '是否需要关闭冲突 MR？[输入序号/直接回车跳过关闭]:';
       return;

@@ -7049,6 +7049,8 @@
     function resetMrResultPanel() {
       mrPanelEpoch += 1;
       mrNotifiedResolvedEnvs.clear();
+      mrPromptCurrentSig = '';
+      mrPromptSuppressedSig = '';
       $('mrResult').classList.add('hidden');
       $('mrMergedBanner')?.classList.add('hidden');
       if ($('mrMergedBanner')) $('mrMergedBanner').textContent = '';
@@ -7098,6 +7100,8 @@
     });
 
     let activeMrJobId = null;
+    let mrPromptCurrentSig = '';
+    let mrPromptSuppressedSig = '';
     let mrPollTimer = null;
 
     const MR_STEP_ICONS = {
@@ -7174,8 +7178,25 @@
       return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     }
 
+    function extractClosedConflictEnvs(rawOutput) {
+      const text = normalizeMrLogText(rawOutput);
+      const envs = new Set();
+      const re = /正在关闭\s+(?:\[([^\]]+)\]\s*)?\[([a-zA-Z0-9._-]+)\]\s*MR\s*\([^)]*\)[^\n]*已成功关闭/g;
+      let m;
+      while ((m = re.exec(text)) !== null) {
+        const pkg = (m[1] || '').trim();
+        const env = (m[2] || '').trim();
+        if (env) {
+          envs.add(env);
+          if (pkg) envs.add(`${pkg}:${env}`);
+        }
+      }
+      return envs;
+    }
+
     function parseMrSteps(rawOutput, targets, opts = {}) {
       const text = normalizeMrLogText(rawOutput);
+      const closedConflictEnvs = extractClosedConflictEnvs(text);
       const { isRunning = false, autoMerge = true, toMaster = false, jenkins = false } = opts;
       const summaryPos = text.search(/全仓库执行结果汇总/);
       const mainText = summaryPos >= 0 ? text.slice(0, summaryPos) : text;
@@ -7248,6 +7269,10 @@
           let label = `向 [${env}] 创建${autoMerge ? '并自动合并 ' : ''}MR`;
           let sub = '';
 
+          const isClosedConflict = sec.repoName
+            ? (closedConflictEnvs.has(`${sec.repoName}:${env}`) || closedConflictEnvs.has(env))
+            : closedConflictEnvs.has(env);
+
           if (!envChunk) {
             if (!isRunning && /❌|失败/.test(b)) {
               status = 'pending';
@@ -7263,8 +7288,13 @@
               status = 'warn';
               label = '[master] 前置未就绪，已安全阻断';
             } else if (/存在合并冲突|存在代码冲突/.test(envChunk)) {
-              status = 'error';
-              label = '[master] 存在合并冲突，需先解决冲突';
+              if (isClosedConflict) {
+                status = 'warn';
+                label = '[master] 合并已关闭（冲突 MR 已关闭）';
+              } else {
+                status = 'error';
+                label = '[master] 存在合并冲突，需先解决冲突';
+              }
             } else if (/创建[^\n]*MR 失败|创建 MR 失败/.test(envChunk)) {
               status = 'error';
               label = '向 [master] 创建 MR 失败';
@@ -7294,8 +7324,13 @@
             status = 'done';
             label = `已创建并自动合并到 [${env}]`;
           } else if (/存在合并冲突|存在代码冲突/.test(envChunk)) {
-            status = 'error';
-            label = `[${env}] 存在合并冲突，需先解决冲突`;
+            if (isClosedConflict) {
+              status = 'warn';
+              label = `[${env}] 合并已关闭（冲突 MR 已关闭）`;
+            } else {
+              status = 'error';
+              label = `[${env}] 存在合并冲突，需先解决冲突`;
+            }
           } else if (/创建 MR 失败/.test(envChunk)) {
             status = 'error';
             label = `向 [${env}] 创建 MR 失败`;
@@ -7349,6 +7384,8 @@
 
     function extractMrSummary(rawOutput) {
       const text = normalizeMrLogText(rawOutput);
+      const closedEnvs = [...extractClosedConflictEnvs(text)].filter((e) => !e.includes(':'));
+      const closedSet = new Set(closedEnvs);
       const idx = text.search(/全仓库执行结果汇总/);
       const scope = idx >= 0 ? text.slice(idx) : '';
       const lines = scope.split('\n').map((l) => l.trim()).filter(Boolean);
@@ -7357,6 +7394,13 @@
         if (/^[=\-─]{6,}$/.test(line) || /全仓库执行结果汇总/.test(line)) continue;
         if (/^(📦|🎉|✅|❌|⚠️|⚡|🔗|👑)/.test(line)) {
           if (/^📦\s*【/.test(line)) continue;
+          if (closedSet.size && /^⚠️\s*检测到存在代码冲突的合并请求/.test(line)) {
+            items.push({ type: 'warn', text: `⚠️ 合并已关闭：已关闭冲突 MR（${closedEnvs.join(', ')}）` });
+            continue;
+          }
+          if (closedSet.size && /^❌\s*存在代码冲突需先解决/.test(line)) {
+            continue;
+          }
           let type = 'info';
           let displayText = line;
           if (/^👑/.test(line)) {
@@ -7502,6 +7546,7 @@
 
     async function sendMrInput(val) {
       if (!activeMrJobId) return;
+      mrPromptSuppressedSig = mrPromptCurrentSig;
       $('mrPromptBar').classList.add('hidden');
       await apiPost('/api/create-mr/input', { jobId: activeMrJobId, input: val }).catch(() => {});
     }
@@ -7558,6 +7603,8 @@
       $('btnStopMr').classList.remove('hidden');
       mrPanelEpoch += 1;
       mrNotifiedResolvedEnvs.clear();
+      mrPromptCurrentSig = '';
+      mrPromptSuppressedSig = '';
       $('mrMergedBanner')?.classList.add('hidden');
       $('mrResolveBar').classList.add('hidden');
       $('mrResolveBtns').innerHTML = '';
@@ -7608,18 +7655,24 @@
             urlMeta = rendered?.urlMeta || urlMeta;
             const logEl = $('mrLog');
             logEl.innerHTML = formatMrLogHtml(st.output);
+            const closedConflictEnvs = extractClosedConflictEnvs(st.output);
             if (/存在合并冲突|存在代码冲突|合并冲突|conflict/i.test(st.output) || st.waitingConflictChoice) {
               const found = [];
               for (const env of targets) {
                 const re = new RegExp(`(${env}[^\\n]*(冲突|conflict)|(冲突|conflict)[^\\n]*${env})`, 'i');
                 if (re.test(st.output)) found.push(env);
               }
-              const envs = found.length ? found : targets;
+              const envs = (found.length ? found : targets).filter((env) => !closedConflictEnvs.has(env));
               state.mrConflictEnvs = envs;
-              $('mrResolveBtns').innerHTML = envs
-                .map((env) => `<button class="btn btn-sm btn-purple" data-mr-resolve-env="${escapeHtml(env)}">⚡ 工作树解冲突 (${escapeHtml(env)})</button>`)
-                .join('');
-              $('mrResolveBar').classList.remove('hidden');
+              if (envs.length) {
+                $('mrResolveBtns').innerHTML = envs
+                  .map((env) => `<button class="btn btn-sm btn-purple" data-mr-resolve-env="${escapeHtml(env)}">⚡ 工作树解冲突 (${escapeHtml(env)})</button>`)
+                  .join('');
+                $('mrResolveBar').classList.remove('hidden');
+              } else {
+                $('mrResolveBar').classList.add('hidden');
+                $('mrResolveBtns').innerHTML = '';
+              }
             }
           }
           const urls = Array.isArray(st.urls) ? st.urls : [];
@@ -7640,13 +7693,17 @@
             }).join('')
             : '';
           const promptText = st.pendingPrompt || (st.waitingConflictChoice ? '⚠️ 检测到存在代码冲突的 MR，是否需要关闭这些冲突 MR？' : '');
-          const showPrompt = Boolean(st.running && (promptText || st.waitingConflictChoice || st.waitingJenkinsChoice));
+          const rawShowPrompt = Boolean(st.running && (promptText || st.waitingConflictChoice || st.waitingJenkinsChoice));
+          const isJenkins = Boolean(st.waitingJenkinsChoice && Array.isArray(st.jenkinsChoices) && st.jenkinsChoices.length);
+          const isConflict = Boolean(!isJenkins && (st.waitingConflictChoice || /是否需要关闭冲突 MR/.test(promptText)));
+          const promptSig = rawShowPrompt ? `${isJenkins ? 'J' : (isConflict ? 'C' : 'P')}:${promptText}` : '';
+          mrPromptCurrentSig = promptSig;
+          if (!rawShowPrompt) mrPromptSuppressedSig = '';
+          const showPrompt = Boolean(rawShowPrompt && promptSig !== mrPromptSuppressedSig);
           const promptBar = $('mrPromptBar');
           const wasHidden = promptBar.classList.contains('hidden');
           promptBar.classList.toggle('hidden', !showPrompt);
           if (showPrompt) {
-            const isJenkins = Boolean(st.waitingJenkinsChoice && Array.isArray(st.jenkinsChoices) && st.jenkinsChoices.length);
-            const isConflict = Boolean(!isJenkins && (st.waitingConflictChoice || /是否需要关闭冲突 MR/.test(promptText)));
             $('mrPromptText').textContent = isJenkins ? '🚀 请选择需要触发 Jenkins 构建的分支：' : promptText;
             const jenkinsBox = $('mrJenkinsChoices');
             if (isJenkins) {
