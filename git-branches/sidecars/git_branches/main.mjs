@@ -2883,6 +2883,8 @@ const DC_TASK_STATE_MAP = {
   pending: { status: 'wait', label: '未开始' },
   in_progress: { status: 'doing', label: '进行中' },
   blocked: { status: 'pause', label: '已阻塞' },
+  testing: { status: 'done', label: '开发完成' },
+  in_test: { status: 'done', label: '测试中' },
   completed: { status: 'done', label: '已完成' },
   released: { status: 'done', label: '已发布' },
   cancelled: { status: 'cancel', label: '已取消' },
@@ -9778,7 +9780,7 @@ async function startDevCollabItem(dcCfg, rawItem, rawReason = '') {
     if (curState === 'in_progress') {
       alreadyStarted = true;
       finalRawState = 'in_progress';
-    } else if (['completed', 'released', 'cancelled'].includes(curState)) {
+    } else if (['testing', 'in_test', 'completed', 'released', 'cancelled'].includes(curState)) {
       const mappedDone = DC_TASK_STATE_MAP[curState] || { status: 'done', label: '已完成' };
       syncDevCollabItemStateLocally(itemId, false, { status: mappedDone.status, statusLabel: mappedDone.label, rawState: curState, scopeTag: 'finished' });
       return { ok: false, error: `该任务在平台已是「${mappedDone.label}」，无法重新开始` };
@@ -9866,7 +9868,7 @@ async function completeDevCollabItem(dcCfg, rawItem, rawReason = '') {
   const defaultReason = isBug ? '已修复，提交复测' : '已完成开发';
   const cleanReason = (String(rawReason || '').trim() || defaultReason).slice(0, 4000);
 
-  let finalRawState = isBug ? 'retest' : 'completed';
+  let finalRawState = isBug ? 'retest' : 'testing';
   let alreadyDone = false;
 
   if (isBug) {
@@ -9933,7 +9935,7 @@ async function completeDevCollabItem(dcCfg, rawItem, rawReason = '') {
     const curState = String(task.state || '').trim().toLowerCase();
     let lockVersion = Number(task.lockVersion || 1);
     let adoptionId = String(tRes.data?.technicalGate?.adoptionId || task.technicalAdoptionId || '').trim();
-    if (curState === 'completed' || curState === 'released') {
+    if (curState === 'testing' || curState === 'in_test' || curState === 'completed' || curState === 'released') {
       finalRawState = curState;
       alreadyDone = true;
     } else if (curState === 'cancelled') {
@@ -9957,7 +9959,7 @@ async function completeDevCollabItem(dcCfg, rawItem, rawReason = '') {
       }
       const doneBody = {
         expectedLockVersion: lockVersion,
-        state: 'completed',
+        state: 'testing',
         reason: cleanReason,
       };
       if (adoptionId) doneBody.expectedAdoptionId = adoptionId;
@@ -9967,7 +9969,7 @@ async function completeDevCollabItem(dcCfg, rawItem, rawReason = '') {
         { method: 'POST', body: doneBody, timeoutMs: 10000 },
       );
       if (!doneRes.ok) return { ok: false, code: doneRes.code, error: doneRes.error || '同步完成任务失败' };
-      finalRawState = String(doneRes.data?.state || 'completed').trim().toLowerCase();
+      finalRawState = String(doneRes.data?.state || 'testing').trim().toLowerCase();
     }
   }
 
