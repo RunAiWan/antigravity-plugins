@@ -1725,6 +1725,28 @@
     .collapse-arrow.collapsed {
       transform: rotate(0deg);
     }
+    .commit-detail-collapse {
+      display: grid;
+      grid-template-rows: 0fr;
+      opacity: 0;
+      transition:
+        grid-template-rows 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .commit-detail-collapse.is-open {
+      grid-template-rows: 1fr;
+      opacity: 1;
+    }
+    @starting-style {
+      .commit-detail-collapse.is-open {
+        grid-template-rows: 0fr;
+        opacity: 0;
+      }
+    }
+    .commit-detail-inner {
+      min-height: 0;
+      overflow: hidden;
+    }
     .panel-box {
       background: var(--gb-card);
       border: 1px solid var(--gb-border);
@@ -6007,6 +6029,41 @@
       </div>`;
     }
 
+    function renderCommitDetailHtml(hash, det, targetWorkspace, wsAttr) {
+      if (!det) {
+        return `<div class="diff-viewer"><div class="diff-line diff-meta">正在加载提交详情…</div></div>`;
+      }
+      if (det.error) {
+        return `<div class="diff-viewer"><div class="diff-line diff-del">${escapeHtml(det.error)}</div></div>`;
+      }
+      const filesHtml = (det.files || []).map((f) => {
+        const cfKey = `${targetWorkspace}:${hash}:${f.file}`;
+        const fOpen = state.expandedCommitFileKey === cfKey;
+        const fDiff = fOpen
+          ? `<div class="diff-viewer">${state.commitFileDiffCache[cfKey] ? renderDiffHtml(state.commitFileDiffCache[cfKey]) : '<div class="diff-line diff-meta">正在加载 Diff…</div>'}</div>`
+          : '';
+        return `<div class="file-row-wrap" style="margin-top:4px">
+          <div class="file-row" data-act="toggle-commit-file" ${wsAttr} data-hash="${escapeHtml(hash)}" data-file="${escapeHtml(f.file)}">
+            <div class="file-left" data-tip="${escapeHtml(f.file)}（点击查看本次提交 Diff）">
+              ${extBadge(f.name)}
+              <span class="file-fname">${escapeHtml(f.name)}</span>
+              ${f.dir ? `<span class="file-dir">${escapeHtml(f.dir)}</span>` : ''}
+            </div>
+            <div class="file-right">
+              <button class="btn btn-xs" data-act="open-file" ${wsAttr} data-hash="${escapeHtml(hash)}" data-file="${escapeHtml(f.file)}" data-tip="在 IDE 中打开文件并定位到修改位置">↗</button>
+              <span class="status-letter st-${escapeHtml(f.status)}">${escapeHtml(f.status)}</span>
+            </div>
+          </div>
+          ${fDiff}
+        </div>`;
+      }).join('');
+      return `<div style="border-top:1px solid var(--gb-border);padding:8px 10px;background:var(--gb-bg)">
+        <pre class="mr-log" style="max-height:120px;margin-bottom:6px;color:var(--gb-fg)">${escapeHtml(det.body)}</pre>
+        <div style="font-size:11px;color:var(--gb-subtle);margin-bottom:4px">${escapeHtml(det.author)} · ${escapeHtml(det.date)} · 改动 ${(det.files || []).length} 个文件</div>
+        ${filesHtml}
+      </div>`;
+    }
+
     function renderRepoTabBody(repo, { targetWorkspace, tab, query = '', groupPrefix = '' }) {
       const q = query.trim().toLowerCase();
       const pa = state.pendingAction;
@@ -6349,47 +6406,14 @@
               : `<button class="btn btn-sm btn-amber" data-act="ask-reset-last" ${wsAttr} data-tip="撤回上次提交，保留所有改动到暂存区 (git reset --soft HEAD~1)">撤回</button>`;
           }
 
-          let detailHtml = '';
-          if (isExpanded) {
-            const det = state.commitDetailCache[commitKey];
-            if (!det) {
-              detailHtml = `<div class="diff-viewer"><div class="diff-line diff-meta">正在加载提交详情…</div></div>`;
-            } else if (det.error) {
-              detailHtml = `<div class="diff-viewer"><div class="diff-line diff-del">${escapeHtml(det.error)}</div></div>`;
-            } else {
-              const filesHtml = (det.files || []).map((f) => {
-                const cfKey = `${targetWorkspace}:${c.hash}:${f.file}`;
-                const fOpen = state.expandedCommitFileKey === cfKey;
-                const fDiff = fOpen
-                  ? `<div class="diff-viewer">${state.commitFileDiffCache[cfKey] ? renderDiffHtml(state.commitFileDiffCache[cfKey]) : '<div class="diff-line diff-meta">正在加载 Diff…</div>'}</div>`
-                  : '';
-                return `<div class="file-row-wrap" style="margin-top:4px">
-                  <div class="file-row" data-act="toggle-commit-file" ${wsAttr} data-hash="${escapeHtml(c.hash)}" data-file="${escapeHtml(f.file)}">
-                    <div class="file-left" data-tip="${escapeHtml(f.file)}（点击查看本次提交 Diff）">
-                      ${extBadge(f.name)}
-                      <span class="file-fname">${escapeHtml(f.name)}</span>
-                      ${f.dir ? `<span class="file-dir">${escapeHtml(f.dir)}</span>` : ''}
-                    </div>
-                    <div class="file-right">
-                      <button class="btn btn-xs" data-act="open-file" ${wsAttr} data-hash="${escapeHtml(c.hash)}" data-file="${escapeHtml(f.file)}" data-tip="在 IDE 中打开文件并定位到修改位置">↗</button>
-                      <span class="status-letter st-${escapeHtml(f.status)}">${escapeHtml(f.status)}</span>
-                    </div>
-                  </div>
-                  ${fDiff}
-                </div>`;
-              }).join('');
-              detailHtml = `<div style="border-top:1px solid var(--gb-border);padding:8px 10px;background:var(--gb-bg)">
-                <pre class="mr-log" style="max-height:120px;margin-bottom:6px;color:var(--gb-fg)">${escapeHtml(det.body)}</pre>
-                <div style="font-size:11px;color:var(--gb-subtle);margin-bottom:4px">${escapeHtml(det.author)} · ${escapeHtml(det.date)} · 改动 ${(det.files || []).length} 个文件</div>
-                ${filesHtml}
-              </div>`;
-            }
-          }
+          const detailHtml = isExpanded
+            ? renderCommitDetailHtml(c.hash, state.commitDetailCache[commitKey], targetWorkspace, wsAttr)
+            : '';
 
           return `<div class="file-row-wrap">
             <div class="item ${isHead ? 'is-current' : ''}" style="border:none;border-radius:0;cursor:pointer" data-act="toggle-commit" ${wsAttr} data-hash="${escapeHtml(c.hash)}">
               <div class="item-main">
-                <div class="item-name" data-tip="点击展开查看提交详情与改动文件">
+                <div class="item-name">
                   <span class="collapse-arrow ${isExpanded ? '' : 'collapsed'}">${CHEVRON_DOWN_SVG}</span>
                   <span class="item-name-text">${escapeHtml(c.subject)}</span>
                 </div>
@@ -6397,7 +6421,9 @@
               </div>
               <div class="item-actions">${actionsHtml}</div>
             </div>
-            ${detailHtml}
+            <div class="commit-detail-collapse ${isExpanded ? 'is-open' : ''}">
+              <div class="commit-detail-inner">${detailHtml}</div>
+            </div>
           </div>`;
         })
         .join('');
@@ -11298,14 +11324,24 @@
         const hash = cfRow.dataset.hash;
         const file = cfRow.dataset.file;
         const targetWs = cfRow.dataset.workspace || state.activeWorkspace;
+        const wsAttr = cfRow.dataset.workspace ? `data-workspace="${escapeHtml(cfRow.dataset.workspace)}"` : '';
+        const commitKey = `${targetWs}:${hash}`;
         const cfKey = `${targetWs}:${hash}:${file}`;
+        const innerEl = cfRow.closest('.commit-detail-inner');
+        const rerenderDetail = () => {
+          if (innerEl && innerEl.isConnected && state.expandedCommitHash === commitKey) {
+            innerEl.innerHTML = renderCommitDetailHtml(hash, state.commitDetailCache[commitKey], targetWs, wsAttr);
+          } else {
+            refreshListsUI();
+          }
+        };
         if (state.expandedCommitFileKey === cfKey) {
           state.expandedCommitFileKey = null;
-          refreshListsUI();
+          rerenderDetail();
           return;
         }
         state.expandedCommitFileKey = cfKey;
-        refreshListsUI();
+        rerenderDetail();
         if (!state.commitFileDiffCache[cfKey]) {
           try {
             const res = await apiGet(`/api/commit-detail?workspace=${encodeURIComponent(targetWs)}&hash=${encodeURIComponent(hash)}&file=${encodeURIComponent(file)}`);
@@ -11313,7 +11349,7 @@
           } catch (err) {
             state.commitFileDiffCache[cfKey] = err.message || '加载 Diff 失败';
           }
-          refreshListsUI();
+          rerenderDetail();
         }
         return;
       }
@@ -11323,16 +11359,58 @@
       if (commitRow) {
         const hash = commitRow.dataset.hash;
         const targetWs = commitRow.dataset.workspace || state.activeWorkspace;
+        const wsAttr = commitRow.dataset.workspace ? `data-workspace="${escapeHtml(commitRow.dataset.workspace)}"` : '';
         const commitKey = `${targetWs}:${hash}`;
+        const wrap = commitRow.closest('.file-row-wrap');
+        const collapseEl = wrap?.querySelector('.commit-detail-collapse');
+        const innerEl = collapseEl?.querySelector('.commit-detail-inner');
+        const arrowEl = commitRow.querySelector('.collapse-arrow');
+
+        const closeCollapse = (cEl, aEl) => {
+          if (!cEl) return;
+          cEl.classList.remove('is-open');
+          if (aEl) aEl.classList.add('collapsed');
+          const cInner = cEl.querySelector('.commit-detail-inner');
+          setTimeout(() => {
+            if (cInner && !cEl.classList.contains('is-open')) cInner.innerHTML = '';
+          }, 240);
+        };
+
         if (state.expandedCommitHash === commitKey) {
           state.expandedCommitHash = null;
           state.expandedCommitFileKey = null;
-          refreshListsUI();
+          if (collapseEl) {
+            closeCollapse(collapseEl, arrowEl);
+          } else {
+            refreshListsUI();
+          }
           return;
         }
+
+        // 先平滑收起其他已展开项
+        const listScope = wrap?.parentElement || document;
+        listScope.querySelectorAll('.commit-detail-collapse.is-open').forEach((openEl) => {
+          if (openEl !== collapseEl) {
+            const openWrap = openEl.closest('.file-row-wrap');
+            closeCollapse(openEl, openWrap?.querySelector('.collapse-arrow'));
+          }
+        });
+
         state.expandedCommitHash = commitKey;
         state.expandedCommitFileKey = null;
-        refreshListsUI();
+
+        if (collapseEl && innerEl) {
+          innerEl.innerHTML = renderCommitDetailHtml(hash, state.commitDetailCache[commitKey], targetWs, wsAttr);
+          if (arrowEl) arrowEl.classList.remove('collapsed');
+          requestAnimationFrame(() => {
+            if (state.expandedCommitHash === commitKey) {
+              collapseEl.classList.add('is-open');
+            }
+          });
+        } else {
+          refreshListsUI();
+        }
+
         if (!state.commitDetailCache[commitKey]) {
           try {
             const res = await apiGet(`/api/commit-detail?workspace=${encodeURIComponent(targetWs)}&hash=${encodeURIComponent(hash)}`);
@@ -11340,7 +11418,13 @@
           } catch (err) {
             state.commitDetailCache[commitKey] = { error: err.message || '加载提交详情失败' };
           }
-          refreshListsUI();
+          if (state.expandedCommitHash === commitKey) {
+            if (innerEl && innerEl.isConnected) {
+              innerEl.innerHTML = renderCommitDetailHtml(hash, state.commitDetailCache[commitKey], targetWs, wsAttr);
+            } else {
+              refreshListsUI();
+            }
+          }
         }
         return;
       }
