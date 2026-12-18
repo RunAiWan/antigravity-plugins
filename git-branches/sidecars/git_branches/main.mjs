@@ -2942,8 +2942,9 @@ function maskSecretToken(token) {
 
 function normalizeTaskSourceConfig(raw) {
   const srcObj = raw && typeof raw === 'object' ? raw : {};
-  const provider = srcObj.provider === 'devcollab' ? 'devcollab' : 'none';
+  const provider = ['devcollab', 'zentao'].includes(srcObj.provider) ? srcObj.provider : 'none';
   const dc = srcObj.devcollab && typeof srcObj.devcollab === 'object' ? srcObj.devcollab : {};
+  const zt = srcObj.zentao && typeof srcObj.zentao === 'object' ? srcObj.zentao : {};
   const projectIds = Array.isArray(dc.projectIds)
     ? [...new Set(dc.projectIds.map((x) => String(x || '').trim()).filter(Boolean))]
     : [];
@@ -2957,6 +2958,13 @@ function normalizeTaskSourceConfig(raw) {
       assigneeName: String(dc.assigneeName || '').trim(),
       projectIds,
     },
+    zentao: {
+      baseUrl: String(zt.baseUrl || '').trim().replace(/\/+$/, ''),
+      account: String(zt.account || '').trim(),
+      password: String(zt.password || ''),
+      token: String(zt.token || '').trim(),
+      realname: String(zt.realname || '').trim(),
+    },
   };
 }
 
@@ -2969,20 +2977,30 @@ function writeTaskSourceConfig(nextCfg) {
   const normalized = normalizeTaskSourceConfig(nextCfg);
   const ok = writeJsonFileSafe(TASK_SOURCE_FILE, normalized);
   devCollabLiveCache = { at: 0, cacheKey: '', items: [], projects: [], people: [], warning: '' };
+  zentaoLiveCache = { at: 0, cacheKey: '', items: [], warning: '' };
+  zentaoTokenCache.clear();
   return { ok, config: normalized };
 }
 
 function getTaskSourceSummary(opts = {}) {
   const cfg = readTaskSourceConfig(opts);
   const devcollabConfigured = Boolean(cfg.devcollab.baseUrl && cfg.devcollab.token && cfg.devcollab.assigneeId);
-  const activeProvider = cfg.provider === 'devcollab' && devcollabConfigured ? 'devcollab' : '';
+  const zentaoConfigured = Boolean(cfg.zentao.baseUrl && cfg.zentao.account && (cfg.zentao.password || cfg.zentao.token));
+  const activeProvider = cfg.provider === 'devcollab' && devcollabConfigured
+    ? 'devcollab'
+    : (cfg.provider === 'zentao' && zentaoConfigured ? 'zentao' : '');
+  const label = activeProvider === 'devcollab' ? '研发协作平台' : (activeProvider === 'zentao' ? '禅道' : '未启用');
   return {
     available: Boolean(activeProvider),
     provider: cfg.provider,
     activeProvider,
-    label: activeProvider ? '研发协作平台' : '未启用',
+    label,
     devcollabConfigured,
     devcollabBaseUrl: cfg.devcollab.baseUrl,
+    zentaoConfigured,
+    zentaoBaseUrl: cfg.zentao.baseUrl,
+    zentaoAccount: cfg.zentao.account,
+    zentaoRealname: cfg.zentao.realname,
     assigneeId: cfg.devcollab.assigneeId,
     assigneeName: cfg.devcollab.assigneeName,
     projectIds: cfg.devcollab.projectIds,
@@ -3093,9 +3111,11 @@ function normalizeZtItem(raw, fallbackType = 'task', baseUrl = '') {
   const statusLabel = String(raw.statusLabel || statusMap[status] || status || '').trim();
   const title = String(raw.title || raw.name || `${type === 'bug' ? '缺陷' : '任务'} ${displayId}`).trim();
   const url = String(raw.url || (cleanBase ? `${cleanBase}/` : '')).trim();
+  const itemProvider = raw.provider === 'zentao' ? 'zentao' : 'devcollab';
+  const defaultPrefix = itemProvider === 'zentao' ? 'zt' : 'dc';
   return {
-    provider: 'devcollab',
-    key: String(raw.key || `dc:${type}:${strId}`),
+    provider: itemProvider,
+    key: String(raw.key || (itemProvider === 'zentao' ? `${type}:${strId}` : `${defaultPrefix}:${type}:${strId}`)),
     type,
     id: strId,
     code,
@@ -9597,6 +9617,12 @@ app.api('/api/task-source/config', async () => {
         assigneeName: cfg.devcollab.assigneeName,
         projectIds: cfg.devcollab.projectIds,
       },
+      zentao: {
+        baseUrl: cfg.zentao.baseUrl,
+        account: cfg.zentao.account,
+        hasPassword: Boolean(cfg.zentao.password || cfg.zentao.token),
+        realname: cfg.zentao.realname,
+      },
     };
   } catch (err) {
     return { ok: false, error: err?.message || '读取任务源配置失败' };
@@ -9606,6 +9632,17 @@ app.api('/api/task-source/config', async () => {
 app.api('/api/task-source/test', async (data) => {
   try {
     const saved = readTaskSourceConfig({ bypassCache: true });
+    if (data?.provider === 'zentao') {
+      const baseUrl = String(data?.baseUrl ?? saved.zentao.baseUrl ?? '').trim().replace(/\/+$/, '');
+      const account = String(data?.account ?? saved.zentao.account ?? '').trim();
+      const password = String(data?.password ?? '') || saved.zentao.password;
+      const token = !password ? saved.zentao.token : '';
+      if (!baseUrl) return { ok: false, error: '请填写禅道地址（如 https://zentao.example.com）' };
+      if (!/^https?:\/\//i.test(baseUrl)) return { ok: false, error: '禅道地址必须以 http:// 或 https:// 开头' };
+      if (!account) return { ok: false, error: '请填写禅道登录账号' };
+      if (!password && !token) return { ok: false, error: '请填写禅道登录密码' };
+      return await testZentaoConnection({ baseUrl, account, password, token });
+    }
     const baseUrl = String(data?.baseUrl ?? saved.devcollab.baseUrl ?? '').trim().replace(/\/+$/, '');
     const token = String(data?.token || '').trim() || saved.devcollab.token;
     const projectIds = Array.isArray(data?.projectIds) ? data.projectIds : saved.devcollab.projectIds;
@@ -9621,17 +9658,30 @@ app.api('/api/task-source/test', async (data) => {
 app.api('/api/task-source/config', async (data) => {
   try {
     const saved = readTaskSourceConfig({ bypassCache: true });
-    const provider = ['none', 'devcollab'].includes(data?.provider) ? data.provider : saved.provider;
+    const provider = ['none', 'devcollab', 'zentao'].includes(data?.provider) ? data.provider : saved.provider;
     const dcIn = data?.devcollab && typeof data.devcollab === 'object' ? data.devcollab : {};
+    const ztIn = data?.zentao && typeof data.zentao === 'object' ? data.zentao : {};
     const nextBaseUrl = dcIn.baseUrl !== undefined
       ? String(dcIn.baseUrl || '').trim().replace(/\/+$/, '')
       : saved.devcollab.baseUrl;
     if (nextBaseUrl && !/^https?:\/\//i.test(nextBaseUrl)) {
       return { ok: false, error: '平台地址必须以 http:// 或 https:// 开头' };
     }
+    const nextZtBaseUrl = ztIn.baseUrl !== undefined
+      ? String(ztIn.baseUrl || '').trim().replace(/\/+$/, '')
+      : saved.zentao.baseUrl;
+    if (nextZtBaseUrl && !/^https?:\/\//i.test(nextZtBaseUrl)) {
+      return { ok: false, error: '禅道地址必须以 http:// 或 https:// 开头' };
+    }
     const nextToken = dcIn.clearToken
       ? ''
       : (String(dcIn.token || '').trim() || saved.devcollab.token);
+    const nextZtPassword = ztIn.clearPassword
+      ? ''
+      : (ztIn.password !== undefined && String(ztIn.password) !== '' ? String(ztIn.password) : saved.zentao.password);
+    const nextZtToken = ztIn.clearPassword
+      ? ''
+      : (String(ztIn.token || '').trim() || saved.zentao.token);
     const nextProjectIds = Array.isArray(dcIn.projectIds)
       ? [...new Set(dcIn.projectIds.map((x) => String(x || '').trim()).filter(Boolean))]
       : saved.devcollab.projectIds;
@@ -9644,6 +9694,13 @@ app.api('/api/task-source/config', async (data) => {
         assigneeId: dcIn.assigneeId !== undefined ? String(dcIn.assigneeId || '').trim() : saved.devcollab.assigneeId,
         assigneeName: dcIn.assigneeName !== undefined ? String(dcIn.assigneeName || '').trim() : saved.devcollab.assigneeName,
         projectIds: nextProjectIds,
+      },
+      zentao: {
+        baseUrl: nextZtBaseUrl,
+        account: ztIn.account !== undefined ? String(ztIn.account || '').trim() : saved.zentao.account,
+        password: nextZtPassword,
+        token: nextZtToken,
+        realname: ztIn.realname !== undefined ? String(ztIn.realname || '').trim() : saved.zentao.realname,
       },
     };
     const { ok } = writeTaskSourceConfig(nextCfg);
@@ -9673,8 +9730,26 @@ app.api('/api/zentao/tasks', async (data) => {
     const forceRefresh = Boolean(data?.refresh);
     const tsSummary = getTaskSourceSummary({ bypassCache: forceRefresh });
     const cfg = readTaskSourceConfig({ bypassCache: forceRefresh });
-    const live = await fetchDevCollabItems(cfg.devcollab, { forceRefresh });
     const bindings = mainRepoRoot ? computeZentaoBindingsForRepo(mainRepoRoot) : {};
+    if (!['devcollab', 'zentao'].includes(cfg.provider)) {
+      return {
+        ok: false,
+        error: '未启用任务源，请先在顶部「任务源」开启并保存配置',
+        provider: 'none',
+        providerLabel: '',
+        available: false,
+        loggedIn: false,
+        baseUrl: '',
+        warning: '',
+        finishedMeta: { loadedPages: 1, pageTotal: 1, total: 0, hasMore: false },
+        items: [],
+        bindings,
+      };
+    }
+    const isZentao = cfg.provider === 'zentao';
+    const live = isZentao
+      ? await fetchZentaoItems(cfg.zentao, { forceRefresh })
+      : await fetchDevCollabItems(cfg.devcollab, { forceRefresh });
     const boundBranchByTaskKey = new Map();
     for (const [bName, bItem] of Object.entries(bindings)) {
       if (bItem?.key && !boundBranchByTaskKey.has(bItem.key)) {
@@ -9706,11 +9781,11 @@ app.api('/api/zentao/tasks', async (data) => {
       });
     return {
       ok: true,
-      provider: 'devcollab',
-      providerLabel: '研发协作平台',
+      provider: cfg.provider,
+      providerLabel: isZentao ? '禅道' : '研发协作平台',
       available: tsSummary.available || items.length > 0,
-      loggedIn: tsSummary.devcollabConfigured,
-      baseUrl: cfg.devcollab.baseUrl,
+      loggedIn: isZentao ? tsSummary.zentaoConfigured : tsSummary.devcollabConfigured,
+      baseUrl: isZentao ? cfg.zentao.baseUrl : cfg.devcollab.baseUrl,
       warning: live.warning || '',
       finishedMeta: { loadedPages: 1, pageTotal: 1, total: 0, hasMore: false },
       items,
@@ -9725,7 +9800,12 @@ app.api('/api/zentao/lookup', async (data) => {
   try {
     const type = data?.type === 'bug' ? 'bug' : 'task';
     const cfg = readTaskSourceConfig();
-    const item = await lookupDevCollabItem(cfg.devcollab, data?.id, type);
+    if (!['devcollab', 'zentao'].includes(cfg.provider)) {
+      return { ok: false, error: '未启用任务源，请先在顶部「任务源」开启并保存配置' };
+    }
+    const item = cfg.provider === 'zentao'
+      ? await lookupZentaoItem(cfg.zentao, data?.id, type)
+      : await lookupDevCollabItem(cfg.devcollab, data?.id, type);
     return { ok: true, item };
   } catch (err) {
     return { ok: false, error: err?.message || '查询任务失败' };
@@ -9737,6 +9817,10 @@ app.api('/api/zentao/detail', async (data) => {
     const raw = (data?.item && typeof data.item === 'object') ? data.item : data;
     const id = String(raw?.id || '').trim();
     if (!id) return { ok: false, error: '缺少任务 ID' };
+    const cfg = readTaskSourceConfig();
+    const itemProvider = raw?.provider === 'zentao' || (cfg.provider === 'zentao' && raw?.provider !== 'devcollab')
+      ? 'zentao'
+      : 'devcollab';
     const binding = {
       id,
       type: raw?.type === 'bug' ? 'bug' : 'task',
@@ -9752,6 +9836,13 @@ app.api('/api/zentao/detail', async (data) => {
       assigneeName: String(raw?.assigneeName || '').trim(),
       url: String(raw?.url || '').trim(),
     };
+    if (itemProvider === 'zentao') {
+      const ztFetched = await fetchZentaoDetailForNewSession(cfg.zentao, binding);
+      if (!ztFetched) {
+        return { ok: false, error: '未能拉取到该禅道任务明细，请检查禅道配置与编号' };
+      }
+      return { ok: true, detail: buildZentaoDetailView(ztFetched) };
+    }
     const fetched = await fetchDevCollabDetailForNewSession(binding);
     if (!fetched) {
       return { ok: false, error: '未配置研发协作平台任务源，请先在右上角「任务源」中配置' };
@@ -9782,7 +9873,8 @@ app.api('/api/zentao/bind', async (data) => {
       return { ok: false, error: '缺少仓库路径或分支名称' };
     }
 
-    const dcCfg = readTaskSourceConfig().devcollab;
+    const cfg = readTaskSourceConfig();
+    const activeBaseUrl = cfg.provider === 'zentao' ? cfg.zentao.baseUrl : cfg.devcollab.baseUrl;
     const store = readLocalZentaoBindingsStore();
     const bKey = ztBindingKey(mainRepoRoot, branch);
     const rawItem = data?.item;
@@ -9803,7 +9895,11 @@ app.api('/api/zentao/bind', async (data) => {
       };
     }
 
-    const normalized = normalizeZtItem(rawItem, rawItem.type || 'task', dcCfg.baseUrl);
+    const normalized = normalizeZtItem(
+      { ...rawItem, provider: rawItem.provider || cfg.provider },
+      rawItem.type || 'task',
+      activeBaseUrl,
+    );
     if (!normalized) {
       return { ok: false, error: '无效的任务信息' };
     }
@@ -9969,8 +10065,8 @@ async function startDevCollabItem(dcCfg, rawItem, rawReason = '') {
 app.api('/api/zentao/start', async (data) => {
   try {
     const cfg = readTaskSourceConfig();
-    if (cfg.provider !== 'devcollab' || !cfg.devcollab.baseUrl || !cfg.devcollab.token) {
-      return { ok: false, error: '请先在顶部「任务源」配置研发协作平台与访问令牌' };
+    if (!['devcollab', 'zentao'].includes(cfg.provider)) {
+      return { ok: false, error: '请先在顶部「任务源」配置任务数据源' };
     }
     const workspace = String(data?.workspace || '').trim();
     let mainRepoRoot = String(data?.mainRepoRoot || '').trim();
@@ -9981,7 +10077,10 @@ app.api('/api/zentao/start', async (data) => {
     if (!rawItem?.id) {
       return { ok: false, error: '缺少需要开始的任务信息' };
     }
-    const res = await startDevCollabItem(cfg.devcollab, rawItem, data?.reason || '');
+    const useZentao = rawItem?.provider === 'zentao' || (cfg.provider === 'zentao' && rawItem?.provider !== 'devcollab');
+    const res = useZentao
+      ? await startZentaoItem(cfg.zentao, rawItem)
+      : await startDevCollabItem(cfg.devcollab, rawItem, data?.reason || '');
     if (!res.ok) return res;
 
     const updatedItem = { ...rawItem, ...res.patchedFields };
@@ -10138,11 +10237,332 @@ async function completeDevCollabItem(dcCfg, rawItem, rawReason = '') {
   };
 }
 
+// ==================== ZenTao REST API v1 Integration ====================
+const zentaoTokenCache = new Map();
+let zentaoLiveCache = { at: 0, cacheKey: '', items: [], warning: '' };
+
+function getZentaoAccountStr(val) {
+  if (!val) return '';
+  if (typeof val === 'string') return val.trim();
+  if (typeof val === 'object') return String(val.account || val.username || val.name || '').trim();
+  return '';
+}
+
+function getZentaoNameStr(val) {
+  if (!val) return '';
+  if (typeof val === 'string') return val.trim();
+  if (typeof val === 'object') return String(val.realname || val.name || val.account || '').trim();
+  return '';
+}
+
+async function fetchZentaoToken(ztCfg, forceRefresh = false) {
+  const baseUrl = String(ztCfg?.baseUrl || '').trim().replace(/\/+$/, '');
+  const account = String(ztCfg?.account || '').trim();
+  const password = String(ztCfg?.password || '');
+  const cacheKey = `${baseUrl}::${account}`;
+  if (!baseUrl) return { ok: false, error: '请填写禅道地址' };
+  if (!forceRefresh) {
+    const cached = zentaoTokenCache.get(cacheKey);
+    if (cached) return { ok: true, token: cached };
+    if (!password && ztCfg?.token) return { ok: true, token: String(ztCfg.token).trim() };
+  }
+  if (!account || !password) {
+    if (ztCfg?.token && !forceRefresh) return { ok: true, token: String(ztCfg.token).trim() };
+    return { ok: false, error: '请填写禅道登录账号与密码' };
+  }
+  try {
+    const resp = await fetch(`${baseUrl}/api.php/v1/tokens`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ account, password }),
+      signal: AbortSignal.timeout(10000),
+    });
+    const text = await resp.text();
+    let json = null;
+    try { json = JSON.parse(text); } catch {}
+    if (!resp.ok || !json?.token) {
+      return { ok: false, error: json?.error || json?.message || `禅道登录失败 (HTTP ${resp.status})` };
+    }
+    const tk = String(json.token).trim();
+    zentaoTokenCache.set(cacheKey, tk);
+    return { ok: true, token: tk };
+  } catch (err) {
+    return { ok: false, error: err?.message || '连接禅道服务器失败' };
+  }
+}
+
+async function zentaoApiRequest(ztCfg, apiPath, opts = {}) {
+  const baseUrl = String(ztCfg?.baseUrl || '').trim().replace(/\/+$/, '');
+  const account = String(ztCfg?.account || '').trim();
+  const cacheKey = `${baseUrl}::${account}`;
+  const method = opts.method || 'GET';
+  const timeoutMs = opts.timeoutMs || 12000;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const tkRes = await fetchZentaoToken(ztCfg, attempt > 0);
+    if (!tkRes.ok || !tkRes.token) return { ok: false, error: tkRes.error || '禅道未登录' };
+    try {
+      const headers = { Token: tkRes.token, Accept: 'application/json' };
+      if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+      const resp = await fetch(`${baseUrl}${apiPath}`, {
+        method,
+        headers,
+        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (resp.status === 401 && attempt === 0 && ztCfg?.password) {
+        zentaoTokenCache.delete(cacheKey);
+        continue;
+      }
+      const text = await resp.text();
+      let data = null;
+      try { data = JSON.parse(text); } catch {}
+      if (!resp.ok) {
+        return { ok: false, status: resp.status, data, error: data?.error || data?.message || `禅道接口返回 HTTP ${resp.status}` };
+      }
+      return { ok: true, status: resp.status, data };
+    } catch (err) {
+      return { ok: false, error: err?.message || '请求禅道接口失败' };
+    }
+  }
+  return { ok: false, error: '禅道认证已失效，请检查账号密码' };
+}
+
+async function testZentaoConnection(ztCfg) {
+  const tkRes = await fetchZentaoToken(ztCfg, true);
+  if (!tkRes.ok || !tkRes.token) return { ok: false, error: tkRes.error || '禅道登录失败' };
+  const userRes = await zentaoApiRequest({ ...ztCfg, token: tkRes.token }, '/api.php/v1/user', { timeoutMs: 8000 });
+  if (userRes.ok && userRes.data) {
+    const profile = userRes.data.profile || userRes.data;
+    const realname = String(profile?.realname || profile?.name || '').trim();
+    const acc = String(profile?.account || ztCfg.account || '').trim();
+    const display = realname && acc ? `${realname} (${acc})` : (realname || acc);
+    return { ok: true, message: display ? `连接成功：${display}` : '连接成功', user: { account: acc, realname }, token: tkRes.token };
+  }
+  const fallbackRes = await zentaoApiRequest({ ...ztCfg, token: tkRes.token }, '/api.php/v1/tasks?limit=1', { timeoutMs: 8000 });
+  if (!fallbackRes.ok) return { ok: false, error: userRes.error || fallbackRes.error || '连接测试失败' };
+  return { ok: true, message: `连接成功：${ztCfg.account || '已认证'}`, user: { account: String(ztCfg.account || '').trim(), realname: '' }, token: tkRes.token };
+}
+
+function normalizeZentaoApiItem(raw, type, baseUrl, account, forcedScopeTag = '') {
+  const id = String(raw?.id || '').trim();
+  if (!id) return null;
+  const cleanBase = String(baseUrl || '').trim().replace(/\/+$/, '');
+  const status = String(raw?.status || '').trim().toLowerCase();
+  const statusMap = type === 'bug' ? ZT_BUG_STATUS_LABELS : ZT_TASK_STATUS_LABELS;
+  const statusLabel = String(statusMap[status] || status || '').trim();
+  const assignedAcc = getZentaoAccountStr(raw?.assignedTo).toLowerCase();
+  const finishedAcc = getZentaoAccountStr(raw?.finishedBy || raw?.resolvedBy).toLowerCase();
+  const curAcc = String(account || '').trim().toLowerCase();
+  let scopeTag = forcedScopeTag || 'other';
+  if (!forcedScopeTag) {
+    if (curAcc && assignedAcc === curAcc) {
+      scopeTag = ['done', 'closed', 'cancel', 'resolved'].includes(status) ? 'finished' : 'assigned';
+    } else if (curAcc && finishedAcc === curAcc) {
+      scopeTag = 'finished';
+    } else if (['done', 'closed', 'cancel', 'resolved'].includes(status)) {
+      scopeTag = 'finished';
+    }
+  }
+  return {
+    provider: 'zentao',
+    key: `${type}:${id}`,
+    type,
+    id,
+    code: `#${id}`,
+    displayId: `#${id}`,
+    title: String(raw?.name || raw?.title || `${type === 'bug' ? 'Bug' : '任务'} #${id}`).trim(),
+    status,
+    statusLabel,
+    rawState: status,
+    story: raw?.story && String(raw.story) !== '0' ? String(raw.story) : '',
+    storyTitle: String(raw?.storyTitle || '').trim(),
+    projectName: String(raw?.executionName || raw?.projectName || raw?.productName || '').trim(),
+    assigneeName: getZentaoNameStr(raw?.assignedTo) || getZentaoNameStr(raw?.finishedBy),
+    priority: Number(raw?.pri || 0),
+    scopeTag,
+    url: cleanBase ? `${cleanBase}/${type}-view-${id}.html` : '',
+  };
+}
+
+function parseZentaoWorkJson(res, field) {
+  if (!res?.ok || !res?.data) return [];
+  const rawData = res.data?.data !== undefined ? res.data.data : res.data;
+  let inner = rawData;
+  if (typeof rawData === 'string') {
+    try { inner = JSON.parse(rawData); } catch { return []; }
+  }
+  const list = inner?.[field];
+  if (Array.isArray(list)) return list;
+  if (list && typeof list === 'object') return Object.values(list);
+  return [];
+}
+
+async function fetchZentaoItems(ztCfg, { forceRefresh = false } = {}) {
+  const baseUrl = String(ztCfg?.baseUrl || '').trim().replace(/\/+$/, '');
+  const account = String(ztCfg?.account || '').trim();
+  const cacheKey = `${baseUrl}::${account}`;
+  const now = Date.now();
+  if (!forceRefresh && zentaoLiveCache.cacheKey === cacheKey && now - zentaoLiveCache.at < 30000) {
+    return { items: zentaoLiveCache.items, warning: zentaoLiveCache.warning };
+  }
+  const [assignedTasksRes, assignedBugsRes, finishedTasksRes, resolvedBugsRes] = await Promise.all([
+    zentaoApiRequest(ztCfg, '/my-work-task-assignedTo.json', { timeoutMs: 12000 }),
+    zentaoApiRequest(ztCfg, '/my-work-bug-assignedTo.json', { timeoutMs: 12000 }),
+    zentaoApiRequest(ztCfg, '/my-work-task-finishedBy.json', { timeoutMs: 12000 }),
+    zentaoApiRequest(ztCfg, '/my-work-bug-resolvedBy.json', { timeoutMs: 12000 }),
+  ]);
+  const warnings = [];
+  if (!assignedTasksRes.ok && !finishedTasksRes.ok) {
+    warnings.push(`任务拉取失败: ${assignedTasksRes.error || finishedTasksRes.error || '未知错误'}`);
+  }
+  if (!assignedBugsRes.ok && !resolvedBugsRes.ok) {
+    warnings.push(`Bug 拉取失败: ${assignedBugsRes.error || resolvedBugsRes.error || '未知错误'}`);
+  }
+  const byKey = new Map();
+  const addList = (list, type, forcedScopeTag) => {
+    for (const raw of list) {
+      const norm = normalizeZentaoApiItem(raw, type, baseUrl, account, forcedScopeTag);
+      if (norm && !byKey.has(norm.key)) byKey.set(norm.key, norm);
+    }
+  };
+  addList(parseZentaoWorkJson(assignedTasksRes, 'tasks'), 'task', 'assigned');
+  addList(parseZentaoWorkJson(assignedBugsRes, 'bugs'), 'bug', 'assigned');
+  addList(parseZentaoWorkJson(finishedTasksRes, 'tasks'), 'task', 'finished');
+  addList(parseZentaoWorkJson(resolvedBugsRes, 'bugs'), 'bug', 'finished');
+  const items = Array.from(byKey.values());
+  const warning = warnings.join('；');
+  if (assignedTasksRes.ok || assignedBugsRes.ok || finishedTasksRes.ok || resolvedBugsRes.ok) {
+    zentaoLiveCache = { at: now, cacheKey, items, warning };
+  }
+  return { items, warning };
+}
+
+async function lookupZentaoItem(ztCfg, idInput, type = 'task') {
+  const m = String(idInput || '').trim().match(/(\d+)/);
+  if (!m) throw new Error('请输入有效的禅道数字编号（如 12345）');
+  const numId = m[1];
+  const ep = type === 'bug' ? `/api.php/v1/bugs/${numId}` : `/api.php/v1/tasks/${numId}`;
+  const res = await zentaoApiRequest(ztCfg, ep, { timeoutMs: 10000 });
+  if (!res.ok || !res.data?.id) throw new Error(res.error || `未找到禅道${type === 'bug' ? 'Bug' : '任务'} #${numId}`);
+  return normalizeZentaoApiItem(res.data, type, ztCfg.baseUrl, ztCfg.account);
+}
+
+async function fetchZentaoDetailForNewSession(ztCfg, binding) {
+  const isBug = binding?.type === 'bug';
+  const numId = String(binding?.id || '').replace(/\D+/g, '');
+  if (!numId) return null;
+  const ep = isBug ? `/api.php/v1/bugs/${numId}` : `/api.php/v1/tasks/${numId}`;
+  const res = await zentaoApiRequest(ztCfg, ep, { timeoutMs: 10000 });
+  if (!res.ok || !res.data) return null;
+  const detail = res.data;
+  const storyId = String(detail.story || binding.story || '').replace(/\D+/g, '');
+  let storyDetail = null;
+  if (storyId && storyId !== '0') {
+    const sRes = await zentaoApiRequest(ztCfg, `/api.php/v1/stories/${storyId}`, { timeoutMs: 8000 }).catch(() => ({ ok: false, data: null }));
+    if (sRes.ok && sRes.data) storyDetail = sRes.data;
+  }
+  return { isBug, binding, detail, storyDetail, baseUrl: ztCfg.baseUrl };
+}
+
+function buildZentaoDetailView({ isBug, binding, detail, storyDetail, baseUrl }) {
+  const numId = String(detail?.id || binding?.id || '').trim();
+  const status = String(detail?.status || binding?.status || '').trim().toLowerCase();
+  const statusMap = isBug ? ZT_BUG_STATUS_LABELS : ZT_TASK_STATUS_LABELS;
+  const statusLabel = statusMap[status] || status;
+  const reqSections = [];
+  if (storyDetail) {
+    const spec = stripHtmlForPrompt(storyDetail.spec || '');
+    const verify = stripHtmlForPrompt(storyDetail.verify || '');
+    if (spec) reqSections.push({ heading: '需求描述', body: spec });
+    if (verify) reqSections.push({ heading: '验收标准', body: verify });
+  }
+  return {
+    typeLabel: isBug ? '禅道 Bug' : '禅道任务',
+    code: `#${numId}`,
+    displayId: `#${numId}`,
+    title: String(detail?.name || detail?.title || binding?.title || `#${numId}`).trim(),
+    status,
+    statusLabel,
+    priority: detail?.pri ? `P${detail.pri}` : '',
+    severity: isBug && detail?.severity ? `S${detail.severity}` : '',
+    environment: isBug ? String(detail?.os || detail?.browser || '').trim() : '',
+    resolution: isBug ? String(detail?.resolution || '').trim() : '',
+    blockingReason: '',
+    startDate: String(detail?.estStarted || detail?.realStarted || '').trim(),
+    endDate: String(detail?.deadline || '').trim(),
+    estimateHours: detail?.estimate != null ? Number(detail.estimate) : null,
+    baseBranch: '',
+    assigneeName: getZentaoNameStr(detail?.assignedTo) || binding?.assigneeName || '',
+    createdByName: getZentaoNameStr(detail?.openedBy),
+    parent: null,
+    children: [],
+    description: stripHtmlForPrompt(isBug ? (detail?.steps || '') : (detail?.desc || '')),
+    acceptance: '',
+    actualResult: '',
+    expectedResult: '',
+    requirement: storyDetail ? { code: `#${storyDetail.id}`, title: String(storyDetail.title || '').trim(), sections: reqSections } : null,
+    url: String(binding?.url || (baseUrl ? `${baseUrl}/${isBug ? 'bug' : 'task'}-view-${numId}.html` : '')).trim(),
+  };
+}
+
+async function startZentaoItem(ztCfg, rawItem) {
+  const isBug = rawItem?.type === 'bug';
+  const numId = String(rawItem?.id || '').replace(/\D+/g, '');
+  if (!numId) return { ok: false, error: '无效的禅道编号' };
+  if (isBug) return { ok: false, error: '禅道 Bug 无需执行「开始」，请直接操作「完成/解决」' };
+  const curRes = await zentaoApiRequest(ztCfg, `/api.php/v1/tasks/${numId}`, { timeoutMs: 8000 });
+  const curStatus = String(curRes.data?.status || rawItem?.status || '').toLowerCase();
+  if (curStatus === 'doing') {
+    const patchedFields = { status: 'doing', statusLabel: '进行中', rawState: 'doing', scopeTag: 'assigned' };
+    syncDevCollabItemStateLocally(numId, false, patchedFields);
+    return { ok: true, alreadyStarted: true, message: `#${numId} 在禅道已是「进行中」`, patchedFields };
+  }
+  const startRes = await zentaoApiRequest(ztCfg, `/api.php/v1/tasks/${numId}/start`, {
+    method: 'POST',
+    body: { consumed: Number(curRes.data?.consumed || 0), left: Number(curRes.data?.left || 1) },
+    timeoutMs: 10000,
+  });
+  if (!startRes.ok) return { ok: false, error: startRes.error || '开始禅道任务失败' };
+  const patchedFields = { status: 'doing', statusLabel: '进行中', rawState: 'doing', scopeTag: 'assigned' };
+  syncDevCollabItemStateLocally(numId, false, patchedFields);
+  return { ok: true, alreadyStarted: false, message: `已开始禅道任务 #${numId}（进行中）`, patchedFields };
+}
+
+async function completeZentaoItem(ztCfg, rawItem, reason = '') {
+  const isBug = rawItem?.type === 'bug';
+  const numId = String(rawItem?.id || '').replace(/\D+/g, '');
+  if (!numId) return { ok: false, error: '无效的禅道编号' };
+  const comment = String(reason || '').trim();
+  if (isBug) {
+    const res = await zentaoApiRequest(ztCfg, `/api.php/v1/bugs/${numId}/resolve`, {
+      method: 'POST',
+      body: { resolution: 'fixed', comment },
+      timeoutMs: 10000,
+    });
+    if (!res.ok) return { ok: false, error: res.error || '解决禅道 Bug 失败' };
+    const patchedFields = { status: 'resolved', statusLabel: '已解决', rawState: 'resolved', scopeTag: 'finished' };
+    syncDevCollabItemStateLocally(numId, true, patchedFields);
+    return { ok: true, alreadyDone: false, message: `已将禅道 Bug #${numId} 标记为已解决`, patchedFields };
+  }
+  const curRes = await zentaoApiRequest(ztCfg, `/api.php/v1/tasks/${numId}`, { timeoutMs: 8000 });
+  const totalConsumed = Number(curRes.data?.consumed || 0);
+  const res = await zentaoApiRequest(ztCfg, `/api.php/v1/tasks/${numId}/finish`, {
+    method: 'POST',
+    body: { currentConsumed: 0, consumed: totalConsumed, left: 0, comment },
+    timeoutMs: 10000,
+  });
+  if (!res.ok) return { ok: false, error: res.error || '完成禅道任务失败' };
+  const patchedFields = { status: 'done', statusLabel: '已完成', rawState: 'done', scopeTag: 'finished' };
+  syncDevCollabItemStateLocally(numId, false, patchedFields);
+  return { ok: true, alreadyDone: false, message: `已完成禅道任务 #${numId}`, patchedFields };
+}
+
 app.api('/api/zentao/complete', async (data) => {
   try {
     const cfg = readTaskSourceConfig();
-    if (cfg.provider !== 'devcollab' || !cfg.devcollab.baseUrl || !cfg.devcollab.token) {
-      return { ok: false, error: '请先在顶部「任务源」配置研发协作平台与访问令牌' };
+    if (!['devcollab', 'zentao'].includes(cfg.provider)) {
+      return { ok: false, error: '请先在顶部「任务源」配置任务数据源' };
     }
     const workspace = String(data?.workspace || '').trim();
     let mainRepoRoot = String(data?.mainRepoRoot || '').trim();
@@ -10153,7 +10573,10 @@ app.api('/api/zentao/complete', async (data) => {
     if (!rawItem?.id) {
       return { ok: false, error: '缺少需要完成的任务信息' };
     }
-    const res = await completeDevCollabItem(cfg.devcollab, rawItem, data?.reason || '');
+    const useZentao = rawItem?.provider === 'zentao' || (cfg.provider === 'zentao' && rawItem?.provider !== 'devcollab');
+    const res = useZentao
+      ? await completeZentaoItem(cfg.zentao, rawItem, data?.reason || '')
+      : await completeDevCollabItem(cfg.devcollab, rawItem, data?.reason || '');
     if (!res.ok) return res;
 
     const updatedItem = { ...rawItem, ...res.patchedFields };

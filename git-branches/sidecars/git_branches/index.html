@@ -4181,7 +4181,8 @@
     }
     .ts-seg-tabs {
       display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-auto-flow: column;
+      grid-auto-columns: minmax(0, 1fr);
       gap: 4px;
       padding: 3px;
       border-radius: var(--gb-radius-sm);
@@ -4548,7 +4549,6 @@
             <select class="ai-model-select" id="commitAiModelSelect" title="切换生成提交信息的 AI 模型" style="max-width:140px"></select>
             <button class="btn btn-xs" id="btnTestCommitAiModel" title="测试当前选中的 AI 模型是否可用">测可用</button>
             <button class="btn btn-xs" id="btnCommitAiConfig" title="切换本机 Claude Code 或自定义 API 配置">⚙ 配置</button>
-            <span class="ai-model-status" id="commitAiModelStatusText" style="max-width:110px">未测试</span>
           </div>
           <div class="panel-actions-right">
             <button class="btn btn-sm" id="btnCommitOnly">✓ 提交</button>
@@ -4707,12 +4707,13 @@
         <div class="ts-seg-tabs" id="tsProviderTabs">
           <button type="button" class="ts-seg-btn active" data-ts-provider="none">不启用</button>
           <button type="button" class="ts-seg-btn" data-ts-provider="devcollab">研发协作平台</button>
+          <button type="button" class="ts-seg-btn" data-ts-provider="zentao">禅道</button>
         </div>
       </div>
       <div class="gb-collapse open" id="tsNoneBox">
         <div class="gb-collapse-inner">
           <div class="gb-hint">
-            未启用任务源时，分支与工作树卡片不会显示「关联研发任务」下拉入口；需要时可随时切换启用研发协作平台。
+            未启用任务源时，分支与工作树卡片不会显示「关联研发任务」下拉入口；需要时可随时切换启用研发协作平台或禅道。
           </div>
         </div>
       </div>
@@ -4756,6 +4757,44 @@
             </div>
             <div class="gb-hint">
               通过平台开放接口 <code>/open/v1</code>（Bearer Token）拉取任务、需求与缺陷；配置仅保存在本机 <code>~/.gemini/git-branches-task-source.json</code>（权限 0600）。
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="gb-collapse" id="tsZentaoBox">
+        <div class="gb-collapse-inner">
+          <div class="gb-collapse-stack">
+            <div class="field-row">
+              <label class="field-label" for="tsZtBaseUrl">禅道地址</label>
+              <div class="input-clear-wrap">
+                <input class="input" id="tsZtBaseUrl" placeholder="例如：https://zentao.example.com" autocomplete="off" />
+                <button type="button" class="input-clear-btn hidden" data-auto-clear aria-label="清空">×</button>
+              </div>
+            </div>
+            <div class="field-row">
+              <label class="field-label" for="tsZtAccount">登录账号</label>
+              <div class="input-clear-wrap">
+                <input class="input" id="tsZtAccount" placeholder="禅道用户名" autocomplete="off" />
+                <button type="button" class="input-clear-btn hidden" data-auto-clear aria-label="清空">×</button>
+              </div>
+            </div>
+            <div class="field-row">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                <label class="field-label" for="tsZtPassword">登录密码</label>
+                <button type="button" class="btn btn-xs" id="btnTestZtTaskSource">测试连接</button>
+              </div>
+              <div class="gb-key-wrap">
+                <div class="input-clear-wrap">
+                  <input class="input" id="tsZtPassword" type="password" placeholder="输入禅道登录密码" autocomplete="off" />
+                  <button type="button" class="input-clear-btn hidden" data-auto-clear aria-label="清空">×</button>
+                </div>
+                <button type="button" class="btn btn-xs" id="btnToggleTsZtPwdVis" title="显示/隐藏密码">👁</button>
+              </div>
+              <div class="gb-hint hidden" id="tsZtSavedPwdHint"></div>
+              <div class="gb-hint" id="tsZtTestStatus"></div>
+            </div>
+            <div class="gb-hint">
+              通过 ZenTao REST API v1（<code>/api.php/v1</code>）拉取任务、需求与 Bug；配置仅保存在本机 <code>~/.gemini/git-branches-task-source.json</code>（权限 0600）。
             </div>
           </div>
         </div>
@@ -5077,8 +5116,14 @@
       const dots = [$('aiModelDot'), $('commitAiModelDot')].filter(Boolean);
       const statusEls = [$('aiModelStatusText'), $('commitAiModelStatusText')].filter(Boolean);
       const health = state.selectedAiModel ? state.aiModelHealth[state.selectedAiModel] : null;
+      const dotTip = health?.testing
+        ? '检测中…'
+        : health
+          ? (health.ok ? `可用 (${health.latencyMs}ms)` : `不可用: ${health.error || '未知错误'}`)
+          : (state.selectedAiModel ? '未测试' : '未配置模型');
       for (const dot of dots) {
         dot.className = 'ai-model-dot' + (health?.testing ? ' testing' : health ? (health.ok ? ' ok' : ' err') : '');
+        dot.title = dotTip;
       }
       for (const statusEl of statusEls) {
         if (health?.testing) {
@@ -6001,7 +6046,7 @@
     const ZT_ICON_OPEN_EXT = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 3h7.5v7.5"/><path d="M13 3L3 13"/></svg>';
 
     function getTaskFlowAction(item) {
-      if (!item || item.provider !== 'devcollab') return '';
+      if (!item || !['devcollab', 'zentao'].includes(item.provider)) return '';
       if (item.type === 'bug') {
         if (item.status !== 'active') return '';
         return String(item.rawState || '').toLowerCase() === 'triage' || item.statusLabel === '待分派'
@@ -13897,6 +13942,7 @@
       const tabsEl = $('tsProviderTabs');
       const noneBox = $('tsNoneBox');
       const dcBox = $('tsDevCollabBox');
+      const ztBox = $('tsZentaoBox');
       const baseUrlEl = $('tsDcBaseUrl');
       const tokenEl = $('tsDcToken');
       const toggleVisBtn = $('btnToggleTsTokenVis');
@@ -13907,10 +13953,19 @@
       const projRow = $('tsDcProjectsRow');
       const projListEl = $('tsDcProjectsList');
       const clearProjBtn = $('btnClearTsProjects');
+      const ztBaseUrlEl = $('tsZtBaseUrl');
+      const ztAccountEl = $('tsZtAccount');
+      const ztPwdEl = $('tsZtPassword');
+      const toggleZtPwdBtn = $('btnToggleTsZtPwdVis');
+      const ztSavedPwdHint = $('tsZtSavedPwdHint');
+      const ztTestBtn = $('btnTestZtTaskSource');
+      const ztTestStatusEl = $('tsZtTestStatus');
       const saveBtn = $('btnSaveTaskSource');
 
       let curProvider = 'none';
       let hasSavedToken = false;
+      let hasSavedZtPwd = false;
+      let ztRealname = '';
       let loadedPeople = [];
       let loadedProjects = [];
       let selectedProjectIds = new Set();
@@ -13923,6 +13978,7 @@
         });
         noneBox?.classList.toggle('open', curProvider === 'none');
         dcBox?.classList.toggle('open', curProvider === 'devcollab');
+        ztBox?.classList.toggle('open', curProvider === 'zentao');
       }
 
       function renderAssigneeSelect() {
@@ -14022,13 +14078,15 @@
 
       async function openTaskSourceModal() {
         if (testStatusEl) { testStatusEl.textContent = ''; testStatusEl.style.color = ''; }
+        if (ztTestStatusEl) { ztTestStatusEl.textContent = ''; ztTestStatusEl.style.color = ''; }
         if (tokenEl) { tokenEl.value = ''; tokenEl.type = 'password'; }
+        if (ztPwdEl) { ztPwdEl.value = ''; ztPwdEl.type = 'password'; }
         loadedPeople = [];
         loadedProjects = [];
         try {
           const res = await apiGet('/api/task-source/config');
           if (res?.ok) {
-            curProvider = res.provider === 'devcollab' ? 'devcollab' : 'none';
+            curProvider = ['devcollab', 'zentao'].includes(res.provider) ? res.provider : 'none';
             const dc = res.devcollab || {};
             if (baseUrlEl) baseUrlEl.value = dc.baseUrl || '';
             hasSavedToken = Boolean(dc.hasToken);
@@ -14044,20 +14102,36 @@
                 savedTokenHint.classList.add('hidden');
               }
             }
+            const zt = res.zentao || {};
+            if (ztBaseUrlEl) ztBaseUrlEl.value = zt.baseUrl || '';
+            if (ztAccountEl) ztAccountEl.value = zt.account || '';
+            hasSavedZtPwd = Boolean(zt.hasPassword);
+            ztRealname = zt.realname || '';
+            if (ztSavedPwdHint) {
+              if (hasSavedZtPwd) {
+                ztSavedPwdHint.textContent = '当前已保存登录密码（留空则保持不变）';
+                ztSavedPwdHint.classList.remove('hidden');
+              } else {
+                ztSavedPwdHint.textContent = '';
+                ztSavedPwdHint.classList.add('hidden');
+              }
+            }
           }
         } catch {}
         renderAssigneeSelect();
         renderProjectChips();
         noneBox?.classList.add('gb-no-trans');
         dcBox?.classList.add('gb-no-trans');
+        ztBox?.classList.add('gb-no-trans');
         syncModalModeUi();
         void modal.offsetWidth;
         noneBox?.classList.remove('gb-no-trans');
         dcBox?.classList.remove('gb-no-trans');
+        ztBox?.classList.remove('gb-no-trans');
         modal.classList.remove('hidden');
         window.__gbSyncClearBtns?.(modal);
         // 已保存过地址与令牌时，打开弹窗自动静默加载项目与成员列表
-        if ((baseUrlEl?.value || '').trim() && hasSavedToken) {
+        if (curProvider === 'devcollab' && (baseUrlEl?.value || '').trim() && hasSavedToken) {
           runTestAndLoad({ silent: true });
         }
       }
@@ -14089,6 +14163,47 @@
         tokenEl.type = tokenEl.type === 'password' ? 'text' : 'password';
       });
 
+      toggleZtPwdBtn?.addEventListener('click', () => {
+        if (!ztPwdEl) return;
+        ztPwdEl.type = ztPwdEl.type === 'password' ? 'text' : 'password';
+      });
+
+      ztTestBtn?.addEventListener('click', async () => {
+        if (ztTestBtn.disabled) return;
+        ztTestBtn.disabled = true;
+        ztTestBtn.classList.add('is-loading');
+        if (ztTestStatusEl) {
+          ztTestStatusEl.textContent = '正在测试禅道登录连接…';
+          ztTestStatusEl.style.color = '';
+        }
+        try {
+          const res = await apiPost('/api/task-source/test', {
+            provider: 'zentao',
+            baseUrl: String(ztBaseUrlEl?.value || '').trim(),
+            account: String(ztAccountEl?.value || '').trim(),
+            password: String(ztPwdEl?.value || '') || undefined,
+          });
+          if (res?.ok) {
+            if (res.user?.realname) ztRealname = res.user.realname;
+            if (ztTestStatusEl) {
+              ztTestStatusEl.textContent = `✅ ${res.message || '连接成功'}`;
+              ztTestStatusEl.style.color = 'color-mix(in srgb, var(--gb-green) 80%, var(--gb-fg))';
+            }
+          } else if (ztTestStatusEl) {
+            ztTestStatusEl.textContent = `❌ ${res?.error || '连接失败'}`;
+            ztTestStatusEl.style.color = 'color-mix(in srgb, var(--gb-red) 82%, var(--gb-fg))';
+          }
+        } catch (err) {
+          if (ztTestStatusEl) {
+            ztTestStatusEl.textContent = `❌ ${err?.message || '连接失败'}`;
+            ztTestStatusEl.style.color = 'color-mix(in srgb, var(--gb-red) 82%, var(--gb-fg))';
+          }
+        } finally {
+          ztTestBtn.disabled = false;
+          ztTestBtn.classList.remove('is-loading');
+        }
+      });
+
       assigneeSel?.addEventListener('change', () => {
         selectedAssigneeId = assigneeSel.value || '';
         const matched = loadedPeople.find((p) => p.id === selectedAssigneeId);
@@ -14115,6 +14230,9 @@
       saveBtn?.addEventListener('click', async () => {
         const baseUrl = String(baseUrlEl?.value || '').trim();
         const token = String(tokenEl?.value || '').trim();
+        const ztBaseUrl = String(ztBaseUrlEl?.value || '').trim();
+        const ztAccount = String(ztAccountEl?.value || '').trim();
+        const ztPassword = String(ztPwdEl?.value || '');
         if (curProvider === 'devcollab') {
           if (!baseUrl) {
             showToast('请填写研发协作平台地址', 'err');
@@ -14131,6 +14249,22 @@
             assigneeSel?.focus();
             return;
           }
+        } else if (curProvider === 'zentao') {
+          if (!ztBaseUrl) {
+            showToast('请填写禅道地址', 'err');
+            ztBaseUrlEl?.focus();
+            return;
+          }
+          if (!ztAccount) {
+            showToast('请填写禅道登录账号', 'err');
+            ztAccountEl?.focus();
+            return;
+          }
+          if (!ztPassword && !hasSavedZtPwd) {
+            showToast('请填写禅道登录密码', 'err');
+            ztPwdEl?.focus();
+            return;
+          }
         }
         saveBtn.disabled = true;
         const prevTxt = saveBtn.textContent;
@@ -14145,6 +14279,12 @@
               assigneeId: selectedAssigneeId,
               assigneeName: selectedAssigneeName,
               projectIds: Array.from(selectedProjectIds),
+            },
+            zentao: {
+              baseUrl: ztBaseUrl,
+              account: ztAccount,
+              password: ztPassword || undefined,
+              realname: ztRealname,
             },
           });
           if (!res?.ok) {
