@@ -14666,12 +14666,13 @@
             btnClass: 'btn-primary',
           };
         }
+        const isZentao = activeItem?.provider === 'zentao';
         return {
-          heading: isBug ? '提交复测' : '完成任务',
-          confirmText: isBug ? '确认提交' : '确认完成',
+          heading: isBug ? (isZentao ? '解决 Bug' : '提交复测') : '完成任务',
+          confirmText: isBug ? (isZentao ? '确认解决' : '确认提交') : '确认完成',
           hintHtml: isBug
-            ? '可选填修复说明，确认后将同步缺陷状态为「待回归」（已修复）。'
-            : '可选填完成依据。<span class="tc-warn">同步至研发协作平台后不可重开。</span>',
+            ? (isZentao ? '可选填修复说明，确认后将同步 Bug 状态为「已解决」。' : '可选填修复说明，确认后将同步缺陷状态为「待回归」（已修复）。')
+            : (isZentao ? '可选填完成依据。<span class="tc-warn">同步至禅道后将标记任务为已完成。</span>' : '可选填完成依据。<span class="tc-warn">同步至研发协作平台后不可重开。</span>'),
           placeholder: isBug
             ? '可选填修复说明（留空默认：已修复，提交复测）'
             : '可选填完成依据（留空默认：已完成开发）',
