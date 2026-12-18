@@ -5667,7 +5667,7 @@
       $('mrPkgSelect').classList.toggle('hidden', !repo.hasMods);
       const modsOpt = $('mrPkgSelect').querySelector('option[value="mods"]');
       if (modsOpt) modsOpt.textContent = repo.modsName ? `子包 (${repo.modsName})` : '子包';
-      $('mrSourceHint').textContent = repo.currentBranch ? `源分支：${repo.currentBranch}` : '';
+      updateMrSourceHint();
       $('currentBranch').textContent = repo.currentBranch;
       $('btnQuickStash').disabled = state.busy || totalChanges === 0;
       const up = String(repo.upstream || '');
@@ -7077,8 +7077,34 @@
       $('mrToMaster').checked = false;
       $('mrJenkins').checked = false;
       $('mrPkgSelect').value = 'root';
+      updateMrSourceHint();
       setMrFormDisabled(false);
     }
+
+    function updateMrSourceHint() {
+      const hintEl = $('mrSourceHint');
+      if (!hintEl) return;
+      const repo = state.repo;
+      if (!repo) {
+        hintEl.textContent = '';
+        return;
+      }
+      const pkg = $('mrPkgSelect')?.value || 'root';
+      const mainBr = repo.currentBranch || '-';
+      const modsTarget = String(repo.modsName || '').trim();
+      const subs = state.subRepos || [];
+      const modsSub = (modsTarget && subs.find((s) => s.name === modsTarget || s.relPath === modsTarget)) || subs[0];
+      const modsBr = modsSub?.currentBranch || '-';
+      if (pkg === 'mods') {
+        hintEl.textContent = `源分支：${modsBr}`;
+      } else if (pkg === 'all') {
+        hintEl.textContent = `源分支：主: ${mainBr} / 子包: ${modsBr}`;
+      } else {
+        hintEl.textContent = repo.currentBranch ? `源分支：${repo.currentBranch}` : '';
+      }
+    }
+
+    $('mrPkgSelect')?.addEventListener('change', updateMrSourceHint);
 
     function setMrFormDisabled(disabled) {
       const flag = Boolean(disabled);
