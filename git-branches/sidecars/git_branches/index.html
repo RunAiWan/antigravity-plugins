@@ -11278,10 +11278,11 @@
           } else if (act === 'wt-confirm-clean-merged') {
             res = await apiPost('/api/worktree/clean-merged', { workspace: targetWs });
             if (res?.ok) {
-              const fallbackRoot = res.mainRepoRoot || res.switchedTo || state.activeWorkspace;
+              const fallbackRoot = res.switchedTo || res.mainRepoRoot || state.activeWorkspace;
               const curConvId = window.sidecar?.conversationId || '';
               const isDeletedConv = Boolean(curConvId && Array.isArray(res.deletedConversationIds) && res.deletedConversationIds.includes(curConvId));
-              if (fallbackRoot && normalizeWsPath(fallbackRoot) !== normalizeWsPath(state.activeWorkspace)) {
+              const wasSwitched = Boolean(res.switchedTo && normalizeWsPath(res.switchedTo) !== normalizeWsPath(state.activeWorkspace));
+              if (fallbackRoot && (wasSwitched || isDeletedConv) && normalizeWsPath(fallbackRoot) !== normalizeWsPath(state.activeWorkspace)) {
                 state.activeWorkspace = fallbackRoot;
               }
               if (fallbackRoot && isDeletedConv) {
@@ -11336,10 +11337,10 @@
               const curConvId = window.sidecar?.conversationId || '';
               const isDeletedConv = Boolean(curConvId && Array.isArray(res.deletedConversationIds) && res.deletedConversationIds.includes(curConvId));
               state.workspaces = state.workspaces.filter((u) => normalizeWsPath(u) !== normWtPath);
-              if (fallbackRoot && normalizeWsPath(fallbackRoot) !== normalizeWsPath(state.activeWorkspace)) {
-                state.activeWorkspace = fallbackRoot;
-              }
               if (fallbackRoot && (wasViewingRemoved || isDeletedConv)) {
+                if (normalizeWsPath(fallbackRoot) !== normalizeWsPath(state.activeWorkspace)) {
+                  state.activeWorkspace = fallbackRoot;
+                }
                 openWorktreeSession(fallbackRoot, '', false);
               }
             }

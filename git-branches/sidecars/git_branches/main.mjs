@@ -7558,7 +7558,7 @@ app.api('/api/worktree/remove', async (data) => {
     });
     invalidateWorkspaceSessionCache(wtPath);
 
-    const nextWs = mainRepoRoot;
+    const nextWs = samePath(wtPath, repoRoot) ? mainRepoRoot : repoRoot;
     const state = await getRepoState(nextWs, '', { reuseOtherCache: true });
     return {
       ok: true,
