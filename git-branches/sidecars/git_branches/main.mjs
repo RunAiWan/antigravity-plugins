@@ -6055,6 +6055,72 @@ function readGlabHostAuth(targetHost) {
   return null;
 }
 
+async function closeGitLabMrsByUrls(repoPath, urls) {
+  const list = [...new Set((urls || []).map((u) => String(u || '').trim()).filter(Boolean))];
+  const closed = [];
+  const failed = [];
+  if (!list.length) return { ok: true, closed, failed };
+
+  let remote = null;
+  let auth = null;
+  try {
+    const { stdout } = await runGit(repoPath, ['remote', 'get-url', 'origin']);
+    remote = parseGitLabRemoteInfo(stdout);
+    if (remote?.host) auth = readGlabHostAuth(remote.host);
+  } catch {}
+
+  for (const url of list) {
+    const m = url.match(/\/([^/\s]+\/[^/\s]+?)\/-\/merge_requests\/(\d+)/) || url.match(/\/merge_requests\/(\d+)/);
+    const iid = m ? (m[2] || m[1]) : '';
+    const projectPath = (m && m[2]) ? m[1] : (remote?.projectPath || '');
+    if (!iid) {
+      failed.push({ url, error: '无法解析 MR 编号' });
+      continue;
+    }
+
+    let done = false;
+    let errMsg = '';
+    if (auth?.token && projectPath) {
+      try {
+        const uObj = new URL(url);
+        const proto = auth.apiProtocol || uObj.protocol.replace(':', '') || remote?.protocol || 'https';
+        const host = auth.apiHost || uObj.host || remote?.host;
+        const apiUrl = `${proto}://${host}/api/v4/projects/${encodeURIComponent(projectPath)}/merge_requests/${iid}`;
+        const resp = await fetch(apiUrl, {
+          method: 'PUT',
+          headers: {
+            'PRIVATE-TOKEN': auth.token,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({ state_event: 'close' }),
+        });
+        if (resp.ok) {
+          done = true;
+        } else {
+          errMsg = `HTTP ${resp.status}`;
+        }
+      } catch (e) {
+        errMsg = e?.message || 'API 请求失败';
+      }
+    }
+
+    if (!done && existsSync(repoPath)) {
+      const cliRes = await runGlab(repoPath, ['mr', 'close', String(iid)], 15000);
+      if (cliRes.ok) {
+        done = true;
+      } else if (!errMsg) {
+        errMsg = cliRes.output || 'glab mr close 失败';
+      }
+    }
+
+    if (done) closed.push(url);
+    else failed.push({ url, error: errMsg || '关闭失败' });
+  }
+
+  return { ok: closed.length > 0 || failed.length === 0, closed, failed };
+}
+
 async function tryAutoCreateAndMergeGitLabApi(wtPath, tempBranch, targetEnv, title) {
   try {
     const { stdout: remoteOut } = await runGit(wtPath, ['remote', 'get-url', 'origin']);
@@ -6988,7 +7054,8 @@ app.api('/api/create-mr/start', async (data) => {
 app.api('/api/create-mr/status', async (data) => {
   const job = mrJobs.get(String(data.jobId || ''));
   if (!job) return { ok: false, error: '未找到 MR 执行任务' };
-  const urlMatches = [...new Set((job.output.match(/https?:\/\/[^\s"'<>）)]+/g) || []))];
+  const rawUrls = [...new Set((job.output.match(/https?:\/\/[^\s"'<>）)]+/g) || []))];
+  const urlMatches = rawUrls.filter((u) => !/\.git(?:$|[?#])/i.test(u) && !/\/merge_requests\/new(?:$|[?#])/i.test(u));
   const state = job.running ? null : await getRepoState(job.repoRoot).catch(() => null);
   return {
     ok: true,
@@ -7037,6 +7104,23 @@ app.api('/api/create-mr/cancel', async (data) => {
     clearTimeout(job.timer);
   }
   return { ok: true };
+}, 'POST');
+
+app.api('/api/mr/close-conflicts', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    const urls = Array.isArray(data.urls) ? data.urls : [];
+    if (!urls.length) {
+      return { ok: false, error: '未提供需要关闭的 MR 链接' };
+    }
+    const res = await closeGitLabMrsByUrls(repoRoot, urls);
+    if (!res.closed.length && res.failed.length) {
+      return { ok: false, error: res.failed[0].error || '关闭 MR 失败', ...res };
+    }
+    return { ok: true, ...res };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
 }, 'POST');
 
 app.api('/api/commit-detail', async (data) => {

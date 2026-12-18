@@ -2727,10 +2727,37 @@
     .mr-result.hidden { display: none; }
     .mr-links {
       display: flex;
+      align-items: center;
       flex-wrap: wrap;
       gap: 4px 5px;
     }
     .mr-links:empty { display: none; }
+    .mr-link-scope {
+      display: inline-block;
+      font-size: 9.5px;
+      line-height: 1.2;
+      padding: 1px 4px;
+      border-radius: 3px;
+      font-weight: 600;
+      margin-right: 1px;
+    }
+    .mr-link-scope.is-main {
+      background: color-mix(in srgb, var(--gb-primary) 16%, transparent);
+      color: color-mix(in srgb, var(--gb-primary) 82%, var(--gb-fg));
+    }
+    .mr-link-scope.is-sub {
+      background: color-mix(in srgb, var(--gb-purple) 16%, transparent);
+      color: color-mix(in srgb, var(--gb-purple) 82%, var(--gb-fg));
+    }
+    .mr-sub-conflict-bar {
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      background: rgba(245, 158, 11, 0.12);
+      border-color: rgba(245, 158, 11, 0.42);
+      color: color-mix(in srgb, #d97706 60%, var(--gb-fg));
+    }
     .mr-link {
       display: inline-flex;
       align-items: center;
@@ -4355,6 +4382,10 @@
             <button class="btn btn-xs" id="btnCheckMrStatus" title="检测目标分支是否已合入或消除冲突">刷新状态</button>
           </div>
         </div>
+        <div class="mr-prompt-bar mr-sub-conflict-bar hidden" id="mrSubConflictBar">
+          <span id="mrSubConflictText"></span>
+          <div class="merge-banner-actions" id="mrSubConflictBtns"></div>
+        </div>
         <div class="mr-prompt-bar hidden" id="mrPromptBar">
           <span id="mrPromptText">⚠️ 检测到需要确认的交互提示：</span>
           <div class="mr-targets hidden" id="mrJenkinsChoices" style="margin:4px 0"></div>
@@ -4920,6 +4951,9 @@
       wtZentaoItem: null,
       wtConflictOpen: false,
       mrConflictEnvs: [],
+      subConflictEnvs: [],
+      dismissedSubConflictEnvs: [],
+      mrLastPkg: 'root',
       aiResolvingByWs: {},
       aiModels: [],
       aiMode: 'claude-code',
@@ -7057,6 +7091,10 @@
       $('mrResolveBar').classList.add('hidden');
       $('mrResolveBtns').innerHTML = '';
       state.mrConflictEnvs = [];
+      $('mrSubConflictBar')?.classList.add('hidden');
+      if ($('mrSubConflictBtns')) $('mrSubConflictBtns').innerHTML = '';
+      state.subConflictEnvs = [];
+      state.dismissedSubConflictEnvs = [];
       $('mrPromptBar').classList.add('hidden');
       $('mrJenkinsChoices').classList.add('hidden');
       $('mrJenkinsChoices').innerHTML = '';
@@ -7298,6 +7336,7 @@
           const isClosedConflict = sec.repoName
             ? (closedConflictEnvs.has(`${sec.repoName}:${env}`) || closedConflictEnvs.has(env))
             : closedConflictEnvs.has(env);
+          const isSubGroup = /子包|mods/i.test(sec.repoName || '') || $('mrPkgSelect')?.value === 'mods';
 
           if (!envChunk) {
             if (!isRunning && /❌|失败/.test(b)) {
@@ -7380,10 +7419,10 @@
             label = `[${env}] 流程未完成`;
           }
 
-          steps.push({ env, status, label, sub, mrUrl, mrIid });
+          steps.push({ env, status, label, sub, mrUrl, mrIid, isSub: isSubGroup });
         }
 
-        groups.push({ repoName: sec.repoName, steps });
+        groups.push({ repoName: sec.repoName, isSub: /子包|mods/i.test(sec.repoName || '') || $('mrPkgSelect')?.value === 'mods', steps });
       }
 
       if (jenkins || /Jenkins/.test(text)) {
@@ -7416,12 +7455,21 @@
       const scope = idx >= 0 ? text.slice(idx) : '';
       const lines = scope.split('\n').map((l) => l.trim()).filter(Boolean);
       const items = [];
+      let curScope = '';
+      let hasMainSection = false;
+      let hasSubSection = false;
       for (const line of lines) {
         if (/^[=\-─]{6,}$/.test(line) || /全仓库执行结果汇总/.test(line)) continue;
         if (/^(📦|🎉|✅|❌|⚠️|⚡|🔗|👑)/.test(line)) {
-          if (/^📦\s*【/.test(line)) continue;
+          const pkgMatch = line.match(/^📦\s*【([^】]+)】/);
+          if (pkgMatch) {
+            curScope = /子包|mods/i.test(pkgMatch[1]) ? 'sub' : 'main';
+            if (curScope === 'sub') hasSubSection = true;
+            else hasMainSection = true;
+            continue;
+          }
           if (closedSet.size && /^⚠️\s*检测到存在代码冲突的合并请求/.test(line)) {
-            items.push({ type: 'warn', text: `⚠️ 合并已关闭：已关闭冲突 MR（${closedEnvs.join(', ')}）` });
+            items.push({ type: 'warn', scope: curScope, text: `⚠️ 合并已关闭：已关闭冲突 MR（${closedEnvs.join(', ')}）` });
             continue;
           }
           if (closedSet.size && /^❌\s*存在代码冲突需先解决/.test(line)) {
@@ -7439,15 +7487,16 @@
           } else if (/^(🎉|✅)/.test(line)) type = 'ok';
           else if (/^❌/.test(line)) type = 'err';
           else if (/^(⚠️|⚡)/.test(line)) type = 'warn';
-          items.push({ type, text: displayText });
+          items.push({ type, scope: curScope, text: displayText });
         }
       }
-      return items;
+      const multiRepo = hasMainSection && hasSubSection;
+      return items.map((it) => ({ ...it, showScope: multiRepo && Boolean(it.scope) }));
     }
 
     function renderMrSteps(rawOutput, targets, opts = {}) {
       const container = $('mrSteps');
-      if (!container) return { urlMeta: new Map() };
+      if (!container) return { urlMeta: new Map(), groups: [] };
       const groups = parseMrSteps(rawOutput, targets, opts);
       const urlMeta = new Map();
       const showGroupTitle = groups.length > 1 || (groups[0] && groups[0].repoName);
@@ -7457,7 +7506,7 @@
           : '';
         const rows = g.steps.map((s) => {
           if (s.mrUrl) {
-            urlMeta.set(s.mrUrl, { env: s.env || '', status: s.status || 'active', iid: s.mrIid || '' });
+            urlMeta.set(s.mrUrl, { env: s.env || '', status: s.status || 'active', iid: s.mrIid || '', isSub: Boolean(s.isSub) });
           }
           const icon = MR_STEP_ICONS[s.status] || MR_STEP_ICONS.pending;
           const labelHtml = escapeHtml(s.label).replace(/\[([^\]]+)\]/g, '<span class="mr-env-pill">$1</span>');
@@ -7495,12 +7544,15 @@
         if (summaryItems.length) {
           summaryEl.innerHTML = summaryItems
             .map((it) => {
+              const scopeBadge = it.showScope
+                ? `<span class="mr-link-scope ${it.scope === 'sub' ? 'is-sub' : 'is-main'}" style="margin-right:5px">${it.scope === 'sub' ? '子' : '主'}</span>`
+                : '';
               const pureLink = it.text.match(/^🔗\s*(https?:\/\/[^\s<>"'）)]+)$/);
               if (pureLink) {
                 const safeUrl = escapeHtml(pureLink[1]);
-                return `<div class="mr-summary-item is-${it.type} mr-summary-link-row"><span class="mr-summary-link-main">🔗 <a class="mr-log-url" href="${safeUrl}" target="_blank" rel="noopener">${safeUrl}</a></span><button type="button" class="mr-copy-btn" data-copy-url="${safeUrl}" data-copy-label="合并链接" title="一键复制合并链接">${MR_COPY_ICON_SVG}<span>复制</span></button></div>`;
+                return `<div class="mr-summary-item is-${it.type} mr-summary-link-row"><span class="mr-summary-link-main">${scopeBadge}🔗 <a class="mr-log-url" href="${safeUrl}" target="_blank" rel="noopener">${safeUrl}</a></span><button type="button" class="mr-copy-btn" data-copy-url="${safeUrl}" data-copy-label="合并链接" title="一键复制合并链接">${MR_COPY_ICON_SVG}<span>复制</span></button></div>`;
               }
-              return `<div class="mr-summary-item is-${it.type}">${renderMrInlineTokens(it.text)}</div>`;
+              return `<div class="mr-summary-item is-${it.type}">${scopeBadge}${renderMrInlineTokens(it.text)}</div>`;
             })
             .join('');
           summaryEl.classList.remove('hidden');
@@ -7510,7 +7562,7 @@
         }
       }
 
-      return { urlMeta };
+      return { urlMeta, groups };
     }
 
     $('btnToggleMrLog')?.addEventListener('click', () => {
@@ -7635,6 +7687,11 @@
       $('mrResolveBar').classList.add('hidden');
       $('mrResolveBtns').innerHTML = '';
       state.mrConflictEnvs = [];
+      $('mrSubConflictBar')?.classList.add('hidden');
+      if ($('mrSubConflictBtns')) $('mrSubConflictBtns').innerHTML = '';
+      state.subConflictEnvs = [];
+      state.dismissedSubConflictEnvs = [];
+      state.mrLastPkg = $('mrPkgSelect').value || 'root';
       $('mrPromptBar').classList.add('hidden');
       $('mrResult').classList.remove('hidden');
       $('mrLinks').innerHTML = '';
@@ -7670,6 +7727,7 @@
           const st = await apiGet(`/api/create-mr/status?jobId=${encodeURIComponent(activeMrJobId)}`);
           if (!st.ok) return;
           let urlMeta = new Map();
+          let renderedGroups = [];
           if (typeof st.output === 'string' && (st.output.length !== lastLen || !st.running)) {
             lastLen = st.output.length;
             const rendered = renderMrSteps(st.output, targets, {
@@ -7679,45 +7737,81 @@
               jenkins: $('mrJenkins').checked,
             });
             urlMeta = rendered?.urlMeta || urlMeta;
+            renderedGroups = rendered?.groups || [];
             const logEl = $('mrLog');
             logEl.innerHTML = formatMrLogHtml(st.output);
-            const closedConflictEnvs = extractClosedConflictEnvs(st.output);
-            if (/存在合并冲突|存在代码冲突|合并冲突|conflict/i.test(st.output) || st.waitingConflictChoice) {
+            const mainConflictEnvs = [];
+            const subConflictEnvs = [];
+            for (const g of renderedGroups) {
+              for (const s of g.steps) {
+                if (s.status === 'error' && s.env && /冲突|conflict/i.test(s.label || '')) {
+                  if (g.isSub) {
+                    if (!subConflictEnvs.includes(s.env)) subConflictEnvs.push(s.env);
+                  } else if (!mainConflictEnvs.includes(s.env)) {
+                    mainConflictEnvs.push(s.env);
+                  }
+                }
+              }
+            }
+            if (!mainConflictEnvs.length && !subConflictEnvs.length && (/存在合并冲突|存在代码冲突|合并冲突|conflict/i.test(st.output) || st.waitingConflictChoice)) {
+              const closedConflictEnvs = extractClosedConflictEnvs(st.output);
               const found = [];
               for (const env of targets) {
                 const re = new RegExp(`(${env}[^\\n]*(冲突|conflict)|(冲突|conflict)[^\\n]*${env})`, 'i');
                 if (re.test(st.output)) found.push(env);
               }
-              const envs = (found.length ? found : targets).filter((env) => !closedConflictEnvs.has(env));
-              state.mrConflictEnvs = envs;
-              if (envs.length) {
-                $('mrResolveBtns').innerHTML = envs
-                  .map((env) => `<button class="btn btn-sm btn-purple" data-mr-resolve-env="${escapeHtml(env)}">⚡ 工作树解冲突 (${escapeHtml(env)})</button>`)
-                  .join('');
-                $('mrResolveBar').classList.remove('hidden');
-              } else {
-                $('mrResolveBar').classList.add('hidden');
-                $('mrResolveBtns').innerHTML = '';
-              }
+              const fallback = (found.length ? found : targets).filter((env) => !closedConflictEnvs.has(env));
+              if (state.mrLastPkg === 'mods') subConflictEnvs.push(...fallback);
+              else mainConflictEnvs.push(...fallback);
             }
+            state.mrConflictEnvs = mainConflictEnvs;
+            if (mainConflictEnvs.length) {
+              const prefix = state.mrLastPkg === 'all' ? '⚡ 主仓库检测到合并冲突，可拉起隔离工作树解决：' : '⚡ 检测到合并冲突，可拉起隔离工作树解决：';
+              if ($('mrResolveText')) $('mrResolveText').textContent = prefix;
+              $('mrResolveBtns').innerHTML = mainConflictEnvs
+                .map((env) => `<button class="btn btn-sm btn-purple" data-mr-resolve-env="${escapeHtml(env)}">⚡ 工作树解冲突 (${escapeHtml(env)})</button>`)
+                .join('');
+              $('mrResolveBar').classList.remove('hidden');
+            } else {
+              $('mrResolveBar').classList.add('hidden');
+              $('mrResolveBtns').innerHTML = '';
+            }
+            const dismissedSet = new Set(state.dismissedSubConflictEnvs || []);
+            const activeSubEnvs = subConflictEnvs.filter((e) => !dismissedSet.has(e));
+            state.subConflictEnvs = activeSubEnvs;
+            renderSubConflictBar();
           }
           const urls = Array.isArray(st.urls) ? st.urls : [];
           if (!urlMeta.size && typeof st.output === 'string') {
-            urlMeta = renderMrSteps(st.output, targets, {
+            const r2 = renderMrSteps(st.output, targets, {
               isRunning: Boolean(st.running),
               autoMerge: $('mrAutoMerge').checked,
               toMaster: $('mrToMaster').checked,
               jenkins: $('mrJenkins').checked,
-            })?.urlMeta || urlMeta;
+            });
+            urlMeta = r2?.urlMeta || urlMeta;
+            renderedGroups = r2?.groups || renderedGroups;
           }
-          $('mrLinks').innerHTML = urls.length
-            ? urls.map((u, idx) => {
+          if (urls.length) {
+            const items = urls.map((u, idx) => {
               const meta = urlMeta.get(u);
               const cls = meta?.status === 'done' ? ' is-ok' : (meta?.status === 'error' ? ' is-err' : (meta?.status === 'warn' ? ' is-warn' : ''));
               const label = meta?.env ? meta.env : `MR ${idx + 1}`;
-              return `<a class="mr-link${cls}" data-mr-env="${escapeHtml(meta?.env || '')}" href="${escapeHtml(u)}" target="_blank" rel="noopener">${escapeHtml(label)} ↗</a>`;
-            }).join('')
-            : '';
+              return { u, meta, cls, label, isSub: Boolean(meta?.isSub) };
+            });
+            const mainItems = items.filter((it) => !it.isSub);
+            const subItems = items.filter((it) => it.isSub);
+            const showScope = mainItems.length > 0 && subItems.length > 0;
+            const renderGroupLinks = (arr, scope) => arr.map((it, i) => {
+              const badge = (showScope && i === 0)
+                ? `<span class="mr-link-scope ${scope === 'sub' ? 'is-sub' : 'is-main'}">${scope === 'sub' ? '子' : '主'}</span>`
+                : '';
+              return `${badge}<a class="mr-link${it.cls}" data-mr-env="${escapeHtml(it.meta?.env || '')}" data-mr-sub="${scope === 'sub' ? '1' : '0'}" href="${escapeHtml(it.u)}" target="_blank" rel="noopener">${escapeHtml(it.label)} ↗</a>`;
+            }).join('');
+            $('mrLinks').innerHTML = renderGroupLinks(mainItems, 'main') + renderGroupLinks(subItems, 'sub');
+          } else {
+            $('mrLinks').innerHTML = '';
+          }
           const promptText = st.pendingPrompt || (st.waitingConflictChoice ? '⚠️ 检测到存在代码冲突的 MR，是否需要关闭这些冲突 MR？' : '');
           const rawShowPrompt = Boolean(st.running && (promptText || st.waitingConflictChoice || st.waitingJenkinsChoice));
           const isJenkins = Boolean(st.waitingJenkinsChoice && Array.isArray(st.jenkinsChoices) && st.jenkinsChoices.length);
@@ -11904,6 +11998,96 @@
       const btn = e.target.closest('[data-mr-resolve-env]');
       if (!btn || state.busy) return;
       triggerConflictWorktree(btn.dataset.mrResolveEnv || 'uat', btn);
+    });
+
+    function renderSubConflictBar() {
+      const bar = $('mrSubConflictBar');
+      const textEl = $('mrSubConflictText');
+      const btnsEl = $('mrSubConflictBtns');
+      if (!bar || !textEl || !btnsEl) return;
+      const envs = Array.isArray(state.subConflictEnvs) ? state.subConflictEnvs : [];
+      if (!envs.length) {
+        bar.classList.add('hidden');
+        btnsEl.innerHTML = '';
+        return;
+      }
+      const subs = state.repo?.submodules || [];
+      const modsTarget = (state.repo?.modsName || '').trim();
+      const modsSub = (modsTarget && subs.find((s) => s.name === modsTarget || s.relPath === modsTarget)) || subs[0];
+      const subName = modsSub?.name ? ` (${modsSub.name})` : '';
+      textEl.textContent = `⚠️ 子包${subName} 合并冲突（${envs.join('、')}）：请点上方 MR 链接或到底部子仓库面板解决`;
+      const envBtns = envs
+        .map((env) => `<button type="button" class="btn btn-sm btn-danger" data-mr-close-sub-env="${escapeHtml(env)}">关闭 ${escapeHtml(env)}</button>`)
+        .join('');
+      const allBtn = envs.length > 1
+        ? `<button type="button" class="btn btn-sm btn-danger" data-mr-close-sub-env="__all__">关闭全部</button>`
+        : '';
+      btnsEl.innerHTML = envBtns + allBtn;
+      bar.classList.remove('hidden');
+    }
+
+    $('mrSubConflictBtns')?.addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-mr-close-sub-env]');
+      if (!btn) return;
+      const targetEnv = btn.dataset.mrCloseSubEnv || '__all__';
+      const envs = targetEnv === '__all__'
+        ? [...(state.subConflictEnvs || [])]
+        : (state.subConflictEnvs || []).filter((env) => env === targetEnv);
+      if (!envs.length) return;
+
+      const subs = state.repo?.submodules || [];
+      const modsTarget = (state.repo?.modsName || '').trim();
+      const modsSub = (modsTarget && subs.find((s) => s.name === modsTarget || s.relPath === modsTarget)) || subs[0];
+      const ws = modsSub?.path || state.activeWorkspace;
+      if (!ws) return;
+
+      const envSet = new Set(envs);
+      const urls = [...document.querySelectorAll('#mrLinks .mr-link')]
+        .filter((a) => (a.dataset.mrSub === '1' || state.mrLastPkg === 'mods') && envSet.has(a.dataset.mrEnv || ''))
+        .map((a) => a.getAttribute('href'))
+        .filter(Boolean);
+
+      const allBtns = [...document.querySelectorAll('#mrSubConflictBtns button')];
+      allBtns.forEach((b) => { b.disabled = true; });
+      btn.classList.add('is-loading');
+      try {
+        if (!urls.length) {
+          state.dismissedSubConflictEnvs = [...new Set([...(state.dismissedSubConflictEnvs || []), ...envs])];
+          state.subConflictEnvs = (state.subConflictEnvs || []).filter((env) => !envSet.has(env));
+          renderSubConflictBar();
+          showToast(`未找到可关闭的子包 MR 链接（${envs.join('、')}），已收起提示`, 'warn');
+          return;
+        }
+        const res = await apiPost('/api/mr/close-conflicts', { workspace: ws, urls });
+        if (!res.ok) {
+          showToast(res.error || '关闭子包冲突 MR 失败', 'err');
+          return;
+        }
+        const closedSet = new Set(Array.isArray(res.closed) ? res.closed : []);
+        document.querySelectorAll('#mrLinks .mr-link').forEach((a) => {
+          if (closedSet.has(a.getAttribute('href'))) {
+            a.classList.remove('is-err', 'is-ok');
+            a.classList.add('is-warn');
+          }
+        });
+        document.querySelectorAll('#mrSteps .mr-step').forEach((el) => {
+          if (envSet.has(el.dataset.mrEnv || '') && el.classList.contains('is-error')) {
+            el.classList.remove('is-error');
+            el.classList.add('is-warn');
+            const textNode = el.querySelector('.mr-step-text');
+            if (textNode) {
+              textNode.innerHTML = `<span class="mr-env-pill">${escapeHtml(el.dataset.mrEnv)}</span> 合并已关闭（冲突 MR 已关闭）`;
+            }
+          }
+        });
+        state.dismissedSubConflictEnvs = [...new Set([...(state.dismissedSubConflictEnvs || []), ...envs])];
+        state.subConflictEnvs = (state.subConflictEnvs || []).filter((env) => !envSet.has(env));
+        renderSubConflictBar();
+        showToast(`已关闭子包冲突 MR（${envs.join('、')}）`, 'ok');
+      } finally {
+        allBtns.forEach((b) => { b.disabled = false; });
+        btn.classList.remove('is-loading');
+      }
     });
 
     async function handleCreateWorktree() {
