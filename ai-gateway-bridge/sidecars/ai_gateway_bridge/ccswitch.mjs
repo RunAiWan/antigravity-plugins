@@ -134,25 +134,33 @@ export function defaultModelOption(modelId, codexCatalogMap = new Map()) {
   const id = String(modelId || '')
   const low = id.toLowerCase()
   const fromCodex = codexCatalogMap.get(id)
+  const isDeepseekV4 = /deepseek[-_]?v?4/i.test(low)
 
   let maxTokens = fromCodex?.contextWindow || 200000
   if (!fromCodex?.contextWindow) {
-    if (/qwen(3\.7|3\.8|4)|glm-5/i.test(low)) maxTokens = 1000000
-    else if (/gpt-6|gpt-5/i.test(low)) maxTokens = 272000
-    else if (/kimi/i.test(low)) maxTokens = 262144
-    else if (/deepseek/i.test(low)) maxTokens = 128000
+    if (/qwen(3\.7|3\.8|4)|glm-5|gemini[-_]?(2\.5|3|4)|claude.*1m/i.test(low) || isDeepseekV4) {
+      maxTokens = 1000000
+    } else if (/gpt-6|gpt-5/i.test(low)) {
+      maxTokens = 272000
+    } else if (/kimi/i.test(low)) {
+      maxTokens = 262144
+    } else if (/deepseek/i.test(low)) {
+      maxTokens = 128000
+    }
   }
   maxTokens = Math.max(16384, Math.trunc(maxTokens))
 
   let maxOutputTokens = 65536
-  if (/gpt-6|gpt-5/i.test(low)) maxOutputTokens = 128000
-  else if (/deepseek/i.test(low)) maxOutputTokens = 32768
+  if (/gpt-6|gpt-5/i.test(low) && maxTokens >= 500000) maxOutputTokens = 128000
+  else if (/deepseek/i.test(low) && !isDeepseekV4) maxOutputTokens = 32768
   // Enforce Antigravity hard rule: contextWindow >= 2 * maxOutputTokens
   maxOutputTokens = Math.max(4096, Math.min(maxOutputTokens, Math.floor(maxTokens / 2)))
 
+  const isMultimodalDeepseek = /deepseek[-_]?v?4(?:\.\d+)?[-_]?flash|deepseek[-_]?flash|deepseek.*vision/i.test(low)
+  const isMultimodalGlm = /(?:^|[-_/])glm[-_]?5(?:\.\d+)?[-_]?flash|(?:^|[-_/])glm[\d.]*v\b/i.test(low)
   const supportsImages = fromCodex?.inputModalities
     ? fromCodex.inputModalities.includes('image')
-    : !/deepseek|(?:^|[-_/])glm(?![\d.]*v\b)/i.test(low)
+    : !((/deepseek/i.test(low) && !isMultimodalDeepseek) || (/(?:^|[-_/])glm/i.test(low) && !isMultimodalGlm))
 
   const opt = { maxTokens, maxOutputTokens, supportsImages }
   if (Array.isArray(fromCodex?.reasoningLevels) && fromCodex.reasoningLevels.length > 0) {
@@ -351,6 +359,15 @@ export async function syncToCcSwitchAgy({ targetProviderId, providerName, listen
     let merged = (prev && typeof prev === 'object' && prev.maxTokens >= 2 * prev.maxOutputTokens)
       ? { ...base, ...prev }
       : { ...base }
+    // Auto-upgrade legacy hardcoded 128K cap for DeepSeek V4/V4.1 models
+    if (prev && /deepseek[-_]?v?4/i.test(id) && prev.maxTokens === 128000 && base.maxTokens > 128000) {
+      merged.maxTokens = base.maxTokens
+      if (prev.maxOutputTokens === 32768) merged.maxOutputTokens = base.maxOutputTokens
+    }
+    // Avoid reserving nearly half of a <=300K context window for output on GPT-5/GPT-6 models
+    if (prev && /gpt-6|gpt-5/i.test(id) && prev.maxOutputTokens === 128000 && merged.maxTokens <= 300000) {
+      merged.maxOutputTokens = base.maxOutputTokens
+    }
     const userCfg = modelConfigs && typeof modelConfigs === 'object' ? modelConfigs[id] : null
     if (userCfg && typeof userCfg === 'object') {
       if (Number.isFinite(Number(userCfg.maxTokens)) && Number(userCfg.maxTokens) >= 16384) {
