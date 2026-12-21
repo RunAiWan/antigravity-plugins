@@ -7128,6 +7128,7 @@
     function resetMrResultPanel() {
       mrPanelEpoch += 1;
       mrNotifiedResolvedEnvs.clear();
+      mrDoneToastShown = false;
       mrPromptCurrentSig = '';
       mrPromptSuppressedSig = '';
       $('mrResult').classList.add('hidden');
@@ -7212,6 +7213,8 @@
     let mrPromptCurrentSig = '';
     let mrPromptSuppressedSig = '';
     let mrPollTimer = null;
+    // 完成 toast 去重标记：合并终态出现即弹一次，流程结束不重复弹
+    let mrDoneToastShown = false;
 
     const MR_STEP_ICONS = {
       done: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="9" r="7.2"/><path d="M5.8 9.2l2.2 2.2 4.3-4.6"/></svg>',
@@ -7571,9 +7574,12 @@
       if (hintEl) {
         const norm = normalizeMrLogText(rawOutput);
         const batchMatch = norm.match(/开始向\s+\d+\s+个目标分支处理 MR\.{0,3}/);
-        const hintText = batchMatch
-          ? batchMatch[0]
-          : (opts.isRunning ? `开始向 ${Array.isArray(targets) ? targets.length : 0} 个目标分支处理 MR...` : '');
+        const mergeSettled = /全仓库执行结果汇总|已包含全部变更无需重复合并|本次成功合并/.test(norm);
+        const hintText = mergeSettled
+          ? '✅ 代码合并已完成'
+          : (batchMatch
+            ? batchMatch[0]
+            : (opts.isRunning ? `开始向 ${Array.isArray(targets) ? targets.length : 0} 个目标分支处理 MR...` : ''));
         if (hintText) {
           hintEl.textContent = hintText;
           hintEl.classList.remove('hidden');
@@ -7728,6 +7734,7 @@
       mrNotifiedResolvedEnvs.clear();
       mrPromptCurrentSig = '';
       mrPromptSuppressedSig = '';
+      mrDoneToastShown = false;
       $('mrMergedBanner')?.classList.add('hidden');
       $('mrResolveBar').classList.add('hidden');
       $('mrResolveBtns').innerHTML = '';
@@ -7775,6 +7782,11 @@
           let renderedGroups = [];
           if (typeof st.output === 'string' && (st.output.length !== lastLen || !st.running)) {
             lastLen = st.output.length;
+            // 合并终态一出立即弹一次完成提示，不等 Jenkins 监控结束（与 git-panel 同逻辑）
+            if (!mrDoneToastShown && /全仓库执行结果汇总|已包含全部变更无需重复合并|本次成功合并/.test(st.output)) {
+              mrDoneToastShown = true;
+              showToast('代码合并已完成', 'ok');
+            }
             const rendered = renderMrSteps(st.output, targets, {
               isRunning: Boolean(st.running),
               autoMerge: $('mrAutoMerge').checked,
@@ -7909,9 +7921,10 @@
             }
             if (st.code !== 0) {
               showToast('MR 流程执行结束（存在未合并项，请查看上方流程日志）', 'err');
-            } else {
-              showToast('MR 流程执行完成', 'ok');
+            } else if (!mrDoneToastShown) {
+              showToast('代码合并已完成', 'ok');
             }
+            mrDoneToastShown = false;
           }
         };
 
