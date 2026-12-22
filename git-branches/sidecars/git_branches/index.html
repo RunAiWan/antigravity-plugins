@@ -4559,7 +4559,7 @@
 
       <!-- 搜索框 -->
       <div class="input-clear-wrap" id="searchInputWrap">
-        <input class="search-input" id="searchInput" placeholder="搜索分支名或提交说明…" />
+        <input class="search-input" id="searchInput" placeholder="搜索分支名…" />
         <button type="button" class="input-clear-btn hidden" data-auto-clear aria-label="清空">×</button>
       </div>
 
@@ -5662,6 +5662,14 @@
       updateCreateBaseWarn();
     }
 
+    function getSearchPlaceholder(tab, isSub = false) {
+      if (tab === 'commits') {
+        return isSub ? '搜索子仓库提交说明 / Hash / 作者…' : '搜索提交说明 / Hash / 作者…';
+      }
+      if (tab === 'worktrees') return '搜索工作树或分支名…';
+      return isSub ? '搜索子仓库分支名…' : '搜索分支名…';
+    }
+
     function switchTab(tab) {
       state.tab = tab;
       state.pendingAction = null;
@@ -5672,6 +5680,7 @@
       $('worktreeBox').classList.toggle('hidden', !(tab === 'worktrees' && state.wtFormOpen));
       $('wtConflictBox').classList.toggle('hidden', !(tab === 'worktrees' && state.wtConflictOpen));
       $('searchInput').classList.toggle('hidden', tab === 'changes' || tab === 'stash');
+      $('searchInput').placeholder = getSearchPlaceholder(tab);
       $('btnToggleCreate')?.classList.toggle('btn-primary', tab !== 'worktrees');
       if (tab === 'worktrees' && state.wtFormOpen) {
         populateWtBaseSelect();
@@ -5882,6 +5891,7 @@
       $('wtConflictBox').classList.toggle('hidden', !(state.tab === 'worktrees' && state.wtConflictOpen));
       if (state.tab === 'changes') autoResizeCommitMsg();
       $('searchInput').classList.toggle('hidden', state.tab === 'changes' || state.tab === 'stash');
+      $('searchInput').placeholder = getSearchPlaceholder(state.tab);
       $('btnToggleCreate')?.classList.toggle('btn-primary', state.tab !== 'worktrees');
       renderList();
       renderSubreposDock();
@@ -6150,7 +6160,7 @@
       const matchPending = (type, name) => pa && pa.type === type && (pa.target === `${targetWorkspace}:${name}` || pa.target === name);
 
       if (tab === 'local') {
-        const rows = (repo.localBranches || []).filter((b) => !q || b.name.toLowerCase().includes(q) || b.subject.toLowerCase().includes(q) || matchesZentaoQuery(getZentaoBindingForBranch(repo, b.name), q));
+        const rows = (repo.localBranches || []).filter((b) => !q || b.name.toLowerCase().includes(q) || matchesZentaoQuery(getZentaoBindingForBranch(repo, b.name), q));
         if (!rows.length) {
           return `<div class="empty">没有匹配的本地分支</div>`;
         }
@@ -6235,7 +6245,7 @@
       }
 
       if (tab === 'remote') {
-        const allRows = (repo.remoteBranches || []).filter((b) => !q || b.name.toLowerCase().includes(q) || b.subject.toLowerCase().includes(q));
+        const allRows = (repo.remoteBranches || []).filter((b) => !q || b.name.toLowerCase().includes(q));
         if (!allRows.length) {
           return `<div class="empty">没有匹配的远程分支（可先点 Fetch）</div>`;
         }
@@ -6576,7 +6586,7 @@
           : '';
 
         const searchSection = (tab !== 'changes' && tab !== 'stash')
-          ? `<div class="input-clear-wrap"><input class="search-input" data-sub-search ${wsAttr} value="${escapeHtml(query)}" placeholder="搜索子仓库分支或提交说明…" /><button type="button" class="input-clear-btn${query ? '' : ' hidden'}" data-auto-clear aria-label="清空">×</button></div>`
+          ? `<div class="input-clear-wrap"><input class="search-input" data-sub-search ${wsAttr} value="${escapeHtml(query)}" placeholder="${escapeHtml(getSearchPlaceholder(tab, true))}" /><button type="button" class="input-clear-btn${query ? '' : ' hidden'}" data-auto-clear aria-label="清空">×</button></div>`
           : '';
 
         const listHtml = renderRepoTabBody(sub, {
