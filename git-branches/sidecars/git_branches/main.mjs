@@ -2893,7 +2893,7 @@ function parsePorcelainLine(line) {
   };
 }
 function parseGitStatusOutput(stdout) {
-  const statusLines = String(stdout || "").split("\n").filter(Boolean);
+  const statusLines = String(stdout || "").split(/\r?\n/).filter(Boolean);
   let ahead = 0;
   let behind = 0;
   let upstream = "";
@@ -2984,7 +2984,7 @@ function parseRepoSnapshotParts({ currentBranch, headHash, statusObj, statusStdo
     conflictFiles,
     resolvedUnstagedCount = 0
   } = statusObj || parseGitStatusOutput(statusStdout);
-  const localBranches = String(localStdout || "").split("\n").filter(Boolean).map((line) => {
+  const localBranches = String(localStdout || "").split(/\r?\n/).filter(Boolean).map((line) => {
     const [name, hash, relTime, up, track, head, ...subj] = line.split("	");
     const trackStr = String(track || "");
     const aheadMatch = trackStr.match(/ahead\s+(\d+)/i);
@@ -3004,7 +3004,7 @@ function parseRepoSnapshotParts({ currentBranch, headHash, statusObj, statusStdo
     const rank = (x) => x.isCurrent ? 0 : x.name === "master" ? 1 : x.name === "main" ? 2 : 3;
     return rank(a) - rank(b);
   });
-  const remoteBranches = String(remoteStdout || "").split("\n").filter(Boolean).map((line) => {
+  const remoteBranches = String(remoteStdout || "").split(/\r?\n/).filter(Boolean).map((line) => {
     const [name, hash, relTime, ...subj] = line.split("	");
     return { name, hash, relTime, subject: subj.join("	") };
   }).filter((b) => !b.name.endsWith("/HEAD") && b.name.includes("/")).sort((a, b) => {
@@ -3017,11 +3017,11 @@ function parseRepoSnapshotParts({ currentBranch, headHash, statusObj, statusStdo
     };
     return rank(a) - rank(b);
   });
-  const stashes = String(stashStdout || "").split("\n").filter(Boolean).map((line) => {
+  const stashes = String(stashStdout || "").split(/\r?\n/).filter(Boolean).map((line) => {
     const [ref, relTime, ...msg] = line.split("	");
     return { ref, relTime, message: msg.join("	") };
   });
-  const commits = String(logStdout || "").split("\n").filter(Boolean).map((line) => {
+  const commits = String(logStdout || "").split(/\r?\n/).filter(Boolean).map((line) => {
     const [hash, relTime, author, ...subj] = line.split("	");
     return { hash, relTime, author, subject: subj.join("	") };
   });
@@ -3147,7 +3147,7 @@ function parseWorktreePorcelain(stdout) {
   const blocks = String(stdout || "").trim().split(/\n\n+/).filter(Boolean);
   const items = [];
   for (let i = 0; i < blocks.length; i += 1) {
-    const lines = blocks[i].split("\n");
+    const lines = blocks[i].split(/\r?\n/);
     const item = {
       path: "",
       head: "",
@@ -5315,7 +5315,7 @@ async function getRepoState(workspaceInput, prevEtag = "", opts = {}) {
     }
   }
   const statusObj = refineConflictStatus(repoRoot, parseGitStatusOutput(statusRes.stdout));
-  const firstLogLine = String(logRes.stdout || "").split("\n")[0] || "";
+  const firstLogLine = String(logRes.stdout || "").split(/\r?\n/)[0] || "";
   const [fh, frt, _fau, ...fsubj] = firstLogLine.split("	");
   const activeFirstCommit = fh ? { h: fh, rt: frt || "", subj: fsubj.join("	") || "" } : null;
   const worktrees = await getWorktreesState(repoRoot, {
@@ -6099,8 +6099,9 @@ function openFileInIde(workspacePath, relFile, line = 0, ideId = "") {
           resolveOpen(payload);
         }
       };
-      const quoted = cliArgs.map((a) => `"${String(a).replace(/"/g, '\\"')}"`).join(" ");
-      const child2 = /\.(cmd|bat)$/i.test(chosen.path) ? spawn3("cmd.exe", ["/d", "/s", "/c", `"${chosen.path}" ${quoted}`], { detached: true, stdio: "ignore", windowsHide: true }) : spawn3(chosen.path, cliArgs, { detached: true, stdio: "ignore", windowsHide: true });
+      const quoteWinArg = (s) => `"${String(s).replace(/"/g, '\\"')}"`;
+      const cmdLine = [quoteWinArg(chosen.path), ...cliArgs.map(quoteWinArg)].join(" ");
+      const child2 = /\.(cmd|bat)$/i.test(chosen.path) ? spawn3("cmd.exe", ["/d", "/s", "/c", `"${cmdLine}"`], { detached: true, stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true }) : spawn3(chosen.path, cliArgs, { detached: true, stdio: "ignore", windowsHide: true });
       child2.on("error", (err) => {
         if (!settled) {
           settled = true;
@@ -6147,7 +6148,9 @@ function openWorktreeTarget(worktreePath, target = "finder", ideId = "") {
             resolveOpen(msg);
           }
         };
-        const child = /\.(cmd|bat)$/i.test(chosen.path) ? spawn3("cmd.exe", ["/d", "/s", "/c", `"${chosen.path}" "${absPath}"`], { detached: true, stdio: "ignore", windowsHide: true }) : spawn3(chosen.path, [absPath], { detached: true, stdio: "ignore", windowsHide: true });
+        const quoteWinArg = (s) => `"${String(s).replace(/"/g, '\\"')}"`;
+        const cmdLine = `${quoteWinArg(chosen.path)} ${quoteWinArg(absPath)}`;
+        const child = /\.(cmd|bat)$/i.test(chosen.path) ? spawn3("cmd.exe", ["/d", "/s", "/c", `"${cmdLine}"`], { detached: true, stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true }) : spawn3(chosen.path, [absPath], { detached: true, stdio: "ignore", windowsHide: true });
         child.on("error", (err) => {
           if (!settled) {
             settled = true;
@@ -7206,7 +7209,7 @@ function registerBranchRoutes(app2) {
     try {
       const { stdout } = await runGit(repoRoot, ["pull", "--ff-only"], 6e4);
       const state = await getRepoState(repoRoot);
-      return { ok: true, message: stdout.trim().split("\n")[0] || "拉取成功", state };
+      return { ok: true, message: stdout.trim().split(/\r?\n/)[0] || "拉取成功", state };
     } catch (err) {
       return { ok: false, error: err.message };
     }
@@ -7740,12 +7743,12 @@ function sanitizeCommitMessage(raw) {
   const fences = [...text.matchAll(/```(?:[a-zA-Z0-9_-]*)\s*\n([\s\S]*?)\n```/g)];
   for (const m of fences) {
     const inner = m[1].trim();
-    if (inner.split("\n").some((l) => headerRe.test(l.trim()))) {
+    if (inner.split(/\r?\n/).some((l) => headerRe.test(l.trim()))) {
       text = inner;
       break;
     }
   }
-  const lines = text.split("\n");
+  const lines = text.split(/\r?\n/);
   const firstIdx = lines.findIndex((l) => headerRe.test(l.trim()));
   if (firstIdx === -1) return "";
   const kept = [];
@@ -7785,7 +7788,7 @@ function parseDiffSummaries(diffText) {
   const byFile = /* @__PURE__ */ new Map();
   if (!diffText) return byFile;
   const analyzeBlock = (filePath, blockText, isNewFile = false) => {
-    const lines = blockText.split("\n");
+    const lines = blockText.split(/\r?\n/);
     const added = [];
     const removed = [];
     const hunkContexts = [];
@@ -7847,7 +7850,7 @@ function parseDiffSummaries(diffText) {
   const gitParts = diffText.split(/^diff --git /m);
   for (const part of gitParts) {
     if (!part.trim()) continue;
-    const firstLine = part.split("\n")[0];
+    const firstLine = part.split(/\r?\n/)[0];
     const m = firstLine.match(/^a\/(.+?)\s+b\/(.+)$/);
     if (m) analyzeBlock(m[2].trim(), part);
   }
@@ -8437,7 +8440,7 @@ function registerChangesRoutes(app2) {
       const author = (parts[1] || "").trim();
       const date = (parts[2] || "").trim().slice(0, 19);
       const body = parts.slice(3).join("	").trim();
-      const files = filesRes.stdout.split("\n").filter(Boolean).map((line) => {
+      const files = filesRes.stdout.split(/\r?\n/).filter(Boolean).map((line) => {
         const cols = line.split("	");
         const status = (cols[0] || "M").trim()[0];
         const filePath = (cols[2] || cols[1] || "").trim();
@@ -8476,7 +8479,7 @@ function registerChangesRoutes(app2) {
       let mergeSummary = "";
       const mergeMsgPath = join11(gitDirAbs, "MERGE_MSG");
       if (existsSync13(mergeMsgPath)) {
-        mergeSummary = readFileSync12(mergeMsgPath, "utf-8").split("\n")[0].trim();
+        mergeSummary = readFileSync12(mergeMsgPath, "utf-8").split(/\r?\n/)[0].trim();
       }
       const details = files.slice(0, 50).map((relPath) => {
         const absPath = join11(repoRoot, relPath);
@@ -8485,7 +8488,7 @@ function registerChangesRoutes(app2) {
         if (existsSync13(absPath)) {
           try {
             const text = readFileSync12(absPath, "utf-8");
-            const lines = text.split("\n");
+            const lines = text.split(/\r?\n/);
             let i = 0;
             while (i < lines.length) {
               if (lines[i].startsWith("<<<<<<<")) {

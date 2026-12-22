@@ -1,5 +1,9 @@
 # 更新日志 (Changelog)
 
+## v2.0.1 (2026-12-22)
+- 修复 Windows 下启动 `.cmd`/`.bat` 编辑器时 `cmd.exe /d /s /c` 缺少 `windowsVerbatimArguments: true` 与外层引号（含空格路径可能启动失败）的问题。
+- 将服务端剩余的 `.split('\n')` 统一改为 `.split(/\r?\n/)`，完整兼容 Windows CRLF 行尾。
+
 ## v2.0.0 (2026-12-22)
 - 升级为 **GitFlow 工作台 v2.0.0**（Vue 3 + TypeScript 前端 + Node.js 模块化 esbuild 零依赖打包），保留全部原有分支/Worktree/对比/MR/Jenkins 实时状态与 `ABORTED` 终止构建能力。
 - 任务源弹窗新增 Antigravity MCP（`/mcp`）接入状态徽章与同步勾选框：保存时可安全写入/移除 `~/.gemini/config/mcp_config.json` 中的 `devcollab`（原子写入 `0600`、保留其他 MCP 服务）；测试连接时一并校验 MCP 连通性与工具数。
