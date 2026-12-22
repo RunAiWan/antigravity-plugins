@@ -6921,6 +6921,7 @@ function spawnMrJob({ repoRoot, scriptPath, pkg, sourceBranch, targets, autoMerg
   const job = {
     id: jobId,
     repoRoot,
+    scriptPath,
     running: true,
     code: null,
     output: '',
@@ -7150,6 +7151,182 @@ app.api('/api/create-mr/cancel', async (data) => {
     clearTimeout(job.timer);
   }
   return { ok: true };
+}, 'POST');
+
+async function stopJenkinsBuild({ repoRoot, scriptPath, env, queueId, buildNumber }) {
+  const cleanEnv = String(env || '').trim();
+  if (!cleanEnv) return { ok: false, error: '未指定环境名称' };
+
+  const scriptRoot = scriptPath ? resolve(dirname(scriptPath), '..') : '';
+  const mainRepoRoot = repoRoot ? inferMainRepoFromWorktreePath(repoRoot) : '';
+  const cfgCandidates = [...new Set([
+    scriptRoot ? join(scriptRoot, '.jenkins.local.json') : '',
+    repoRoot ? join(repoRoot, '.jenkins.local.json') : '',
+    mainRepoRoot ? join(mainRepoRoot, '.jenkins.local.json') : '',
+  ].filter(Boolean))];
+
+  let cfg = null;
+  for (const p of cfgCandidates) {
+    if (!existsSync(p)) continue;
+    try {
+      // 兼容 Windows PowerShell / 记事本保存的 UTF-8 BOM 文件
+      const raw = readFileSync(p, 'utf-8').replace(/^\uFEFF/, '');
+      const parsed = JSON.parse(raw);
+      if (parsed && (parsed.token || parsed.apiToken)) {
+        cfg = parsed;
+        break;
+      }
+    } catch {}
+  }
+  if (!cfg) {
+    return { ok: false, error: '未找到本地 Jenkins 凭据 (.jenkins.local.json)' };
+  }
+
+  let scriptContent = '';
+  if (scriptPath && existsSync(scriptPath)) {
+    try { scriptContent = readFileSync(scriptPath, 'utf-8').replace(/^\uFEFF/, ''); } catch {}
+  }
+
+  let host = String(cfg.host || '').trim().replace(/\/+$/, '');
+  if (!host && scriptContent) {
+    const hm = scriptContent.match(/JENKINS_DEFAULT_HOST\s*=\s*['"]([^'"]+)['"]/);
+    if (hm) host = hm[1].trim().replace(/\/+$/, '');
+  }
+  if (!host) {
+    return { ok: false, error: '未配置 Jenkins 服务地址 (host)' };
+  }
+
+  const username = String(cfg.username || '').replace(/[\r\n]+/g, '').trim();
+  const token = String(cfg.token || cfg.apiToken || '').replace(/[\r\n]+/g, '').trim();
+  if (!username || !token) {
+    return { ok: false, error: 'Jenkins 凭据缺少 username 或 token' };
+  }
+
+  const escEnv = cleanEnv.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  let jobName = '';
+  let viewName = '';
+  const customJob = cfg.jobMap?.[cleanEnv];
+  if (customJob) {
+    const jm = String(customJob).match(/\/job\/([^/]+)/);
+    jobName = jm ? jm[1] : String(customJob).replace(/^\/+|\/+$/g, '');
+  }
+  if (scriptContent) {
+    const specMatch = scriptContent.match(new RegExp(`\\b${escEnv}\\s*:\\s*\\{[\\s\\S]{0,450}?\\bname\\s*:\\s*['"]([^'"]+)['"]`));
+    if (!jobName && specMatch) jobName = specMatch[1].trim();
+    const viewMatch = scriptContent.match(new RegExp(`\\b${escEnv}\\s*:\\s*\\{[\\s\\S]{0,450}?\\bview\\s*:\\s*['"]([^'"]+)['"]`));
+    if (viewMatch) viewName = viewMatch[1].trim();
+  }
+
+  const authHeader = `Basic ${Buffer.from(`${username}:${token}`).toString('base64')}`;
+  const baseHeaders = { Authorization: authHeader };
+  try {
+    const crumbRes = await fetch(`${host}/crumbIssuer/api/json`, {
+      method: 'GET',
+      headers: { Authorization: authHeader },
+      signal: AbortSignal.timeout(6000),
+    });
+    if (crumbRes.ok) {
+      const crumbData = await crumbRes.json().catch(() => null);
+      if (crumbData?.crumbRequestField && crumbData?.crumb) {
+        baseHeaders[crumbData.crumbRequestField] = crumbData.crumb;
+      }
+    }
+  } catch {}
+
+  const postStopBuild = async (num) => {
+    if (!jobName) return { ok: false, status: 0, error: `未能解析环境 [${cleanEnv}] 对应的 Jenkins 任务名` };
+    const paths = [
+      ...(viewName ? [`/view/${encodeURIComponent(viewName)}/job/${encodeURIComponent(jobName)}/${encodeURIComponent(num)}/stop`] : []),
+      `/job/${encodeURIComponent(jobName)}/${encodeURIComponent(num)}/stop`,
+    ];
+    let lastStatus = 0;
+    let lastErr = '';
+    for (const p of paths) {
+      try {
+        const res = await fetch(`${host}${p}`, {
+          method: 'POST',
+          headers: baseHeaders,
+          redirect: 'manual',
+          signal: AbortSignal.timeout(8000),
+        });
+        lastStatus = res.status;
+        if (res.status === 200 || res.status === 201 || res.status === 204 || res.status === 302) {
+          return { ok: true, status: res.status };
+        }
+        if (res.status !== 404) {
+          lastErr = `HTTP ${res.status}`;
+          break;
+        }
+      } catch (e) {
+        lastErr = e?.message || '网络请求失败';
+      }
+    }
+    return { ok: false, status: lastStatus, error: lastErr || `HTTP ${lastStatus || 'ERR'}` };
+  };
+
+  const bNum = String(buildNumber || '').trim();
+  const qId = String(queueId || '').trim();
+
+  if (bNum) {
+    const r = await postStopBuild(bNum);
+    return r.ok
+      ? { ok: true, mode: 'build', target: `#${bNum}` }
+      : { ok: false, error: `终止构建 #${bNum} 失败：${r.error}` };
+  }
+
+  if (qId) {
+    try {
+      const qRes = await fetch(`${host}/queue/cancelItem?id=${encodeURIComponent(qId)}`, {
+        method: 'POST',
+        headers: baseHeaders,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(8000),
+      });
+      if (qRes.status === 200 || qRes.status === 204 || qRes.status === 302) {
+        return { ok: true, mode: 'queue', target: `队列 #${qId}` };
+      }
+      const infoRes = await fetch(`${host}/queue/item/${encodeURIComponent(qId)}/api/json`, {
+        method: 'GET',
+        headers: { Authorization: authHeader },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (infoRes.ok) {
+        const info = await infoRes.json().catch(() => null);
+        if (info?.cancelled) {
+          return { ok: true, mode: 'queue', target: `队列 #${qId}` };
+        }
+        if (info?.executable?.number) {
+          const num = String(info.executable.number);
+          const r = await postStopBuild(num);
+          return r.ok
+            ? { ok: true, mode: 'build', target: `#${num}` }
+            : { ok: false, error: `终止构建 #${num} 失败：${r.error}` };
+        }
+      }
+      return { ok: false, error: `取消队列 #${qId} 失败：HTTP ${qRes.status}` };
+    } catch (e) {
+      return { ok: false, error: `取消队列 #${qId} 失败：${e?.message || '网络异常'}` };
+    }
+  }
+
+  return { ok: false, error: `尚未获取到 [${cleanEnv}] 的队列号或构建编号，请稍后再试` };
+}
+
+app.api('/api/create-mr/stop-jenkins', async (data) => {
+  const job = mrJobs.get(String(data.jobId || ''));
+  if (!job) return { ok: false, error: '未找到 MR 执行任务' };
+  const env = String(data.env || '').trim();
+  const res = await stopJenkinsBuild({
+    repoRoot: job.repoRoot,
+    scriptPath: job.scriptPath,
+    env,
+    queueId: String(data.queueId || '').trim(),
+    buildNumber: String(data.buildNumber || '').trim(),
+  });
+  if (res.ok) {
+    job.output += `\n🛑 已请求终止 [${env}] Jenkins 构建${res.target ? ` (${res.target})` : ''}\n`;
+  }
+  return res;
 }, 'POST');
 
 app.api('/api/mr/close-conflicts', async (data) => {

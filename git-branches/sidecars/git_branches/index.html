@@ -2807,6 +2807,87 @@
       background: color-mix(in srgb, var(--gb-amber) 22%, transparent);
       border-color: var(--gb-amber);
     }
+    .mr-link.is-queued {
+      color: color-mix(in srgb, var(--gb-amber) 68%, var(--gb-fg));
+      background: color-mix(in srgb, var(--gb-amber) 12%, transparent);
+      border-color: color-mix(in srgb, var(--gb-amber) 42%, transparent);
+    }
+    .mr-link.is-queued:hover {
+      background: color-mix(in srgb, var(--gb-amber) 20%, transparent);
+      border-color: var(--gb-amber);
+    }
+    .mr-link.is-building {
+      color: color-mix(in srgb, var(--gb-primary) 82%, var(--gb-fg));
+      background: color-mix(in srgb, var(--gb-primary) 12%, transparent);
+      border-color: color-mix(in srgb, var(--gb-primary) 42%, transparent);
+    }
+    .mr-link.is-building:hover {
+      background: color-mix(in srgb, var(--gb-primary) 20%, transparent);
+      border-color: var(--gb-primary);
+    }
+    .mr-link.is-build-aborted {
+      border-color: color-mix(in srgb, var(--gb-amber) 52%, transparent);
+    }
+    .mr-link.is-build-err {
+      border-color: color-mix(in srgb, var(--gb-red) 58%, transparent);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gb-red) 20%, transparent);
+    }
+    .mr-link-spin {
+      width: 9px;
+      height: 9px;
+      flex-shrink: 0;
+      border-radius: 50%;
+      border: 1.5px solid currentColor;
+      border-top-color: transparent;
+      animation: mr-spin 0.75s linear infinite;
+    }
+    .mr-link-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+    }
+    .mr-link-stop {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+      height: 14px;
+      padding: 0;
+      border: 1px solid color-mix(in srgb, var(--gb-red) 24%, transparent);
+      border-radius: 4px;
+      background: color-mix(in srgb, var(--gb-red) 14%, transparent);
+      color: color-mix(in srgb, var(--gb-red) 86%, var(--gb-fg));
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background-color 0.15s var(--gb-ease), border-color 0.15s var(--gb-ease), color 0.15s var(--gb-ease), transform 0.15s var(--gb-ease);
+    }
+    .mr-link-stop:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--gb-red) 24%, transparent);
+      border-color: color-mix(in srgb, var(--gb-red) 46%, transparent);
+      color: color-mix(in srgb, var(--gb-red) 92%, var(--gb-fg));
+      transform: scale(1.06);
+    }
+    .mr-link-stop:focus-visible {
+      outline: 2px solid color-mix(in srgb, var(--gb-red) 55%, transparent);
+      outline-offset: 1px;
+    }
+    .mr-link-stop:disabled {
+      opacity: 0.65;
+      cursor: wait;
+    }
+    .mr-link-stop svg {
+      width: 8px;
+      height: 8px;
+      display: block;
+    }
+    .mr-link-stop-spin {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      border: 1.5px solid currentColor;
+      border-top-color: transparent;
+      animation: mr-spin 0.75s linear infinite;
+    }
     .mr-log {
       margin: 0;
       max-height: none;
@@ -3075,6 +3156,36 @@
       font-family: var(--gb-font-mono);
       font-size: 11px;
       color: var(--gb-muted);
+    }
+    .mr-jenkins-items {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 5px 8px;
+    }
+    .mr-jenkins-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-family: var(--gb-font-mono);
+      font-size: 11px;
+      color: var(--gb-muted);
+    }
+    .mr-jenkins-chip.is-building {
+      color: color-mix(in srgb, var(--gb-primary) 78%, var(--gb-fg));
+    }
+    .mr-jenkins-chip.is-queued {
+      color: color-mix(in srgb, var(--gb-amber) 68%, var(--gb-fg));
+    }
+    .mr-jenkins-chip.is-success {
+      color: color-mix(in srgb, var(--gb-green) 76%, var(--gb-fg));
+    }
+    .mr-jenkins-chip.is-aborted {
+      color: color-mix(in srgb, var(--gb-amber) 68%, var(--gb-fg));
+    }
+    .mr-jenkins-chip.is-error {
+      color: color-mix(in srgb, var(--gb-red) 78%, var(--gb-fg));
     }
     .mr-step-link {
       color: color-mix(in srgb, var(--gb-primary) 82%, var(--gb-fg));
@@ -7300,6 +7411,99 @@
       return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     }
 
+    const stoppingJenkinsEnvs = new Set();
+
+    function extractJenkinsEnvStates(rawOutput) {
+      const text = normalizeMrLogText(rawOutput);
+      const states = new Map();
+      const triggerStartRe = /正在触发\s*\[([^\]]+)\]\s*构建\.\.\./g;
+      let m;
+      while ((m = triggerStartRe.exec(text)) !== null) {
+        const env = (m[1] || '').trim();
+        if (env && !states.has(env)) {
+          states.set(env, { state: 'queued', detail: '正在触发构建…', queueId: '', buildNumber: '' });
+        }
+      }
+      const queuedRe = /正在触发\s*\[([^\]]+)\]\s*构建\.\.\.\s*✅\s*已进入构建队列(?:\s*\(#(\d+)\))?[^\n]*/g;
+      while ((m = queuedRe.exec(text)) !== null) {
+        const env = (m[1] || '').trim();
+        const queueId = (m[2] || '').trim();
+        if (env) states.set(env, { state: 'queued', detail: queueId ? `已进入构建队列 (#${queueId})` : '已进入构建队列', queueId, buildNumber: '' });
+      }
+      const triggerErrRe = /正在触发\s*\[([^\]]+)\]\s*构建\.\.\.\s*❌\s*触发失败([^\n]*)/g;
+      while ((m = triggerErrRe.exec(text)) !== null) {
+        const env = (m[1] || '').trim();
+        if (env) states.set(env, { state: 'error', detail: `触发失败${(m[2] || '').trim()}`, queueId: '', buildNumber: '' });
+      }
+      const statusRe = /\[([^\]\n:]+):\s*(排队中|正在构建|构建成功|构建失败|排队已取消|触发失败)([^\]\n]*)\]/g;
+      while ((m = statusRe.exec(text)) !== null) {
+        const env = (m[1] || '').trim();
+        const kw = (m[2] || '').trim();
+        const tail = (m[3] || '').trim();
+        if (!env) continue;
+        let state = 'building';
+        let detail = `${kw}${tail ? ` ${tail}` : ''}`;
+        if (kw === '排队中') {
+          state = 'queued';
+        } else if (kw === '正在构建') {
+          state = 'building';
+        } else if (kw === '构建成功') {
+          state = 'success';
+        } else if (kw === '排队已取消') {
+          state = 'aborted';
+          detail = '排队已取消';
+        } else if (kw === '构建失败' && /\bABORTED\b/i.test(tail)) {
+          state = 'aborted';
+          const cleanTail = tail.replace(/ABORTED\s*,?\s*/i, '').trim();
+          detail = `构建已终止${cleanTail ? ` ${cleanTail}` : ''}`;
+        } else {
+          state = 'error';
+        }
+        const prev = states.get(env);
+        const numMatch = tail.match(/#(\d+)/);
+        const buildNumber = numMatch ? numMatch[1] : (prev?.buildNumber || '');
+        states.set(env, {
+          state,
+          detail,
+          queueId: prev?.queueId || '',
+          buildNumber,
+        });
+      }
+      return states;
+    }
+
+    async function handleJenkinsStopClick(e) {
+      const btn = e.target.closest('.mr-link-stop');
+      if (!btn || btn.disabled || !activeMrJobId) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const env = (btn.dataset.jenkinsEnv || '').trim();
+      if (!env || stoppingJenkinsEnvs.has(env)) return;
+      stoppingJenkinsEnvs.add(env);
+      btn.disabled = true;
+      btn.innerHTML = '<span class="mr-link-stop-spin" aria-hidden="true"></span>';
+      try {
+        const res = await apiPost('/api/create-mr/stop-jenkins', {
+          jobId: activeMrJobId,
+          env,
+          queueId: btn.dataset.jenkinsQueueId || '',
+          buildNumber: btn.dataset.jenkinsBuildNumber || '',
+        });
+        if (res.ok) {
+          showToast(`已请求终止 [${env}] 构建${res.target ? ` (${res.target})` : ''}`, 'ok');
+        } else {
+          showToast(res.error || `终止 [${env}] 构建失败`, 'err');
+        }
+      } catch (err) {
+        showToast(err?.message || `终止 [${env}] 构建失败`, 'err');
+      } finally {
+        stoppingJenkinsEnvs.delete(env);
+      }
+    }
+
+    $('mrLinks')?.addEventListener('click', handleJenkinsStopClick);
+    $('mrSteps')?.addEventListener('click', handleJenkinsStopClick);
+
     function extractClosedConflictEnvs(rawOutput) {
       const text = normalizeMrLogText(rawOutput);
       const envs = new Set();
@@ -7484,22 +7688,52 @@
       }
 
       if (jenkins || /Jenkins/.test(text)) {
+        const jenkinsStates = extractJenkinsEnvStates(text);
+        const jEntries = [...jenkinsStates.entries()];
+        const jValues = jEntries.map(([, v]) => v);
+        const hasActiveJenkins = isRunning && jValues.some((s) => s.state === 'queued' || s.state === 'building');
+        const hasErrorJenkins = jValues.some((s) => s.state === 'error');
+        const hasAbortedJenkins = jValues.some((s) => s.state === 'aborted');
+        const allAbortedJenkins = jValues.length > 0 && jValues.every((s) => s.state === 'aborted');
+        const allDoneJenkins = jValues.length > 0 && jValues.every((s) => s.state === 'success' || s.state === 'aborted' || s.state === 'error');
+        const skippedJenkins = /已跳过终端实时监控|已跳过 Jenkins 构建|已跳过本次构建/.test(text);
         let jStatus = 'pending';
         let jLabel = '触发 Jenkins 构建';
-        if (/已跳过终端实时监控|跳过构建/.test(text)) {
+        if (skippedJenkins && !hasActiveJenkins) {
           jStatus = 'done';
-          jLabel = 'Jenkins 构建已触发或跳过';
-        } else if (/Jenkins[^\n]*(成功|完成|SUCCESS)/i.test(text)) {
-          jStatus = 'done';
-          jLabel = 'Jenkins 构建已完成';
-        } else if (/Jenkins[^\n]*(失败|ABORTED|FAILURE)/i.test(text)) {
+          jLabel = /已跳过终端实时监控/.test(text) ? 'Jenkins 已跳过监控（后台继续构建）' : 'Jenkins 构建已跳过';
+        } else if (hasActiveJenkins) {
+          jStatus = 'active';
+          jLabel = jValues.some((s) => s.state === 'building') ? '正在执行 Jenkins 构建' : 'Jenkins 构建排队中';
+        } else if (hasErrorJenkins) {
           jStatus = 'error';
           jLabel = 'Jenkins 构建失败';
-        } else if (/Jenkins 实时构建监控|请选择需要触发 Jenkins/.test(text) && isRunning) {
+        } else if (hasAbortedJenkins) {
+          jStatus = 'warn';
+          jLabel = allAbortedJenkins ? 'Jenkins 构建已终止' : 'Jenkins 构建已完成（部分已终止）';
+        } else if (allDoneJenkins || /Jenkins[^\n]*(成功|完成|SUCCESS)/i.test(text)) {
+          jStatus = 'done';
+          jLabel = 'Jenkins 构建已完成';
+        } else if (/Jenkins[^\n]*(失败|FAILURE)/i.test(text)) {
+          jStatus = 'error';
+          jLabel = 'Jenkins 构建失败';
+        } else if (/Jenkins[^\n]*ABORTED/i.test(text)) {
+          jStatus = 'warn';
+          jLabel = 'Jenkins 构建已终止';
+        } else if (/Jenkins 实时构建监控|请选择需要触发 Jenkins|请选择需要构建的环境|正在触发 Jenkins/.test(text) && isRunning) {
           jStatus = 'active';
           jLabel = '正在执行 Jenkins 构建';
         }
-        groups[groups.length - 1].steps.push({ status: jStatus, label: jLabel });
+        const jenkinsItems = jEntries.map(([env, info]) => ({
+          env,
+          state: info.state,
+          detail: info.detail,
+          active: Boolean(isRunning && (info.state === 'queued' || info.state === 'building')),
+          queueId: info.queueId || '',
+          buildNumber: info.buildNumber || '',
+        }));
+        const jSub = jEntries.map(([env, info]) => `${env}: ${info.detail}`).join(' · ');
+        groups[groups.length - 1].steps.push({ status: jStatus, label: jLabel, sub: jSub, jenkinsItems });
       }
 
       return groups;
@@ -7568,7 +7802,22 @@
           }
           const icon = MR_STEP_ICONS[s.status] || MR_STEP_ICONS.pending;
           const labelHtml = escapeHtml(s.label).replace(/\[([^\]]+)\]/g, '<span class="mr-env-pill">$1</span>');
-          const subHtml = s.sub ? `<span class="mr-step-sub">${escapeHtml(s.sub)}</span>` : '';
+          let subHtml = '';
+          if (Array.isArray(s.jenkinsItems) && s.jenkinsItems.length) {
+            subHtml = `<span class="mr-jenkins-items">${s.jenkinsItems.map((ji) => {
+              const envEsc = escapeHtml(ji.env);
+              const stopping = ji.active && stoppingJenkinsEnvs.has(ji.env);
+              const stopIcon = stopping
+                ? '<span class="mr-link-stop-spin" aria-hidden="true"></span>'
+                : '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6"/></svg>';
+              const stopBtn = ji.active
+                ? `<button type="button" class="mr-link-stop" data-jenkins-env="${envEsc}" data-jenkins-queue-id="${escapeHtml(ji.queueId)}" data-jenkins-build-number="${escapeHtml(ji.buildNumber)}"${stopping ? ' disabled' : ''} title="终止 ${envEsc} Jenkins 构建${ji.buildNumber ? ` (#${escapeHtml(ji.buildNumber)})` : ''}" aria-label="终止 ${envEsc} 构建">${stopIcon}</button>`
+                : '';
+              return `<span class="mr-jenkins-chip is-${escapeHtml(ji.state)}"><span class="mr-jenkins-chip-text">${envEsc}: ${escapeHtml(ji.detail)}</span>${stopBtn}</span>`;
+            }).join('')}</span>`;
+          } else if (s.sub) {
+            subHtml = `<span class="mr-step-sub">${escapeHtml(s.sub)}</span>`;
+          }
           const linkCls = s.status === 'done' ? ' is-ok' : (s.status === 'error' ? ' is-err' : (s.status === 'warn' ? ' is-warn' : ''));
           const linkHtml = s.mrUrl
             ? `<a class="mr-step-link${linkCls}" href="${escapeHtml(s.mrUrl)}" target="_blank" rel="noopener">${escapeHtml(s.mrIid || 'MR')} ↗</a>`
@@ -7860,11 +8109,33 @@
             renderedGroups = r2?.groups || renderedGroups;
           }
           if (urls.length) {
+            const jenkinsStates = extractJenkinsEnvStates(st.output || '');
             const items = urls.map((u, idx) => {
               const meta = urlMeta.get(u);
-              const cls = meta?.status === 'done' ? ' is-ok' : (meta?.status === 'error' ? ' is-err' : (meta?.status === 'warn' ? ' is-warn' : ''));
-              const label = meta?.env ? meta.env : `MR ${idx + 1}`;
-              return { u, meta, cls, label, isSub: Boolean(meta?.isSub) };
+              const envKey = meta?.env || '';
+              const jInfo = envKey ? jenkinsStates.get(envKey) : null;
+              const jActive = Boolean(st.running && jInfo && (jInfo.state === 'queued' || jInfo.state === 'building'));
+              let cls = meta?.status === 'done' ? ' is-ok' : (meta?.status === 'error' ? ' is-err' : (meta?.status === 'warn' ? ' is-warn' : ''));
+              if (jActive) {
+                cls += jInfo.state === 'queued' ? ' is-queued' : ' is-building';
+              } else if (jInfo?.state === 'aborted') {
+                cls += ' is-build-aborted';
+              } else if (jInfo?.state === 'error') {
+                cls += ' is-build-err';
+              }
+              const label = envKey || `MR ${idx + 1}`;
+              const title = jInfo ? `${label} · ${jInfo.detail}` : '';
+              return {
+                u,
+                meta,
+                cls,
+                label,
+                isSub: Boolean(meta?.isSub),
+                jActive,
+                title,
+                queueId: jInfo?.queueId || '',
+                buildNumber: jInfo?.buildNumber || '',
+              };
             });
             const mainItems = items.filter((it) => !it.isSub);
             const subItems = items.filter((it) => it.isSub);
@@ -7873,7 +8144,17 @@
               const badge = (showScope && i === 0)
                 ? `<span class="mr-link-scope ${scope === 'sub' ? 'is-sub' : 'is-main'}">${scope === 'sub' ? '子' : '主'}</span>`
                 : '';
-              return `${badge}<a class="mr-link${it.cls}" data-mr-env="${escapeHtml(it.meta?.env || '')}" data-mr-sub="${scope === 'sub' ? '1' : '0'}" href="${escapeHtml(it.u)}" target="_blank" rel="noopener">${escapeHtml(it.label)} ↗</a>`;
+              const spin = it.jActive ? '<span class="mr-link-spin" aria-hidden="true"></span>' : '';
+              const titleAttr = it.title ? ` title="${escapeHtml(it.title)}"` : '';
+              const envAttr = escapeHtml(it.meta?.env || '');
+              const stopping = it.jActive && stoppingJenkinsEnvs.has(it.meta?.env || '');
+              const stopIcon = stopping
+                ? '<span class="mr-link-stop-spin" aria-hidden="true"></span>'
+                : '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6"/></svg>';
+              const stopBtn = it.jActive
+                ? `<button type="button" class="mr-link-stop" data-jenkins-env="${envAttr}" data-jenkins-queue-id="${escapeHtml(it.queueId)}" data-jenkins-build-number="${escapeHtml(it.buildNumber)}"${stopping ? ' disabled' : ''} title="终止 ${envAttr} Jenkins 构建${it.buildNumber ? ` (#${escapeHtml(it.buildNumber)})` : ''}" aria-label="终止 ${envAttr} 构建">${stopIcon}</button>`
+                : '';
+              return `${badge}<span class="mr-link-group"><a class="mr-link${it.cls}" data-mr-env="${envAttr}" data-mr-sub="${scope === 'sub' ? '1' : '0'}" href="${escapeHtml(it.u)}"${titleAttr} target="_blank" rel="noopener">${spin}${escapeHtml(it.label)} ↗</a>${stopBtn}</span>`;
             }).join('');
             $('mrLinks').innerHTML = renderGroupLinks(mainItems, 'main') + renderGroupLinks(subItems, 'sub');
           } else {
