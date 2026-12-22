@@ -1,6 +1,6 @@
 {
   "name": "git-branches",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "type": "module",
-  "description": "Antigravity Git Branch Manager UI Extension"
+  "description": "Antigravity Git Panel UI Extension"
 }

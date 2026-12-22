@@ -1,5 +1,10 @@
 # 更新日志 (Changelog)
 
+## v2.0.0 (2026-12-22)
+- 升级为 **GitFlow 工作台 v2.0.0**（Vue 3 + TypeScript 前端 + Node.js 模块化 esbuild 零依赖打包），保留全部原有分支/Worktree/对比/MR/Jenkins 实时状态与 `ABORTED` 终止构建能力。
+- 任务源弹窗新增 Antigravity MCP（`/mcp`）接入状态徽章与同步勾选框：保存时可安全写入/移除 `~/.gemini/config/mcp_config.json` 中的 `devcollab`（原子写入 `0600`、保留其他 MCP 服务）；测试连接时一并校验 MCP 连通性与工具数。
+- 新建任务会话引导提示在已接入 `devcollab` MCP 时自动附带工具调用提示。
+
 ## v1.8.17 (2026-12-22)
 - git-branches: Jenkins 实时构建状态、单环境终止按钮与 ABORTED 状态区分（兼容 Windows 与深浅色主题）
 
