@@ -14,6 +14,7 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 var __dirname = dirname(fileURLToPath(import.meta.url));
 var WEBPACK_PRELOAD_PATH = join(__dirname, "webpack_worktree_preload.cjs");
+var WIN_HIDE_PRELOAD_PATH = join(__dirname, "win_hide_preload.cjs");
 function buildWinWorktreeTerminalEnv(baseEnv = process.env) {
   const env = { ...baseEnv };
   if (process.platform === "win32" && existsSync(WEBPACK_PRELOAD_PATH)) {
@@ -856,7 +857,7 @@ function stripAnsi(s) {
 var mrJobs = /* @__PURE__ */ new Map();
 var nextMrJobId = 1;
 function spawnMrJob({ repoRoot, scriptPath, pkg, sourceBranch, targets, autoMerge, toMaster, jenkins, title }) {
-  const args = [
+  const scriptArgs = [
     scriptPath,
     "--pkg",
     pkg,
@@ -865,9 +866,10 @@ function spawnMrJob({ repoRoot, scriptPath, pkg, sourceBranch, targets, autoMerg
     autoMerge !== false ? "--auto-merge" : "--no-merge",
     toMaster ? "--to-master" : "--no-master"
   ];
-  if (sourceBranch) args.push("--source", sourceBranch);
-  if (!jenkins) args.push("--no-jenkins");
-  if (title) args.push("--title", title);
+  if (sourceBranch) scriptArgs.push("--source", sourceBranch);
+  if (!jenkins) scriptArgs.push("--no-jenkins");
+  if (title) scriptArgs.push("--title", title);
+  const args = process.platform === "win32" && existsSync2(WIN_HIDE_PRELOAD_PATH) ? ["-r", WIN_HIDE_PRELOAD_PATH, ...scriptArgs] : scriptArgs;
   const jobId = `mr_${Date.now()}_${nextMrJobId++}`;
   const job = {
     id: jobId,
