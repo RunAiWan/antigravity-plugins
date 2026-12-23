@@ -2,6 +2,6 @@
   "name": "git-branches",
   "displayName": "Git 分支",
   "description": "在右侧扩展面板查看当前 Git 分支、工作树（Worktree）、工作区改动、最近提交、代码对比与 MR 流程，支持 Vue 3 + TS 响应式交互与跨平台零黑框执行。",
-  "version": "2.0.6",
+  "version": "2.0.7",
   "logo": "assets/logo.svg"
 }

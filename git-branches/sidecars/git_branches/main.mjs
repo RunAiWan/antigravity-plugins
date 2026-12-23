@@ -2027,18 +2027,19 @@ async function cloneDirZeroCopyTree(srcRoot, dstRoot, finalDstRoot = dstRoot) {
 }
 var activeDepsClones = /* @__PURE__ */ new Map();
 var activeWorktreeCreates = /* @__PURE__ */ new Set();
+var activeConflictFinishes = /* @__PURE__ */ new Set();
 var conflictFinishEvents = /* @__PURE__ */ new Map();
 var conflictFinishEventSeq = 1;
 var CONFLICT_EVENT_TERMINAL_TTL_MS = 12e4;
 var CONFLICT_EVENT_ACTIVE_TTL_MS = 3e5;
 function wtPathKey(p) {
-  const raw = uriToPath(String(p || "")) || String(p || "");
+  const raw = stripWinLongPrefix(uriToPath(String(p || "")) || String(p || ""));
   const norm = resolve4(raw).normalize("NFC");
   return process.platform === "win32" ? norm.toLowerCase() : norm;
 }
 function resolveConflictEventRepoKey(repoRoot) {
   if (!repoRoot) return "";
-  const raw = uriToPath(String(repoRoot)) || String(repoRoot);
+  const raw = stripWinLongPrefix(uriToPath(String(repoRoot)) || String(repoRoot));
   const inferred = inferMainRepoFromWorktreePath(raw);
   return wtPathKey(inferred || raw);
 }
@@ -2076,7 +2077,7 @@ function getConflictFinishEvents(repoRoot) {
   const now = Date.now();
   const list = [];
   for (const [env, ev] of envMap.entries()) {
-    const isTerminal = ev.phase === "done" || ev.phase === "mr_fallback" || ev.phase === "error";
+    const isTerminal = ev.phase === "done" || ev.phase === "mr_fallback" || ev.phase === "aborted" || ev.phase === "error";
     const ttl = isTerminal ? CONFLICT_EVENT_TERMINAL_TTL_MS : CONFLICT_EVENT_ACTIVE_TTL_MS;
     if (now - ev.updatedAt > ttl) {
       envMap.delete(env);
@@ -2583,21 +2584,35 @@ async function cleanupConflictWorktreeAfterMerge(wtPath, options = {}) {
       });
     }, 1500);
   }
+  let finishEventId = "";
   if (typeof options.beforeSessionSwitch === "function") {
     try {
-      options.beforeSessionSwitch(mainRepoRoot);
+      const ev = options.beforeSessionSwitch(mainRepoRoot);
+      if (ev?.id) finishEventId = String(ev.id);
     } catch {
     }
   }
-  const cleanup = await deleteWorkspaceProjectAndConversations(wtPath, returnWs).catch(() => ({
-    deletedProjectIds: [],
-    deletedConversationIds: []
-  }));
+  let returnConversationId = "";
+  try {
+    const sess = await ensureConversationForWorkspace(returnWs, "", false, {
+      mainRepoRoot,
+      isMain: samePath(returnWs, mainRepoRoot)
+    });
+    returnConversationId = String(sess?.conversationId || "");
+  } catch {
+  }
+  const deleteTimer = setTimeout(() => {
+    deleteWorkspaceProjectAndConversations(wtPath, returnWs).catch(() => {
+    });
+  }, process.platform === "win32" ? 2500 : 1800);
+  if (typeof deleteTimer.unref === "function") deleteTimer.unref();
   const state = await getRepoState(returnWs);
   return {
     switchedTo: returnWs,
     mainRepoRoot,
-    deletedConversationIds: cleanup.deletedConversationIds,
+    returnConversationId,
+    finishEventId,
+    deletedConversationIds: [],
     state
   };
 }
@@ -5261,6 +5276,9 @@ async function getWorktreesState(repoRoot, opts = {}) {
             const tempName = basename5(wt.path);
             const hasTempRemote = remoteShortSet ? remoteShortSet.has(`origin/${tempName}`) : await runGit(mainRoot, ["show-ref", "--verify", "--quiet", `refs/remotes/origin/${tempName}`]).then(() => true).catch(() => false);
             if (hasTempRemote) remoteTempBranch = tempName;
+            if (!isMerging) {
+              unpushedCount = await runGit(wt.path, ["rev-list", "--count", `origin/${cMeta.targetEnv}..HEAD`]).then((r) => Number(r.stdout.trim()) || 0).catch(() => 0);
+            }
           }
           if (!wt.isMain && !wt.detached && wt.branch) {
             hasRemote = Boolean(st.upstream) || (remoteShortSet ? remoteShortSet.has(`origin/${wt.branch}`) : await runGit(mainRoot, ["show-ref", "--verify", "--quiet", `refs/remotes/origin/${wt.branch}`]).then(() => true).catch(() => false));
@@ -7405,9 +7423,47 @@ function registerBranchRoutes(app2) {
     const autoPush = data.autoPush !== void 0 ? Boolean(data.autoPush) : fetchFirst;
     try {
       if (action === "abort") {
-        await runGit(repoRoot, ["merge", "--abort"]);
-        const state2 = await getRepoState(repoRoot);
-        return { ok: true, message: "已中止合并并恢复工作区", state: state2 };
+        const conflictMeta = await readWorktreeConflictMeta(repoRoot).catch(() => null);
+        const targetEnv = String(conflictMeta?.targetEnv || "").trim();
+        const lockKey = targetEnv ? wtPathKey(repoRoot) : "";
+        if (lockKey) {
+          if (activeConflictFinishes.has(lockKey)) {
+            return { ok: false, error: `目标分支 ${targetEnv} 正在处理中，请稍候` };
+          }
+          activeConflictFinishes.add(lockKey);
+        }
+        try {
+          await runGit(repoRoot, ["merge", "--abort"]).catch((abortErr) => {
+            if (!targetEnv) throw abortErr;
+          });
+          if (targetEnv) {
+            const abortMsg = `已中止 ${targetEnv} 解冲突，删除临时工作树及冲突分支`;
+            const cleaned = await cleanupConflictWorktreeAfterMerge(repoRoot, {
+              deleteRemoteTemp: false,
+              beforeSessionSwitch: (mainRoot) => setConflictFinishEvent(mainRoot || repoRoot, targetEnv, {
+                phase: "aborted",
+                detail: abortMsg
+              }, true)
+            });
+            if (cleaned) {
+              return {
+                ok: true,
+                abortedConflictWorktree: true,
+                targetEnv,
+                finishEventId: cleaned.finishEventId || "",
+                returnConversationId: cleaned.returnConversationId || "",
+                switchedTo: cleaned.switchedTo,
+                mainRepoRoot: cleaned.mainRepoRoot,
+                message: abortMsg,
+                state: cleaned.state
+              };
+            }
+          }
+          const state2 = await getRepoState(repoRoot);
+          return { ok: true, message: "已中止合并并恢复工作区", state: state2 };
+        } finally {
+          if (lockKey) activeConflictFinishes.delete(lockKey);
+        }
       }
       if (!branch) return { ok: false, error: "未指定要合并的分支" };
       const curBefore = (await runGit(repoRoot, ["branch", "--show-current"]).catch(() => ({ stdout: "" }))).stdout.trim();
@@ -8046,7 +8102,8 @@ ${diffText}`;
 }
 var aiResolveJobs = /* @__PURE__ */ new Map();
 function normalizeWsJobKey(p) {
-  return resolve11(String(p || "")).normalize("NFC").replace(/[/\\]+$/, "");
+  const norm = resolve11(stripWinLongPrefix(uriToPath(String(p || "")))).normalize("NFC").replace(/[/\\]+$/, "");
+  return process.platform === "win32" ? norm.toLowerCase() : norm;
 }
 function parseConflictBlocks(content) {
   const lines = String(content || "").split(/\r?\n/);
@@ -8350,7 +8407,12 @@ function registerChangesRoutes(app2) {
     }
     const conflictMetaPre = andPush ? await readWorktreeConflictMeta(repoRoot).catch(() => null) : null;
     const preTargetEnv = conflictMetaPre?.targetEnv || "";
-    if (andPush && preTargetEnv) {
+    const conflictLockKey = andPush && preTargetEnv ? wtPathKey(repoRoot) : "";
+    if (conflictLockKey) {
+      if (activeConflictFinishes.has(conflictLockKey)) {
+        return { ok: false, error: `目标分支 ${preTargetEnv} 正在合并推送中，请勿重复操作` };
+      }
+      activeConflictFinishes.add(conflictLockKey);
       setConflictFinishEvent(repoRoot, preTargetEnv, {
         phase: "committing",
         detail: "正在暂存并完成合并提交…"
@@ -8441,25 +8503,25 @@ function registerChangesRoutes(app2) {
                 const cleaned = isCleanForCleanup ? await cleanupConflictWorktreeAfterMerge(repoRoot, {
                   tempBranch: pushRes.tempBranch || "",
                   deleteRemoteTemp: true,
-                  beforeSessionSwitch: (mainRoot) => {
-                    setConflictFinishEvent(mainRoot || repoRoot, targetEnv, {
-                      phase: "done",
-                      detail: doneMsg(true),
-                      mrUrl: pushRes.mrUrl || "",
-                      mrCreated: Boolean(pushRes.mrCreated),
-                      tempBranch: pushRes.tempBranch || ""
-                    });
-                  }
+                  beforeSessionSwitch: (mainRoot) => setConflictFinishEvent(mainRoot || repoRoot, targetEnv, {
+                    phase: "done",
+                    detail: doneMsg(true),
+                    mrUrl: pushRes.mrUrl || "",
+                    mrCreated: Boolean(pushRes.mrCreated),
+                    tempBranch: pushRes.tempBranch || ""
+                  })
                 }) : null;
                 msg = doneMsg(Boolean(cleaned));
+                let finishEventId = cleaned?.finishEventId || "";
                 if (!cleaned) {
-                  setConflictFinishEvent(repoRoot, targetEnv, {
+                  const ev = setConflictFinishEvent(repoRoot, targetEnv, {
                     phase: "done",
                     detail: msg,
                     mrUrl: pushRes.mrUrl || "",
                     mrCreated: Boolean(pushRes.mrCreated),
                     tempBranch: pushRes.tempBranch || ""
                   });
+                  finishEventId = ev?.id || "";
                 }
                 extraResult = {
                   usedMrFallback: Boolean(pushRes.usedMrFallback),
@@ -8468,9 +8530,11 @@ function registerChangesRoutes(app2) {
                   mrUrl: pushRes.mrUrl || "",
                   tempBranch: pushRes.tempBranch || "",
                   targetEnv,
+                  finishEventId,
                   ...cleaned ? {
                     switchedTo: cleaned.switchedTo,
                     mainRepoRoot: cleaned.mainRepoRoot,
+                    returnConversationId: cleaned.returnConversationId || "",
                     deletedConversationIds: cleaned.deletedConversationIds,
                     _cleanedState: cleaned.state
                   } : {}
@@ -8518,6 +8582,10 @@ function registerChangesRoutes(app2) {
       }
       const state = await getRepoState(repoRoot).catch(() => null);
       return { ok: false, error: errMsg, state };
+    } finally {
+      if (conflictLockKey) {
+        activeConflictFinishes.delete(conflictLockKey);
+      }
     }
   }, "POST");
   app2.api("/api/stash", async (data) => {
@@ -9483,6 +9551,7 @@ function registerWorktreeRoutes(app2) {
   app2.api("/api/worktree/conflict-finish", async (data) => {
     let activeWtPath = "";
     let activeTargetEnv = "";
+    let lockKey = "";
     try {
       const wtPath = String(data.worktreePath || data.workspace || "").trim();
       if (!wtPath || !existsSync14(wtPath)) {
@@ -9493,6 +9562,11 @@ function registerWorktreeRoutes(app2) {
       if (!targetEnv) {
         return { ok: false, error: "未识别到目标环境分支" };
       }
+      lockKey = wtPathKey(wtPath);
+      if (activeConflictFinishes.has(lockKey)) {
+        return { ok: false, error: `目标分支 ${targetEnv} 正在合并推送中，请勿重复操作` };
+      }
+      activeConflictFinishes.add(lockKey);
       activeWtPath = wtPath;
       activeTargetEnv = targetEnv;
       const gd = await resolveWorktreeGitDir(wtPath);
@@ -9551,16 +9625,14 @@ function registerWorktreeRoutes(app2) {
       const cleaned = await cleanupConflictWorktreeAfterMerge(wtPath, {
         tempBranch: pushRes.tempBranch || "",
         deleteRemoteTemp: Boolean(!pushRes.usedMrFallback || pushRes.mrMerged),
-        beforeSessionSwitch: (mainRoot) => {
-          setConflictFinishEvent(mainRoot || wtPath, targetEnv, {
-            phase: isMrFallbackOnly ? "mr_fallback" : "done",
-            detail: buildFinalMsg(true),
-            mrUrl: pushRes.mrUrl || "",
-            mrCreated: Boolean(pushRes.mrCreated),
-            tempBranch: pushRes.tempBranch || "",
-            error: pushRes.mrError || ""
-          });
-        }
+        beforeSessionSwitch: (mainRoot) => setConflictFinishEvent(mainRoot || wtPath, targetEnv, {
+          phase: isMrFallbackOnly ? "mr_fallback" : "done",
+          detail: buildFinalMsg(true),
+          mrUrl: pushRes.mrUrl || "",
+          mrCreated: Boolean(pushRes.mrCreated),
+          tempBranch: pushRes.tempBranch || "",
+          error: pushRes.mrError || ""
+        })
       });
       if (cleaned) {
         return {
@@ -9572,6 +9644,8 @@ function registerWorktreeRoutes(app2) {
           mrError: pushRes.mrError || "",
           tempBranch: pushRes.tempBranch || "",
           targetEnv,
+          finishEventId: cleaned.finishEventId || "",
+          returnConversationId: cleaned.returnConversationId || "",
           message: buildFinalMsg(true),
           switchedTo: cleaned.switchedTo,
           mainRepoRoot: cleaned.mainRepoRoot,
@@ -9579,7 +9653,7 @@ function registerWorktreeRoutes(app2) {
           state: cleaned.state
         };
       }
-      setConflictFinishEvent(wtPath, targetEnv, {
+      const ev = setConflictFinishEvent(wtPath, targetEnv, {
         phase: isMrFallbackOnly ? "mr_fallback" : "done",
         detail: buildFinalMsg(false),
         mrUrl: pushRes.mrUrl || "",
@@ -9595,6 +9669,7 @@ function registerWorktreeRoutes(app2) {
         mrUrl: pushRes.mrUrl || "",
         tempBranch: pushRes.tempBranch || "",
         targetEnv,
+        finishEventId: ev?.id || "",
         message: buildFinalMsg(false)
       };
     } catch (err) {
@@ -9607,6 +9682,10 @@ function registerWorktreeRoutes(app2) {
         });
       }
       return { ok: false, error: errMsg };
+    } finally {
+      if (lockKey) {
+        activeConflictFinishes.delete(lockKey);
+      }
     }
   }, "POST");
 }
@@ -10007,12 +10086,16 @@ function registerAiRoutes(app2) {
       if (existing && existing.status === "running") {
         return { ok: true, alreadyRunning: true, job: serializeAiJob(existing) };
       }
-      const st = await getRepoState(repoRoot);
-      const rawFiles = Array.isArray(st?.changes?.conflictFiles) ? st.changes.conflictFiles : [];
-      const allConflictFiles = rawFiles.map((f) => typeof f === "string" ? f : String(f?.file || f?.path || "").trim()).filter(Boolean);
       const requestedSingle = String(data?.file || "").trim();
       const requestedList = Array.isArray(data?.files) ? data.files.map((f) => String(f || "").trim()).filter(Boolean) : requestedSingle ? [requestedSingle] : [];
-      const files = requestedList.length ? requestedList.filter((f) => allConflictFiles.includes(f) || fileHasConflictMarkers(join13(repoRoot, f))) : allConflictFiles;
+      let files = [];
+      if (requestedList.length) {
+        files = requestedList.filter((f) => fileHasConflictMarkers(join13(repoRoot, f)));
+      } else {
+        const { stdout } = await runGit(repoRoot, ["diff", "--name-only", "--diff-filter=U"]).catch(() => ({ stdout: "" }));
+        const rawFiles = stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        files = rawFiles.filter((f) => fileHasConflictMarkers(join13(repoRoot, f)));
+      }
       if (!files.length) {
         return { ok: false, error: requestedList.length ? "所选文件已无冲突标记" : "当前未检测到冲突文件" };
       }
@@ -10082,20 +10165,25 @@ function registerAiRoutes(app2) {
   }, "POST");
   app2.api("/api/ai-resolve-status", async (data) => {
     try {
-      const repoRoot = await resolveRepoRoot(data.workspace);
-      const key = normalizeWsJobKey(repoRoot);
-      const job = aiResolveJobs.get(key) || null;
-      const state = await getRepoState(repoRoot);
-      return { ok: true, job: serializeAiJob(job), state };
+      const rawWs = String(data?.workspace || "").trim();
+      let job = rawWs ? aiResolveJobs.get(normalizeWsJobKey(rawWs)) || null : null;
+      if (!job && rawWs) {
+        const repoRoot = await resolveRepoRoot(rawWs);
+        job = aiResolveJobs.get(normalizeWsJobKey(repoRoot)) || null;
+      }
+      return { ok: true, job: serializeAiJob(job) };
     } catch (err) {
       return { ok: false, error: err?.message || "查询进度失败" };
     }
   }, "GET");
   app2.api("/api/ai-resolve-cancel", async (data) => {
     try {
-      const repoRoot = await resolveRepoRoot(data.workspace);
-      const key = normalizeWsJobKey(repoRoot);
-      const job = aiResolveJobs.get(key);
+      const rawWs = String(data?.workspace || "").trim();
+      let job = rawWs ? aiResolveJobs.get(normalizeWsJobKey(rawWs)) || null : null;
+      if (!job && rawWs) {
+        const repoRoot = await resolveRepoRoot(rawWs);
+        job = aiResolveJobs.get(normalizeWsJobKey(repoRoot)) || null;
+      }
       if (job && job.status === "running") {
         job.cancelled = true;
         job.status = "cancelled";
