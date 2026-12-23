@@ -2269,21 +2269,39 @@ function unlinkOnlySymlinksInWorktree(wtPath, modsName = "") {
     }
   }
 }
+async function pruneStaleWorktreeRegistration(mainRepoRoot, targetWtPath = "") {
+  if (!mainRepoRoot) return;
+  await runGit(mainRepoRoot, ["worktree", "prune", "--expire", "now"], 3e4).catch(() => {
+  });
+  if (!targetWtPath || existsSync4(targetWtPath)) return;
+  const stillListed = await getWorktreesBasic(mainRepoRoot).then((list) => list.some((w) => samePath(w.path, targetWtPath))).catch(() => false);
+  if (!stillListed) return;
+  await runGit(mainRepoRoot, ["worktree", "unlock", targetWtPath], 15e3).catch(() => {
+  });
+  await runGit(mainRepoRoot, ["worktree", "prune", "--expire", "now"], 3e4).catch(() => {
+  });
+  const stillAfterUnlock = await getWorktreesBasic(mainRepoRoot).then((list) => list.some((w) => samePath(w.path, targetWtPath))).catch(() => false);
+  if (stillAfterUnlock) {
+    await runGit(mainRepoRoot, ["worktree", "remove", "--force", "--force", targetWtPath], 3e4).catch(() => {
+    });
+    await runGit(mainRepoRoot, ["worktree", "prune", "--expire", "now"], 3e4).catch(() => {
+    });
+  }
+}
 async function removeWorktreeFast(mainRepoRoot, wtPath, modsName = "", subPaths = [], force = false) {
   if (!wtPath || !mainRepoRoot || samePath(wtPath, mainRepoRoot)) return { partialDirLocked: false };
   cancelActiveDepsClone(wtPath);
   const wtKey = process.platform === "win32" ? resolve4(wtPath).toLowerCase() : resolve4(wtPath);
   repoRootCache.delete(wtKey);
   if (!existsSync4(wtPath)) {
-    await runGit(mainRepoRoot, ["worktree", "prune"], 3e4).catch(() => {
-    });
+    await pruneStaleWorktreeRegistration(mainRepoRoot, wtPath);
     return { partialDirLocked: false };
   }
   unlinkOnlySymlinksInWorktree(wtPath, modsName);
   const trashPath = join3(dirname4(wtPath), `.gb-trash-wt-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
   try {
     await renameWithRetry(wtPath, trashPath);
-    await runGit(mainRepoRoot, ["worktree", "prune"], 3e4);
+    await pruneStaleWorktreeRegistration(mainRepoRoot, wtPath);
     removeDirFast(trashPath).catch(() => {
     });
     return { partialDirLocked: false };
@@ -2310,7 +2328,7 @@ async function removeWorktreeFast(mainRepoRoot, wtPath, modsName = "", subPaths 
           } catch {
           }
         }
-        await runGit(mainRepoRoot, ["worktree", "prune"], 3e4).catch(() => {
+        await runGit(mainRepoRoot, ["worktree", "prune", "--expire", "now"], 3e4).catch(() => {
         });
         const stillListed = await getWorktreesBasic(mainRepoRoot).then((list) => list.some((w) => samePath(w.path, wtPath))).catch(() => false);
         if (!stillListed || !existsSync4(dotGit)) {
@@ -2545,8 +2563,7 @@ async function cleanupConflictWorktreeAfterMerge(wtPath, options = {}) {
   const subPaths = await getSubmodulePaths(mainRepoRoot);
   await removeWorktreeFast(mainRepoRoot, wtPath, modsName, subPaths, true).catch(() => {
   });
-  await runGit(mainRepoRoot, ["worktree", "prune"], 15e3).catch(() => {
-  });
+  await pruneStaleWorktreeRegistration(mainRepoRoot, wtPath);
   const remoteDeleteBranches = [];
   for (const tempBranch of candidateTempBranches) {
     const hasLocalTemp = await runGit(mainRepoRoot, ["show-ref", "--verify", "--quiet", `refs/heads/${tempBranch}`]).then(() => true).catch(() => false);
@@ -8921,15 +8938,35 @@ function registerWorktreeRoutes(app2) {
             stashedCarry = !String(stashRes.stdout || "").includes("No local changes");
           }
         }
+        const hasMissingReg = worktrees.some((w) => samePath(w.path, wtPath) && !existsSync14(w.path));
+        if (hasMissingReg) {
+          await pruneStaleWorktreeRegistration(mainRepoRoot, wtPath);
+        }
         try {
           await runGit(mainRepoRoot, [...NO_HOOKS_ARGS, "-c", "checkout.workers=0", ...args], 6e4);
         } catch (createErr) {
-          abortParallelClone();
-          if (stashedCarry) {
-            await runGit(repoRoot, ["stash", "pop"]).catch(() => {
-            });
+          const msg = String(createErr?.message || "");
+          if (!existsSync14(wtPath) && /missing but already registered worktree|already registered worktree/i.test(msg)) {
+            await pruneStaleWorktreeRegistration(mainRepoRoot, wtPath);
+            const forceArgs = [args[0], args[1], "-f", ...args.slice(2)];
+            try {
+              await runGit(mainRepoRoot, [...NO_HOOKS_ARGS, "-c", "checkout.workers=0", ...forceArgs], 6e4);
+            } catch (retryErr) {
+              abortParallelClone();
+              if (stashedCarry) {
+                await runGit(repoRoot, ["stash", "pop"]).catch(() => {
+                });
+              }
+              throw retryErr;
+            }
+          } else {
+            abortParallelClone();
+            if (stashedCarry) {
+              await runGit(repoRoot, ["stash", "pop"]).catch(() => {
+              });
+            }
+            throw createErr;
           }
-          throw createErr;
         }
         await initWorktreeSubmodules(mainRepoRoot, wtPath).catch(() => {
         });
@@ -9141,7 +9178,7 @@ function registerWorktreeRoutes(app2) {
           lockedTip = "（目录正被终端/进程占用，关闭占用终端后可清理空目录）";
         }
       } else {
-        await runGit(mainRepoRoot, ["worktree", "prune"]);
+        await pruneStaleWorktreeRegistration(mainRepoRoot, wtPath);
       }
       worktreeOtherCache.delete(wtPathKey(wtPath));
       let branchMsg = "";
@@ -9197,7 +9234,7 @@ function registerWorktreeRoutes(app2) {
   app2.api("/api/worktree/prune", async (data) => {
     try {
       const repoRoot = await resolveRepoRoot(data.workspace);
-      await runGit(repoRoot, ["worktree", "prune"]);
+      await runGit(repoRoot, ["worktree", "prune", "--expire", "now"]);
       const orphanRes = await pruneOrphanWorktreeProjects().catch(() => ({ removedProjects: 0, removedConversations: 0 }));
       const state = await getRepoState(repoRoot);
       const orphanTip = orphanRes.removedProjects > 0 ? `，并清除了 ${orphanRes.removedProjects} 个失效的残留项目` : "";
@@ -9239,8 +9276,7 @@ function registerWorktreeRoutes(app2) {
             continue;
           }
         } else {
-          await runGit(mainRepoRoot, ["worktree", "prune"]).catch(() => {
-          });
+          await pruneStaleWorktreeRegistration(mainRepoRoot, wt.path);
         }
         if (wt.branch && !PROTECTED_REMOTE_BRANCHES.has(wt.branch)) {
           await runGit(mainRepoRoot, ["branch", "-d", wt.branch]).catch(() => {
@@ -9421,6 +9457,9 @@ function registerWorktreeRoutes(app2) {
           state: state2
         };
       }
+      if (existingWt && !existsSync14(wtPath) || worktrees.some((w) => !w.exists)) {
+        await pruneStaleWorktreeRegistration(mainRepoRoot, wtPath);
+      }
       const wtParentDir = dirname9(wtPath);
       mkdirSync4(wtParentDir, { recursive: true });
       const mainModules = join12(mainRepoRoot, "node_modules");
@@ -9443,8 +9482,19 @@ function registerWorktreeRoutes(app2) {
       try {
         await runGit(mainRepoRoot, [...NO_HOOKS_ARGS, "-c", "checkout.workers=0", "worktree", "add", "--detach", wtPath, `origin/${targetEnv}`], 6e4);
       } catch (addErr) {
-        abortParallelClone();
-        throw addErr;
+        const msg = String(addErr?.message || "");
+        if (!existsSync14(wtPath) && /missing but already registered worktree|already registered worktree/i.test(msg)) {
+          await pruneStaleWorktreeRegistration(mainRepoRoot, wtPath);
+          try {
+            await runGit(mainRepoRoot, [...NO_HOOKS_ARGS, "-c", "checkout.workers=0", "worktree", "add", "-f", "--detach", wtPath, `origin/${targetEnv}`], 6e4);
+          } catch (retryErr) {
+            abortParallelClone();
+            throw retryErr;
+          }
+        } else {
+          abortParallelClone();
+          throw addErr;
+        }
       }
       await initWorktreeSubmodules(mainRepoRoot, wtPath).catch(() => {
       });
