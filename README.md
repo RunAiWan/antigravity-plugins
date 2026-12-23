@@ -20,23 +20,19 @@
 
 **macOS / Linux：**
 ```bash
-d="$HOME/.antigravity-plugins"; if [ -d "$d/.git" ]; then git -C "$d" pull; else rm -rf "$d" && git clone --depth 1 https://github.com/RunAiWan/antigravity-plugins.git "$d"; fi && node "$d/install.mjs"
+curl -fsSL https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/install.sh | sh
 ```
 
 **Windows（PowerShell，兼容 Win10/11 默认 PowerShell 5.1+）：**
 ```powershell
-$d="$HOME\.antigravity-plugins"; if(Test-Path "$d\.git"){git -C $d pull}else{git clone --depth 1 https://github.com/RunAiWan/antigravity-plugins.git $d}; node "$d\install.mjs"
+irm https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/install.ps1 | iex
 ```
-> 也可使用更短且自带国内镜像回退的 PowerShell 脚本：`irm https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/install.ps1 | iex`
 
-**无 `git` 环境兜底（`update.js`，有 `git` 时同样优先走增量更新，无 `git` 自动回退压缩包）：**
-```bash
-# macOS / Linux
-curl -fsSL https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/update.js | node
-
-# Windows (PowerShell)
-irm https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/update.js | node
-```
+> 上述短命令底层即执行 `~/.antigravity-plugins` 的 `git pull` 增量拉取（首次浅克隆、直连失败自动切国内镜像、无 `git` 自动回退 `update.js`）+ `node install.mjs`，保留完整交互式插件勾选与 Python 3 安装询问。
+>
+> 如不想走短链脚本，也可直接运行等价原生命令：
+> - macOS / Linux：`d="$HOME/.antigravity-plugins"; if [ -d "$d/.git" ]; then git -C "$d" pull; else rm -rf "$d" && git clone --depth 1 https://github.com/RunAiWan/antigravity-plugins.git "$d"; fi && node "$d/install.mjs"`
+> - Windows (PowerShell)：`$d="$HOME\.antigravity-plugins"; if(Test-Path "$d\.git"){git -C $d pull}else{git clone --depth 1 https://github.com/RunAiWan/antigravity-plugins.git $d}; node "$d\install.mjs"`
 
 > 默认采用**复制模式**写入 `~/.gemini/config/plugins/`（确保 Antigravity 客户端稳定识别插件目录，避免 Windows Junction / 软链接不被扫描的问题）。
 
