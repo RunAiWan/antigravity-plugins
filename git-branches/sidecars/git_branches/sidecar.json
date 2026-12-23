@@ -4,19 +4,19 @@
     "main.mjs"
   ],
   "restart_policy": "always",
-  "display_name": "GitFlow 工作台",
+  "display_name": "Git 分支",
   "description": "查看当前分支、切换分支、基于本地或远程分支一键新建分支、可视化管理 Git Worktree、代码对比与快捷建 MR。",
   "has_web_ui": true,
   "agent_permissions": {
     "allows_user_interactions": true
   },
   "ui_config": {
-    "display_name": "GitFlow 工作台",
+    "display_name": "Git 分支",
     "views": [
       {
         "path": "/",
         "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
-        "title": "GitFlow 工作台"
+        "title": "Git 分支"
       }
     ]
   }
