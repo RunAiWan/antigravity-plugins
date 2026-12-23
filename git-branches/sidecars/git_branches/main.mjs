@@ -2027,9 +2027,65 @@ async function cloneDirZeroCopyTree(srcRoot, dstRoot, finalDstRoot = dstRoot) {
 }
 var activeDepsClones = /* @__PURE__ */ new Map();
 var activeWorktreeCreates = /* @__PURE__ */ new Set();
+var conflictFinishEvents = /* @__PURE__ */ new Map();
+var conflictFinishEventSeq = 1;
+var CONFLICT_EVENT_TERMINAL_TTL_MS = 12e4;
+var CONFLICT_EVENT_ACTIVE_TTL_MS = 3e5;
 function wtPathKey(p) {
-  const norm = resolve4(String(p || "")).normalize("NFC");
+  const raw = uriToPath(String(p || "")) || String(p || "");
+  const norm = resolve4(raw).normalize("NFC");
   return process.platform === "win32" ? norm.toLowerCase() : norm;
+}
+function resolveConflictEventRepoKey(repoRoot) {
+  if (!repoRoot) return "";
+  const raw = uriToPath(String(repoRoot)) || String(repoRoot);
+  const inferred = inferMainRepoFromWorktreePath(raw);
+  return wtPathKey(inferred || raw);
+}
+function setConflictFinishEvent(repoRoot, targetEnv, patch = {}, startNew = false) {
+  const env = String(targetEnv || "").trim();
+  const repoKey = resolveConflictEventRepoKey(repoRoot);
+  if (!repoKey || !env) return null;
+  let envMap = conflictFinishEvents.get(repoKey);
+  if (!envMap) {
+    envMap = /* @__PURE__ */ new Map();
+    conflictFinishEvents.set(repoKey, envMap);
+  }
+  const now = Date.now();
+  const prev = !startNew ? envMap.get(env) : null;
+  const next = {
+    id: prev?.id || `cf_${now}_${conflictFinishEventSeq++}`,
+    targetEnv: env,
+    phase: patch.phase || prev?.phase || "pushing",
+    detail: patch.detail !== void 0 ? String(patch.detail) : prev?.detail || "",
+    mrUrl: patch.mrUrl !== void 0 ? String(patch.mrUrl || "") : prev?.mrUrl || "",
+    mrCreated: patch.mrCreated !== void 0 ? Boolean(patch.mrCreated) : Boolean(prev?.mrCreated),
+    tempBranch: patch.tempBranch !== void 0 ? String(patch.tempBranch || "") : prev?.tempBranch || "",
+    error: patch.error !== void 0 ? String(patch.error || "") : prev?.error || "",
+    startedAt: prev?.startedAt || now,
+    updatedAt: now
+  };
+  envMap.set(env, next);
+  return next;
+}
+function getConflictFinishEvents(repoRoot) {
+  const repoKey = resolveConflictEventRepoKey(repoRoot);
+  if (!repoKey) return [];
+  const envMap = conflictFinishEvents.get(repoKey);
+  if (!envMap || !envMap.size) return [];
+  const now = Date.now();
+  const list = [];
+  for (const [env, ev] of envMap.entries()) {
+    const isTerminal = ev.phase === "done" || ev.phase === "mr_fallback" || ev.phase === "error";
+    const ttl = isTerminal ? CONFLICT_EVENT_TERMINAL_TTL_MS : CONFLICT_EVENT_ACTIVE_TTL_MS;
+    if (now - ev.updatedAt > ttl) {
+      envMap.delete(env);
+      continue;
+    }
+    list.push({ ...ev });
+  }
+  if (!envMap.size) conflictFinishEvents.delete(repoKey);
+  return list;
 }
 function cancelActiveDepsClone(wtPath) {
   const key = wtPathKey(wtPath);
@@ -2490,7 +2546,7 @@ async function cleanupConflictWorktreeAfterMerge(wtPath, options = {}) {
   });
   await runGit(mainRepoRoot, ["worktree", "prune"], 15e3).catch(() => {
   });
-  let deletedAnyRemote = false;
+  const remoteDeleteBranches = [];
   for (const tempBranch of candidateTempBranches) {
     const hasLocalTemp = await runGit(mainRepoRoot, ["show-ref", "--verify", "--quiet", `refs/heads/${tempBranch}`]).then(() => true).catch(() => false);
     if (hasLocalTemp) {
@@ -2498,23 +2554,40 @@ async function cleanupConflictWorktreeAfterMerge(wtPath, options = {}) {
       });
     }
     if (options.deleteRemoteTemp) {
-      const remoteExists = await runGit(mainRepoRoot, ["ls-remote", "--heads", "origin", tempBranch], 15e3).then((r) => Boolean(String(r?.stdout || "").trim())).catch(() => true);
-      if (remoteExists) {
-        let delOk = await runGit(mainRepoRoot, ["push", "origin", "--delete", tempBranch], 3e4).then(() => true).catch(() => false);
-        if (!delOk) {
-          await new Promise((r) => setTimeout(r, 700));
-          await runGit(mainRepoRoot, ["push", "origin", "--delete", tempBranch], 3e4).catch(() => {
-          });
-        }
-      }
-      await runGit(mainRepoRoot, ["update-ref", "-d", `refs/remotes/origin/${tempBranch}`]).catch(() => {
-      });
-      deletedAnyRemote = true;
+      remoteDeleteBranches.push(tempBranch);
     }
   }
-  if (deletedAnyRemote) {
-    await runGit(mainRepoRoot, ["fetch", "origin", "--prune"], 3e4).catch(() => {
-    });
+  if (remoteDeleteBranches.length) {
+    setTimeout(() => {
+      (async () => {
+        let deletedAnyRemote = false;
+        for (const tempBranch of remoteDeleteBranches) {
+          const remoteExists = await runGit(mainRepoRoot, ["ls-remote", "--heads", "origin", tempBranch], 15e3).then((r) => Boolean(String(r?.stdout || "").trim())).catch(() => true);
+          if (remoteExists) {
+            let delOk = await runGit(mainRepoRoot, ["push", "origin", "--delete", tempBranch], 3e4).then(() => true).catch(() => false);
+            if (!delOk) {
+              await new Promise((r) => setTimeout(r, 700));
+              await runGit(mainRepoRoot, ["push", "origin", "--delete", tempBranch], 3e4).catch(() => {
+              });
+            }
+          }
+          await runGit(mainRepoRoot, ["update-ref", "-d", `refs/remotes/origin/${tempBranch}`]).catch(() => {
+          });
+          deletedAnyRemote = true;
+        }
+        if (deletedAnyRemote) {
+          await runGit(mainRepoRoot, ["fetch", "origin", "--prune"], 3e4).catch(() => {
+          });
+        }
+      })().catch(() => {
+      });
+    }, 1500);
+  }
+  if (typeof options.beforeSessionSwitch === "function") {
+    try {
+      options.beforeSessionSwitch(mainRepoRoot);
+    } catch {
+    }
   }
   const cleanup = await deleteWorkspaceProjectAndConversations(wtPath, returnWs).catch(() => ({
     deletedProjectIds: [],
@@ -5390,6 +5463,7 @@ async function getRepoState(workspaceInput, prevEtag = "", opts = {}) {
     taskSource,
     zentaoBindings: ztBindings,
     submodules: submodulesRaw.map(({ rawStatus, ...rest }) => rest),
+    conflictFinishEvents: getConflictFinishEvents(mainRepoRoot),
     ...parts
   };
 }
@@ -8274,6 +8348,14 @@ function registerChangesRoutes(app2) {
     if (!message && !isMerging) {
       return { ok: false, error: "请输入提交说明（Commit Message）" };
     }
+    const conflictMetaPre = andPush ? await readWorktreeConflictMeta(repoRoot).catch(() => null) : null;
+    const preTargetEnv = conflictMetaPre?.targetEnv || "";
+    if (andPush && preTargetEnv) {
+      setConflictFinishEvent(repoRoot, preTargetEnv, {
+        phase: "committing",
+        detail: "正在暂存并完成合并提交…"
+      }, true);
+    }
     try {
       if (isMerging) {
         const { stdout: unmergedOut } = await runGit(repoRoot, ["diff", "--name-only", "--diff-filter=U"]).catch(() => ({ stdout: "" }));
@@ -8316,9 +8398,21 @@ function registerChangesRoutes(app2) {
           if (conflictMeta?.targetEnv) {
             const targetEnv = conflictMeta.targetEnv;
             try {
+              setConflictFinishEvent(repoRoot, targetEnv, {
+                phase: "pushing",
+                detail: `正在推送并合入 origin/${targetEnv}…`
+              });
               const pushRes = await pushConflictWorktreeWithMrFallback(repoRoot, targetEnv);
               if (pushRes.usedMrFallback && !pushRes.mrMerged) {
                 msg = `${targetEnv} 为受保护分支，已完成提交并推送至临时分支 ${pushRes.tempBranch}，请点击上方按钮在 GitLab 完成 MR（目标分支 ${targetEnv}）`;
+                setConflictFinishEvent(repoRoot, targetEnv, {
+                  phase: "mr_fallback",
+                  detail: msg,
+                  mrUrl: pushRes.mrUrl || "",
+                  mrCreated: Boolean(pushRes.mrCreated),
+                  tempBranch: pushRes.tempBranch || "",
+                  error: pushRes.mrError || ""
+                });
                 extraResult = {
                   usedMrFallback: true,
                   mrCreated: Boolean(pushRes.mrCreated),
@@ -8331,12 +8425,42 @@ function registerChangesRoutes(app2) {
               } else {
                 const postStatus = await runGit(repoRoot, ["status", "--porcelain=v1"]).catch(() => ({ stdout: "dirty" }));
                 const isCleanForCleanup = !String(postStatus.stdout || "").trim();
+                if (isCleanForCleanup) {
+                  setConflictFinishEvent(repoRoot, targetEnv, {
+                    phase: "cleaning",
+                    detail: `已合入 origin/${targetEnv}，正在销毁临时工作树…`,
+                    mrUrl: pushRes.mrUrl || "",
+                    mrCreated: Boolean(pushRes.mrCreated),
+                    tempBranch: pushRes.tempBranch || ""
+                  });
+                }
+                const doneMsg = (hasCleaned) => {
+                  const keepTip = isCleanForCleanup ? "" : "（工作区存在未提交改动，已保留工作树）";
+                  return pushRes.usedMrFallback ? `${targetEnv} 为受保护分支，已完成提交并通过临时分支 ${pushRes.tempBranch} 自动建 MR 合入 ${targetEnv}${hasCleaned ? "并销毁工作树及临时分支" : keepTip}` : `${isMerging ? "合并提交" : "提交"}成功并推送到 origin/${targetEnv}${hasCleaned ? "（已销毁临时解冲突工作树及分支）" : keepTip}`;
+                };
                 const cleaned = isCleanForCleanup ? await cleanupConflictWorktreeAfterMerge(repoRoot, {
                   tempBranch: pushRes.tempBranch || "",
-                  deleteRemoteTemp: true
+                  deleteRemoteTemp: true,
+                  beforeSessionSwitch: (mainRoot) => {
+                    setConflictFinishEvent(mainRoot || repoRoot, targetEnv, {
+                      phase: "done",
+                      detail: doneMsg(true),
+                      mrUrl: pushRes.mrUrl || "",
+                      mrCreated: Boolean(pushRes.mrCreated),
+                      tempBranch: pushRes.tempBranch || ""
+                    });
+                  }
                 }) : null;
-                const keepTip = isCleanForCleanup ? "" : "（工作区存在未提交改动，已保留工作树）";
-                msg = pushRes.usedMrFallback ? `${targetEnv} 为受保护分支，已完成提交并通过临时分支 ${pushRes.tempBranch} 自动建 MR 合入 ${targetEnv}${cleaned ? "并销毁工作树及临时分支" : keepTip}` : `${isMerging ? "合并提交" : "提交"}成功并推送到 origin/${targetEnv}${cleaned ? "（已销毁临时解冲突工作树及分支）" : keepTip}`;
+                msg = doneMsg(Boolean(cleaned));
+                if (!cleaned) {
+                  setConflictFinishEvent(repoRoot, targetEnv, {
+                    phase: "done",
+                    detail: msg,
+                    mrUrl: pushRes.mrUrl || "",
+                    mrCreated: Boolean(pushRes.mrCreated),
+                    tempBranch: pushRes.tempBranch || ""
+                  });
+                }
                 extraResult = {
                   usedMrFallback: Boolean(pushRes.usedMrFallback),
                   mrCreated: Boolean(pushRes.mrCreated),
@@ -8353,10 +8477,16 @@ function registerChangesRoutes(app2) {
                 };
               }
             } catch (pushErr) {
+              const errMsg = `${isMerging ? "合并提交" : "提交"}已完成，但推送失败：${formatPushError(pushErr.message, targetEnv)}`;
+              setConflictFinishEvent(repoRoot, targetEnv, {
+                phase: "error",
+                detail: errMsg,
+                error: errMsg
+              });
               const state = await getRepoState(repoRoot).catch(() => null);
               return {
                 ok: false,
-                error: `${isMerging ? "合并提交" : "提交"}已完成，但推送失败：${formatPushError(pushErr.message, targetEnv)}`,
+                error: errMsg,
                 state
               };
             }
@@ -8378,8 +8508,16 @@ function registerChangesRoutes(app2) {
       delete extraResult._cleanedState;
       return { ok: true, message: msg, ...extraResult, state: finalState };
     } catch (err) {
+      const errMsg = formatPushError(err.message);
+      if (andPush && preTargetEnv) {
+        setConflictFinishEvent(repoRoot, preTargetEnv, {
+          phase: "error",
+          detail: errMsg,
+          error: errMsg
+        });
+      }
       const state = await getRepoState(repoRoot).catch(() => null);
-      return { ok: false, error: formatPushError(err.message), state };
+      return { ok: false, error: errMsg, state };
     }
   }, "POST");
   app2.api("/api/stash", async (data) => {
@@ -9343,6 +9481,8 @@ function registerWorktreeRoutes(app2) {
     }
   }, "POST");
   app2.api("/api/worktree/conflict-finish", async (data) => {
+    let activeWtPath = "";
+    let activeTargetEnv = "";
     try {
       const wtPath = String(data.worktreePath || data.workspace || "").trim();
       if (!wtPath || !existsSync14(wtPath)) {
@@ -9353,18 +9493,74 @@ function registerWorktreeRoutes(app2) {
       if (!targetEnv) {
         return { ok: false, error: "未识别到目标环境分支" };
       }
+      activeWtPath = wtPath;
+      activeTargetEnv = targetEnv;
       const gd = await resolveWorktreeGitDir(wtPath);
+      let committedMerge = false;
       if (gd && existsSync14(join12(gd, "MERGE_HEAD"))) {
-        return { ok: false, error: "当前仍在合并中，请先解决冲突并完成合并提交后再推送" };
+        setConflictFinishEvent(wtPath, targetEnv, {
+          phase: "committing",
+          detail: "正在暂存并完成合并提交…"
+        }, true);
+        const { stdout: unmergedOut } = await runGit(wtPath, ["diff", "--name-only", "--diff-filter=U"]).catch(() => ({ stdout: "" }));
+        const unmergedList = unmergedOut.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        const stillConflicted = unmergedList.filter((rel) => fileHasConflictMarkers(join12(wtPath, rel)));
+        if (stillConflicted.length) {
+          const errMsg = `仍有 ${stillConflicted.length} 个文件存在未解决的冲突标记（${stillConflicted[0]}），请先解决后再完成合并`;
+          setConflictFinishEvent(wtPath, targetEnv, { phase: "error", detail: errMsg, error: errMsg });
+          return { ok: false, error: errMsg };
+        }
+        await stageAllExcludingSubmodules(wtPath);
+        const customMsg = String(data.message || "").trim();
+        const mergeMsgPath = join12(gd, "MERGE_MSG");
+        const hasMergeMsg = existsSync14(mergeMsgPath) && Boolean(readFileSync13(mergeMsgPath, "utf-8").trim());
+        const commitArgs = customMsg ? ["commit", "-m", customMsg] : hasMergeMsg ? ["commit", "--no-edit"] : ["commit", "-m", `Merge branch into ${targetEnv}`];
+        await runGit(wtPath, commitArgs, 6e4);
+        committedMerge = true;
+      } else {
+        setConflictFinishEvent(wtPath, targetEnv, {
+          phase: "pushing",
+          detail: `正在推送并合入 origin/${targetEnv}…`
+        }, true);
       }
       const stRes = await runGit(wtPath, ["status", "--porcelain=v1"]).catch(() => ({ stdout: "" }));
       if (stRes.stdout.trim()) {
-        return { ok: false, error: "工作树存在未提交更改，请先提交或清理后再推送" };
+        const errMsg = committedMerge ? "已完成合并提交，但工作树仍有其他未提交更改，请先提交或清理后再推送" : "工作树存在未提交更改，请先提交或清理后再推送";
+        setConflictFinishEvent(wtPath, targetEnv, { phase: "error", detail: errMsg, error: errMsg });
+        const state = committedMerge ? await getRepoState(wtPath).catch(() => null) : null;
+        return {
+          ok: false,
+          error: errMsg,
+          ...state ? { state } : {}
+        };
       }
+      setConflictFinishEvent(wtPath, targetEnv, {
+        phase: "pushing",
+        detail: `正在推送并合入 origin/${targetEnv}…`
+      });
       const pushRes = await pushConflictWorktreeWithMrFallback(wtPath, targetEnv);
+      const isMrFallbackOnly = Boolean(pushRes.usedMrFallback && !pushRes.mrMerged);
+      setConflictFinishEvent(wtPath, targetEnv, {
+        phase: "cleaning",
+        detail: isMrFallbackOnly ? `已推送至临时分支 ${pushRes.tempBranch}，正在销毁临时工作树…` : `已合入 origin/${targetEnv}，正在销毁临时工作树…`,
+        mrUrl: pushRes.mrUrl || "",
+        mrCreated: Boolean(pushRes.mrCreated),
+        tempBranch: pushRes.tempBranch || ""
+      });
+      const buildFinalMsg = (hasCleaned) => pushRes.usedMrFallback ? pushRes.mrMerged ? `${targetEnv} 为受保护分支，已通过临时分支 ${pushRes.tempBranch} 自动建 MR 合入 ${targetEnv}${hasCleaned ? " 并销毁工作树" : ""}` : `${targetEnv} 为受保护分支，已推送至临时分支 ${pushRes.tempBranch}${hasCleaned ? " 并销毁工作树" : ""}，请点击上方按钮在 GitLab 完成 MR（目标分支 ${targetEnv}）` : `已推送至 origin/${targetEnv}${hasCleaned ? " 并销毁临时解冲突工作树" : ""}`;
       const cleaned = await cleanupConflictWorktreeAfterMerge(wtPath, {
         tempBranch: pushRes.tempBranch || "",
-        deleteRemoteTemp: Boolean(!pushRes.usedMrFallback || pushRes.mrMerged)
+        deleteRemoteTemp: Boolean(!pushRes.usedMrFallback || pushRes.mrMerged),
+        beforeSessionSwitch: (mainRoot) => {
+          setConflictFinishEvent(mainRoot || wtPath, targetEnv, {
+            phase: isMrFallbackOnly ? "mr_fallback" : "done",
+            detail: buildFinalMsg(true),
+            mrUrl: pushRes.mrUrl || "",
+            mrCreated: Boolean(pushRes.mrCreated),
+            tempBranch: pushRes.tempBranch || "",
+            error: pushRes.mrError || ""
+          });
+        }
       });
       if (cleaned) {
         return {
@@ -9376,13 +9572,21 @@ function registerWorktreeRoutes(app2) {
           mrError: pushRes.mrError || "",
           tempBranch: pushRes.tempBranch || "",
           targetEnv,
-          message: pushRes.usedMrFallback ? pushRes.mrMerged ? `${targetEnv} 为受保护分支，已通过临时分支 ${pushRes.tempBranch} 自动建 MR 合入 ${targetEnv} 并销毁工作树` : `${targetEnv} 为受保护分支，已推送至临时分支 ${pushRes.tempBranch} 并销毁工作树，请点击上方按钮在 GitLab 完成 MR（目标分支 ${targetEnv}）` : `已推送至 origin/${targetEnv} 并销毁临时解冲突工作树`,
+          message: buildFinalMsg(true),
           switchedTo: cleaned.switchedTo,
           mainRepoRoot: cleaned.mainRepoRoot,
           deletedConversationIds: cleaned.deletedConversationIds,
           state: cleaned.state
         };
       }
+      setConflictFinishEvent(wtPath, targetEnv, {
+        phase: isMrFallbackOnly ? "mr_fallback" : "done",
+        detail: buildFinalMsg(false),
+        mrUrl: pushRes.mrUrl || "",
+        mrCreated: Boolean(pushRes.mrCreated),
+        tempBranch: pushRes.tempBranch || "",
+        error: pushRes.mrError || ""
+      });
       return {
         ok: true,
         usedMrFallback: pushRes.usedMrFallback,
@@ -9391,10 +9595,18 @@ function registerWorktreeRoutes(app2) {
         mrUrl: pushRes.mrUrl || "",
         tempBranch: pushRes.tempBranch || "",
         targetEnv,
-        message: pushRes.usedMrFallback ? pushRes.mrMerged ? `${targetEnv} 为受保护分支，已通过临时分支 ${pushRes.tempBranch} 自动建 MR 并合入 ${targetEnv}` : `${targetEnv} 为受保护分支，已推送至临时分支 ${pushRes.tempBranch} 并打开 MR（目标分支 ${targetEnv}）` : `已推送至 origin/${targetEnv}`
+        message: buildFinalMsg(false)
       };
     } catch (err) {
-      return { ok: false, error: formatPushError(err.message) };
+      const errMsg = formatPushError(err.message);
+      if (activeWtPath && activeTargetEnv) {
+        setConflictFinishEvent(activeWtPath, activeTargetEnv, {
+          phase: "error",
+          detail: errMsg,
+          error: errMsg
+        });
+      }
+      return { ok: false, error: errMsg };
     }
   }, "POST");
 }
@@ -9532,6 +9744,11 @@ function registerMrRoutes(app2) {
     }
     return res;
   }, "POST");
+  app2.api("/api/mr/conflict-events", async (data) => {
+    const ws = String(data.mainRepoRoot || data.workspace || "").trim();
+    if (!ws) return { ok: true, events: [] };
+    return { ok: true, events: getConflictFinishEvents(ws) };
+  }, "GET");
   app2.api("/api/mr/check-status", async (data) => {
     try {
       const repoRoot = await resolveRepoRoot(data.workspace);
