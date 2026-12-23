@@ -1,6 +1,6 @@
 # Antigravity 效率插件包（Git 分支 & Worktree + 悬浮终端 + AI 协议转换）
 
-> 当前版本：**`v2.0.4`** · 查看完整 [更新日志 (CHANGELOG.md)](./CHANGELOG.md) · [GitHub Releases](https://github.com/RunAiWan/antigravity-plugins/releases)
+> 当前版本：**`v2.0.5`** · 查看完整 [更新日志 (CHANGELOG.md)](./CHANGELOG.md) · [GitHub Releases](https://github.com/RunAiWan/antigravity-plugins/releases)
 
 一套面向 **Antigravity Desktop** 的零依赖增强插件，原生兼容 **macOS / Windows**，支持浅色与深色主题自适应，并内置 GitHub 新版本检测：
 
@@ -14,7 +14,7 @@
 
 ### 方式 A：一行命令安装 / 更新（推荐，无需 `git`，新装和更新通用）
 
-> 零依赖脚本 `update.js` 会自动下载最新源码（直连失败自动切镜像回退）并调用 `install.mjs` 安装；管道执行时默认安装全部三款插件，也支持传参指定：`--only=git-branches,ai-gateway-bridge`、`--skip=ghostty-terminal`、`--uninstall`。
+> 零依赖脚本 `update.js` 会自动下载最新源码（直连失败自动切镜像回退）并调用 `install.mjs` 安装；**支持交互式按需勾选插件与按需安装 Python 3**（即使通过管道执行也会自动重连控制终端），也支持传参静默指定：`--all`、`--only=git-branches,ai-gateway-bridge`、`--skip=ghostty-terminal`、`--uninstall`。
 >
 > Windows 在外部 PowerShell 中执行时，脚本会自动关闭并重启 Antigravity 以释放文件占用；若在 Antigravity 内置终端中执行遇到占用提示，请先手动关闭客户端后重试。
 
