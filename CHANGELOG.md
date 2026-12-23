@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## v2.0.2 (2026-12-23)
+- 提交并 Push 期间暂停后台轮询，同步清空提交信息与暂存列表
+
 ## v2.0.1 (2026-12-22)
 - 修复 Windows 下启动 `.cmd`/`.bat` 编辑器时 `cmd.exe /d /s /c` 缺少 `windowsVerbatimArguments: true` 与外层引号（含空格路径可能启动失败）的问题。
 - 将服务端剩余的 `.split('\n')` 统一改为 `.split(/\r?\n/)`，完整兼容 Windows CRLF 行尾。
