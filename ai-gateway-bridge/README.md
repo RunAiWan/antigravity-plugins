@@ -27,14 +27,14 @@ Antigravity ──(读取 ~/.gemini/config/config.json，由 CC Switch 切换写
 
 ## 一、安装插件
 
-### 方式 A：一行命令安装 / 更新（推荐）
+### 方式 A：一行命令安装 / 更新（推荐，无需 `git`）
 - **macOS / Linux**：
   ```bash
-  d="$HOME/.antigravity-plugins"; if [ -d "$d/.git" ]; then git -C "$d" pull; else rm -rf "$d" && git clone https://github.com/RunAiWan/antigravity-plugins.git "$d"; fi && node "$d/install.mjs" --only=ai-gateway-bridge
+  curl -fsSL https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/update.js | node - --only=ai-gateway-bridge
   ```
 - **Windows（PowerShell）**：
   ```powershell
-  $d="$HOME\.antigravity-plugins"; if(Test-Path "$d\.git"){git -C $d pull}else{git clone https://github.com/RunAiWan/antigravity-plugins.git $d}; node "$d\install.mjs" --only=ai-gateway-bridge
+  irm https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/update.js | node - --only=ai-gateway-bridge
   ```
 
 ### 方式 B：手动复制插件目录

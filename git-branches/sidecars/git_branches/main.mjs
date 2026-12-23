@@ -10426,8 +10426,8 @@ function registerUpdaterRoutes(app2) {
       };
     }
     const repoDir = join15(homedir8(), ".antigravity-plugins");
-    const winCmd = '$d="$HOME\\.antigravity-plugins"; if(Test-Path "$d\\.git"){git -C $d pull}else{git clone https://github.com/RunAiWan/antigravity-plugins.git $d}; node "$d\\install.mjs"';
-    const unixCmd = 'd="$HOME/.antigravity-plugins"; if [ -d "$d/.git" ]; then git -C "$d" pull; else rm -rf "$d" && git clone https://github.com/RunAiWan/antigravity-plugins.git "$d"; fi && node "$d/install.mjs"';
+    const winCmd = "irm https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/update.js | node";
+    const unixCmd = "curl -fsSL https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/update.js | node";
     const fallbackCmd = process.platform === "win32" ? winCmd : unixCmd;
     try {
       await new Promise((resolvePromise, rejectPromise) => {
