@@ -12,28 +12,33 @@
 
 ## 一、快速安装
 
-### 方式 A：一行命令安装 / 更新（推荐，无需 `git`，新装和更新通用）
+### 方式 A：一行命令安装 / 更新（推荐，秒级增量拉取 + 交互式按需勾选插件）
 
-> 零依赖脚本 `update.js` 会自动下载最新源码（直连失败自动切镜像回退）并调用 `install.mjs` 安装；**支持交互式按需勾选插件与按需安装 Python 3**（即使通过管道执行也会自动重连控制终端），也支持传参静默指定：`--all`、`--only=git-branches,ai-gateway-bridge`、`--skip=ghostty-terminal`、`--uninstall`。
+> 安装脚本会列出全部三款插件并**让你按需选择要安装的插件**（直接回车 = 全部）以及按需询问是否安装 Python 3；也支持传参静默指定：`--all`、`--only=git-branches,ai-gateway-bridge`、`--skip=ghostty-terminal`、`--uninstall`。
 >
-> Windows 在外部 PowerShell 中执行时，脚本会自动关闭并重启 Antigravity 以释放文件占用；若在 Antigravity 内置终端中执行遇到占用提示，请先手动关闭客户端后重试。
+> 本地缓存目录为 `~/.antigravity-plugins`，首次浅克隆，后续更新走 `git pull` 增量拉取仅需 1~2 秒。Windows 在外部 PowerShell 中执行时，脚本会自动关闭并重启 Antigravity 以释放文件占用；若在 Antigravity 内置终端中执行遇到占用提示，请先手动关闭客户端后重试。
 
 **macOS / Linux：**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/update.js | node
+d="$HOME/.antigravity-plugins"; if [ -d "$d/.git" ]; then git -C "$d" pull; else rm -rf "$d" && git clone --depth 1 https://github.com/RunAiWan/antigravity-plugins.git "$d"; fi && node "$d/install.mjs"
 ```
 
 **Windows（PowerShell，兼容 Win10/11 默认 PowerShell 5.1+）：**
 ```powershell
+$d="$HOME\.antigravity-plugins"; if(Test-Path "$d\.git"){git -C $d pull}else{git clone --depth 1 https://github.com/RunAiWan/antigravity-plugins.git $d}; node "$d\install.mjs"
+```
+> 也可使用更短且自带国内镜像回退的 PowerShell 脚本：`irm https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/install.ps1 | iex`
+
+**无 `git` 环境兜底（`update.js`，有 `git` 时同样优先走增量更新，无 `git` 自动回退压缩包）：**
+```bash
+# macOS / Linux
+curl -fsSL https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/update.js | node
+
+# Windows (PowerShell)
 irm https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/update.js | node
 ```
 
-**仅安装指定插件示例（注意 `node -` 后跟参数）：**
-```bash
-curl -fsSL https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/update.js | node - --only=git-branches,ai-gateway-bridge
-```
-
-> 默认采用**复制模式**写入 `~/.gemini/config/plugins/`（确保 Antigravity 客户端稳定识别插件目录，避免 Windows Junction / 软链接不被扫描的问题）。如需交互式逐个勾选或 `git` 本地缓存，也可改用仓库内的 `install.sh` / `install.ps1` 或方式 B。
+> 默认采用**复制模式**写入 `~/.gemini/config/plugins/`（确保 Antigravity 客户端稳定识别插件目录，避免 Windows Junction / 软链接不被扫描的问题）。
 
 ### 方式 B：下载仓库压缩包双击安装（零命令行）
 1. 下载并解压本仓库。
@@ -52,10 +57,10 @@ curl -fsSL https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/u
 - **命令行更新插件**：
   ```bash
   # macOS / Linux
-  curl -fsSL https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/update.js | node
+  git -C ~/.antigravity-plugins pull && node ~/.antigravity-plugins/install.mjs
 
   # Windows (在外部 PowerShell 执行时，会自动关闭并重启 Antigravity 客户端)
-  irm https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/update.js | node
+  git -C "$HOME\.antigravity-plugins" pull; node "$HOME\.antigravity-plugins\install.mjs"
   ```
 - **软链接安装模式**（仅调试用，部分客户端版本可能不识别软链/Junction）：
   ```bash

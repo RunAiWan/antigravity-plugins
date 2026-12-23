@@ -24,4 +24,7 @@ else
   fi
 fi
 
+if [ ! -t 0 ] && [ -r /dev/tty ]; then
+  exec node "$DIR/install.mjs" "$@" </dev/tty
+fi
 exec node "$DIR/install.mjs" "$@"

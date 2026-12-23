@@ -1,17 +1,14 @@
 #!/usr/bin/env node
 /**
- * Antigravity Plugins zero-dependency remote installer / updater (macOS / Windows / Linux)
+ * Antigravity Plugins remote installer / updater (macOS / Windows / Linux)
  * NOTE: Keep this file 100% pure ASCII (escape non-ASCII via \uXXXX) so Windows PowerShell 5.1
  *       `irm <url> | node` never corrupts source bytes via default ASCII/OEM $OutputEncoding.
  *
- * macOS / Linux:
- *   curl -fsSL https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/update.js | node
- *
- * Windows (PowerShell):
- *   irm https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/update.js | node
- *
- * Args example (--only / --skip / --all / --uninstall):
- *   curl -fsSL https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/update.js | node - --only=git-branches,ai-gateway-bridge
+ * Strategy:
+ *   1. Prefer incremental git pull / shallow clone into ~/.antigravity-plugins (fast, 1-2s on updates).
+ *   2. Fallback to zero-dependency ZIP download only if git is unavailable or fails.
+ *   3. Re-attach real console input (/dev/tty on POSIX, `< CON` via cmd.exe on Windows) when piped
+ *      so install.mjs restores interactive plugin selection and Python 3 prompt.
  */
 
 (async () => {
@@ -23,10 +20,13 @@
 
   const REPO = "RunAiWan/antigravity-plugins";
   const BRANCH = "main";
+  const GIT_URL = `https://github.com/${REPO}.git`;
+  const GIT_MIRROR = `https://ghfast.top/${GIT_URL}`;
   const ZIP_URLS = [
     `https://codeload.github.com/${REPO}/zip/refs/heads/${BRANCH}`,
     `https://ghfast.top/https://github.com/${REPO}/archive/refs/heads/${BRANCH}.zip`,
   ];
+  const CACHE_DIR = path.join(os.homedir(), ".antigravity-plugins");
 
   const major = Number.parseInt(process.versions.node.split(".")[0], 10);
   if (Number.isFinite(major) && major < 18) {
@@ -35,10 +35,61 @@
   }
 
   const passArgs = process.argv.slice(2);
-  if (passArgs.includes("--symlink")) {
-    console.error("[\u9519\u8bef] \u8fdc\u7a0b\u4e34\u65f6\u89e3\u538b\u6a21\u5f0f\u4e0d\u652f\u6301 --symlink\uff08\u5b89\u88c5\u540e\u4e34\u65f6\u76ee\u5f55\u4f1a\u88ab\u6e05\u7406\uff09\u3002");
-    console.error(`       \u8bf7\u5148 git clone https://github.com/${REPO}.git \u540e\u672c\u5730\u6267\u884c node install.mjs --symlink`);
-    process.exit(1);
+
+  function hasGit() {
+    try {
+      execFileSync("git", ["--version"], { stdio: "ignore", timeout: 5000, windowsHide: true });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function runGit(args, cwd, timeout = 15000) {
+    execFileSync("git", args, {
+      cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout,
+      windowsHide: true,
+    });
+  }
+
+  function trySyncWithGit() {
+    if (!hasGit()) return "";
+    const gitDir = path.join(CACHE_DIR, ".git");
+    if (fs.existsSync(gitDir)) {
+      console.log(`\u6b63\u5728\u901a\u8fc7 git \u589e\u91cf\u66f4\u65b0 ${CACHE_DIR} ...`);
+      try {
+        runGit(["-C", CACHE_DIR, "pull", "--ff-only"], undefined, 12000);
+        return CACHE_DIR;
+      } catch {
+        console.log("  \u76f4\u8fde\u62c9\u53d6\u5931\u8d25\uff0c\u5c1d\u8bd5\u955c\u50cf\u589e\u91cf\u540c\u6b65...");
+        try {
+          runGit(["-C", CACHE_DIR, "fetch", "--depth", "1", GIT_MIRROR, BRANCH], undefined, 20000);
+          runGit(["-C", CACHE_DIR, "reset", "--hard", "FETCH_HEAD"], undefined, 10000);
+          return CACHE_DIR;
+        } catch (err) {
+          console.warn(`  git \u66f4\u65b0\u5931\u8d25\uff0c\u5c06\u56de\u9000\u5230\u538b\u7f29\u5305\u6a21\u5f0f\uff1a${err.message || err}`);
+          return "";
+        }
+      }
+    }
+    console.log(`\u9996\u6b21\u8fd0\u884c\uff0c\u6b63\u5728\u514b\u9686\u5230 ${CACHE_DIR}\uff08\u540e\u7eed\u66f4\u65b0\u5c06\u8d70\u589e\u91cf\u79d2\u7ea7\u62c9\u53d6\uff09...`);
+    try { fs.rmSync(CACHE_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
+    try {
+      runGit(["clone", "--depth", "1", GIT_URL, CACHE_DIR], undefined, 20000);
+      return CACHE_DIR;
+    } catch {
+      console.log("  \u76f4\u8fde\u514b\u9686\u5931\u8d25\uff0c\u5c1d\u8bd5\u955c\u50cf\u514b\u9686...");
+      try { fs.rmSync(CACHE_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
+      try {
+        runGit(["clone", "--depth", "1", GIT_MIRROR, CACHE_DIR], undefined, 30000);
+        return CACHE_DIR;
+      } catch (err) {
+        console.warn(`  git \u514b\u9686\u5931\u8d25\uff0c\u5c06\u56de\u9000\u5230\u538b\u7f29\u5305\u6a21\u5f0f\uff1a${err.message || err}`);
+        return "";
+      }
+    }
   }
 
   function extractZipBuffer(buf, destDir) {
@@ -82,7 +133,6 @@
       entries.push({ rawName, method, compSize, externalAttr, localOffset });
     }
 
-    // Strip single top-level directory inside GitHub archive zip (e.g. antigravity-plugins-main/)
     const firstParts = new Set(entries.map((e) => e.rawName.split("/")[0]).filter(Boolean));
     const stripPrefix = firstParts.size === 1 && entries.every((e) => e.rawName.includes("/"))
       ? `${[...firstParts][0]}/`
@@ -92,7 +142,6 @@
       const relName = stripPrefix ? entry.rawName.slice(stripPrefix.length) : entry.rawName;
       if (!relName || relName.endsWith("/")) continue;
 
-      // Prevent Zip Slip path traversal
       const safePath = path.resolve(resolvedDest, relName);
       if (!safePath.startsWith(resolvedDest + path.sep)) {
         throw new Error(`\u975e\u6cd5\u538b\u7f29\u5305\u8def\u5f84\uff1a${entry.rawName}`);
@@ -130,7 +179,7 @@
         console.log(`\u6b63\u5728\u4e0b\u8f7d ${url} ...`);
         const resp = await fetch(url, {
           headers: { "User-Agent": "antigravity-plugins-updater" },
-          signal: AbortSignal.timeout(30000),
+          signal: AbortSignal.timeout(12000),
           redirect: "follow",
         });
         if (!resp.ok) throw new Error(`HTTP ${resp.status} ${resp.statusText}`);
@@ -144,45 +193,88 @@
     throw lastErr || new Error("\u5168\u90e8\u4e0b\u8f7d\u6e90\u5747\u4e0d\u53ef\u7528");
   }
 
-  function openInteractiveTtyFd() {
-    if (process.stdin.isTTY) return null;
-    const ttyPath = process.platform === "win32" ? "CONIN$" : "/dev/tty";
-    for (const flag of ["r+", "r"]) {
-      try {
-        return fs.openSync(ttyPath, flag);
-      } catch { /* fallback */ }
-    }
-    return null;
+  function quoteWinCmdArg(s) {
+    return `"${String(s).replace(/"/g, "\\\"")}"`;
   }
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agp-update-"));
-  let ttyFd = null;
-  try {
-    console.log(`\n\u6b63\u5728\u83b7\u53d6 ${REPO} (${BRANCH}) \u6700\u65b0\u4ee3\u7801...`);
-    const zipBuf = await downloadZip();
-    extractZipBuffer(zipBuf, tmpDir);
-
-    const installScript = path.join(tmpDir, "install.mjs");
-    if (!fs.existsSync(installScript)) {
-      throw new Error("\u89e3\u538b\u540e\u7684\u4ed3\u5e93\u4e2d\u672a\u627e\u5230 install.mjs");
+  function runInstallScript(workDir, installScript) {
+    // 1. Direct interactive TTY already available
+    if (process.stdin.isTTY) {
+      execFileSync(process.execPath, [installScript, ...passArgs], {
+        cwd: workDir,
+        stdio: "inherit",
+      });
+      return;
     }
 
-    // Re-attach real interactive console (CONIN$ on Windows, /dev/tty on POSIX) when piped
-    // so install.mjs restores interactive plugin picker and Python 3 installation prompt.
-    ttyFd = openInteractiveTtyFd();
-    const stdio = ttyFd !== null ? [ttyFd, "inherit", "inherit"] : "inherit";
+    // 2. Windows piped mode: Node libuv fs.openSync("CONIN$") can fail on Win32 console devices,
+    //    so delegate stdin re-attachment to cmd.exe `< CON` when stdout is attached to a console.
+    if (process.platform === "win32" && process.stdout.isTTY) {
+      const cmdLine = [
+        quoteWinCmdArg(process.execPath),
+        quoteWinCmdArg(installScript),
+        ...passArgs.map(quoteWinCmdArg),
+      ].join(" ");
+      execFileSync("cmd.exe", ["/d", "/s", "/c", `"${cmdLine} < CON"`], {
+        cwd: workDir,
+        stdio: "inherit",
+        windowsVerbatimArguments: true,
+      });
+      return;
+    }
 
-    execFileSync(process.execPath, [installScript, ...passArgs], {
-      cwd: tmpDir,
-      stdio,
-    });
+    // 3. macOS / Linux piped mode: re-attach /dev/tty
+    let ttyFd = null;
+    if (process.platform !== "win32") {
+      for (const flag of ["r+", "r"]) {
+        try {
+          ttyFd = fs.openSync("/dev/tty", flag);
+          break;
+        } catch { /* fallback */ }
+      }
+    }
+    try {
+      const stdio = ttyFd !== null ? [ttyFd, "inherit", "inherit"] : "inherit";
+      execFileSync(process.execPath, [installScript, ...passArgs], {
+        cwd: workDir,
+        stdio,
+      });
+    } finally {
+      if (ttyFd !== null) {
+        try { fs.closeSync(ttyFd); } catch { /* ignore */ }
+      }
+    }
+  }
+
+  let tmpDir = "";
+  try {
+    console.log(`\n\u6b63\u5728\u83b7\u53d6 ${REPO} (${BRANCH}) \u6700\u65b0\u4ee3\u7801...`);
+    let workDir = trySyncWithGit();
+
+    if (!workDir) {
+      if (passArgs.includes("--symlink")) {
+        console.error("[\u9519\u8bef] \u8fdc\u7a0b\u4e34\u65f6\u89e3\u538b\u6a21\u5f0f\u4e0d\u652f\u6301 --symlink\uff08\u5b89\u88c5\u540e\u4e34\u65f6\u76ee\u5f55\u4f1a\u88ab\u6e05\u7406\uff09\u3002");
+        console.error(`       \u8bf7\u5148 git clone ${GIT_URL} \u540e\u672c\u5730\u6267\u884c node install.mjs --symlink`);
+        process.exit(1);
+      }
+      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agp-update-"));
+      const zipBuf = await downloadZip();
+      extractZipBuffer(zipBuf, tmpDir);
+      workDir = tmpDir;
+    }
+
+    const installScript = path.join(workDir, "install.mjs");
+    if (!fs.existsSync(installScript)) {
+      throw new Error("\u672a\u627e\u5230 install.mjs");
+    }
+
+    runInstallScript(workDir, installScript);
   } catch (err) {
     console.error(`\n[\u9519\u8bef] \u5b89\u88c5/\u66f4\u65b0\u5931\u8d25\uff1a${err.message || err}`);
     process.exitCode = 1;
   } finally {
-    if (ttyFd !== null) {
-      try { fs.closeSync(ttyFd); } catch { /* ignore */ }
+    if (tmpDir) {
+      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
     }
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 })();
