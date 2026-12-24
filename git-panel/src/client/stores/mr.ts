@@ -172,7 +172,20 @@ function normalizeMrLogText(raw: string): string {
   return String(raw || '')
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
-    .replace(/\x1b\[[0-9;]*m/g, '');
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
+}
+
+function normalizeMrUrl(raw: string): string {
+  return normalizeMrLogText(raw)
+    .trim()
+    .replace(/[.,;:!?'"\)\]}。，；：！？、]+$/g, '')
+    .replace(/\/+$/, '');
+}
+
+function extractMrIid(url: string): string {
+  const m = String(url || '').match(/\/merge_requests\/(\d+)(?:[/?#]|$)/i);
+  return m ? m[1] : '';
 }
 
 export function renderMrPillText(text: string): string {
@@ -403,6 +416,7 @@ function parseMrOutputToView(raw: string, running: boolean, serverUrls: string[]
 
   const groups: ParsedMrGroup[] = [];
   const urlMeta = new Map<string, { env: string; status: MrStepStatus; iid: string; isSub: boolean }>();
+  const iidMeta = new Map<string, { env: string; status: MrStepStatus; iid: string; isSub: boolean; url: string }>();
   const mainConflictSet = new Set<string>();
   const subConflictSet = new Set<string>();
 
@@ -548,7 +562,11 @@ function parseMrOutputToView(raw: string, running: boolean, serverUrls: string[]
       }
 
       if (mrUrl) {
-        urlMeta.set(mrUrl, { env, status, iid: mrIid, isSub: isSubSec });
+        const normUrl = normalizeMrUrl(mrUrl);
+        const metaEntry = { env, status, iid: mrIid, isSub: isSubSec };
+        urlMeta.set(normUrl, metaEntry);
+        const iidNum = extractMrIid(normUrl);
+        if (iidNum) iidMeta.set(iidNum, { ...metaEntry, url: normUrl });
       }
       steps.push({
         key: `${sIdx}:env:${env}`,
@@ -640,25 +658,61 @@ function parseMrOutputToView(raw: string, running: boolean, serverUrls: string[]
     else conflictEnvs = list;
   }
 
-  // 顶部 MR 链接胶囊：过滤掉 git push 输出的 .git 仓库地址或 /merge_requests/new 提示链接，只保留真实 MR / Jenkins 链接
-  const filteredUrls = serverUrls.filter(
-    (u) => urlMeta.has(u) || /\/merge_requests\/\d+|\/job\/|\/blue\//i.test(u),
-  );
+  // 兜底：按分隔线切块，从 "正在创建 MR / 目标分支" 补齐未命中的 MR 环境映射（避免跨环境错配）
+  for (const chunk of mainText.split(/\n[-=]{6,}/)) {
+    const envMatch = chunk.match(/(?:正在创建 MR:[^\n]*➔\s*\[([a-zA-Z0-9._-]+)\]|目标分支\s*\[([a-zA-Z0-9._-]+)\])/);
+    if (!envMatch || /已包含源分支全部代码|与源分支相同/.test(chunk)) continue;
+    const fEnv = (envMatch[1] || envMatch[2] || '').trim();
+    const fUrlMatch = chunk.match(/https?:\/\/[^\s"'<>）)]+\/merge_requests\/\d+/);
+    if (!fEnv || !fUrlMatch) continue;
+    const fUrl = normalizeMrUrl(fUrlMatch[0]);
+    const fIid = extractMrIid(fUrl);
+    if (!fIid || urlMeta.has(fUrl) || iidMeta.has(fIid)) continue;
+    const entry = { env: fEnv, status: 'default' as MrStepStatus, iid: `MR !${fIid}`, isSub: mrStore.pkg === 'mods' };
+    urlMeta.set(fUrl, entry);
+    iidMeta.set(fIid, { ...entry, url: fUrl });
+  }
+  if (summaryPos >= 0) {
+    const summaryText = text.slice(summaryPos);
+    const sumRe = /^\s*[•\-*]\s*([a-zA-Z0-9._-]+)\s*[:：]\s*(https?:\/\/[^\s"'<>）)]+)/gm;
+    let sm: RegExpExecArray | null;
+    while ((sm = sumRe.exec(summaryText)) !== null) {
+      const sEnv = (sm[1] || '').trim();
+      const sUrl = normalizeMrUrl(sm[2] || '');
+      const sIid = extractMrIid(sUrl);
+      if (!sEnv || !sIid || urlMeta.has(sUrl) || iidMeta.has(sIid)) continue;
+      const entry = { env: sEnv, status: 'default' as MrStepStatus, iid: `MR !${sIid}`, isSub: mrStore.pkg === 'mods' };
+      urlMeta.set(sUrl, entry);
+      iidMeta.set(sIid, { ...entry, url: sUrl });
+    }
+  }
+
+  // 顶部 MR 链接胶囊：只保留真实 MR 链接，按 IID/归一化 URL 去重；过滤无环境归属的 Jenkins 链接（下方已有构建卡片）
   const showRepoTag = mrStore.pkg === 'all' || sections.length > 1;
-  const links: MrLinkCapsule[] = filteredUrls.map((u, idx) => {
-    const meta = urlMeta.get(u);
+  const seenLinkKeys = new Set<string>();
+  const links: MrLinkCapsule[] = [];
+  for (const rawUrl of serverUrls) {
+    const u = normalizeMrUrl(rawUrl);
+    if (!u) continue;
+    const iidNum = extractMrIid(u);
+    const meta = urlMeta.get(u) || (iidNum ? iidMeta.get(iidNum) : undefined);
+    if (!meta && !iidNum) continue;
+    const dedupKey = iidNum ? `iid:${iidNum}` : u;
+    if (seenLinkKeys.has(dedupKey)) continue;
+    seenLinkKeys.add(dedupKey);
+    const targetUrl = (iidNum && iidMeta.get(iidNum)?.url) || u;
     const st: MrLinkCapsule['status'] = meta?.status === 'done'
       ? 'ok'
       : (meta?.status === 'error' ? 'err' : (meta?.status === 'warn' ? 'warn' : 'default'));
     const jInfo = meta?.env ? jenkinsStates.get(meta.env) : undefined;
     const isLiveJenkins = Boolean(jInfo && (jInfo.state === 'queued' || jInfo.state === 'building') && (typeof jInfo.active === 'boolean' ? jInfo.active : running));
-    return {
-      env: meta?.env || `MR ${idx + 1}`,
+    links.push({
+      env: meta?.env || (iidNum ? `!${iidNum}` : 'MR'),
       rawEnv: meta?.env,
       isSub: meta?.isSub,
       showScope: Boolean(showRepoTag && meta?.env),
-      url: u,
-      iid: meta?.iid,
+      url: targetUrl,
+      iid: meta?.iid || (iidNum ? `MR !${iidNum}` : undefined),
       status: st,
       jenkinsState: jInfo && (isLiveJenkins || jInfo.state === 'success' || jInfo.state === 'aborted' || jInfo.state === 'error' || jInfo.state === 'timeout')
         ? jInfo.state
@@ -668,8 +722,8 @@ function parseMrOutputToView(raw: string, running: boolean, serverUrls: string[]
       jenkinsBuildNumber: jInfo?.buildNumber,
       jenkinsJobId: jInfo?.jobId || mrStore.activeJobId || mrStore.lastMrJobId || undefined,
       jenkinsUrl: jInfo?.url,
-    };
-  });
+    });
+  }
   // 多仓库模式下按「主仓库全部在前 → 子包全部在后」排序，保留组内原有环境顺序
   if (showRepoTag) {
     links.sort((a, b) => Number(Boolean(a.isSub)) - Number(Boolean(b.isSub)));

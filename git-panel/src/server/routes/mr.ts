@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import type { SidecarApp } from 'sidecar_sdk';
 import { findMrScriptPath, resolveRepoRoot, runGit } from '../git/core.js';
 import { getRepoState } from '../git/state.js';
-import { closeGitLabMrsByUrls, dismissJenkinsBuild, getJenkinsBuildsForRepo, mrCheckFetchInFlight, mrJobs, parseJenkinsBuildsFromJob, runSerializedRepoFetch, spawnMrJob, stopJenkinsBuild } from '../gitlab/index.js';
+import { closeGitLabMrsByUrls, dismissJenkinsBuild, getJenkinsBuildsForRepo, mrCheckFetchInFlight, mrJobs, parseJenkinsBuildsFromJob, runSerializedRepoFetch, spawnMrJob, stopJenkinsBuild, stripAnsi } from '../gitlab/index.js';
 import { getConflictFinishEvents } from '../worktree/deps.js';
 import { repairSubmoduleOrigin } from '../worktree/deps.js';
 import { normalizeWsJobKey } from '../ai/index.js';
@@ -74,8 +74,11 @@ app.api('/api/create-mr/start', async (data) => {
 app.api('/api/create-mr/status', async (data) => {
   const job = mrJobs.get(String(data.jobId || ''));
   if (!job) return { ok: false, error: '未找到 MR 执行任务' };
-  const urlMatches = [...new Set<string>((job.output.match(/https?:\/\/[^\s"'<>）)]+/g) || []))]
-    .filter((u: string) => !/\.git(?:[?#]|$)/i.test(u) && !/\/merge_requests\/new(?:[?#]|$)/i.test(u));
+  const urlMatches = [...new Set<string>(
+    (stripAnsi(job.output).match(/https?:\/\/[^\s"'<>）)]+/g) || [])
+      .map((u: string) => u.replace(/[.,;:!?'"\)\]}。，；：！？、]+$/g, '').replace(/\/+$/, ''))
+      .filter(Boolean),
+  )].filter((u: string) => !/\.git(?:[?#]|$)/i.test(u) && !/\/merge_requests\/new(?:[?#]|$)/i.test(u));
   const state = (job.running && !job.mrPhaseDone) ? null : await getRepoState(job.repoRoot).catch(() => null);
   return {
     ok: true,

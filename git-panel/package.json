@@ -1,6 +1,6 @@
 {
   "name": "git-panel",
-  "version": "2.0.20",
+  "version": "2.0.21",
   "private": true,
   "type": "module",
   "description": "Git 面板 - Antigravity Git 分支、工作树、MR 与代码对比插件（Vue 3 + TypeScript + Node.js TS 模块化重构版）",

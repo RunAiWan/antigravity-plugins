@@ -925,7 +925,9 @@ export function resolvePushArgs(curState) {
 }
 
 export function stripAnsi(s) {
-  return String(s || '').replace(/\x1B\[[0-9;]*[a-zA-Z]/g, '');
+  return String(s || '')
+    .replace(/\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)/g, '')
+    .replace(/\x1B\[[0-9;]*[a-zA-Z]/g, '');
 }
 
 function appendOutputWithCarriageReturn(prev: string, rawChunk: string): string {

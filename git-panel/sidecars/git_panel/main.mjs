@@ -1188,7 +1188,7 @@ function resolvePushArgs(curState) {
   };
 }
 function stripAnsi(s) {
-  return String(s || "").replace(/\x1B\[[0-9;]*[a-zA-Z]/g, "");
+  return String(s || "").replace(/\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)/g, "").replace(/\x1B\[[0-9;]*[a-zA-Z]/g, "");
 }
 function appendOutputWithCarriageReturn(prev, rawChunk) {
   const normalized = stripAnsi(rawChunk).replace(/\r\n/g, "\n");
@@ -10382,7 +10382,9 @@ function registerMrRoutes(app2) {
   app2.api("/api/create-mr/status", async (data) => {
     const job = mrJobs.get(String(data.jobId || ""));
     if (!job) return { ok: false, error: "未找到 MR 执行任务" };
-    const urlMatches = [...new Set(job.output.match(/https?:\/\/[^\s"'<>）)]+/g) || [])].filter((u) => !/\.git(?:[?#]|$)/i.test(u) && !/\/merge_requests\/new(?:[?#]|$)/i.test(u));
+    const urlMatches = [...new Set(
+      (stripAnsi(job.output).match(/https?:\/\/[^\s"'<>）)]+/g) || []).map((u) => u.replace(/[.,;:!?'"\)\]}。，；：！？、]+$/g, "").replace(/\/+$/, "")).filter(Boolean)
+    )].filter((u) => !/\.git(?:[?#]|$)/i.test(u) && !/\/merge_requests\/new(?:[?#]|$)/i.test(u));
     const state = job.running && !job.mrPhaseDone ? null : await getRepoState(job.repoRoot).catch(() => null);
     return {
       ok: true,
