@@ -819,19 +819,6 @@ export async function dismissBgJenkinsBuild(jobId: string, env: string): Promise
   } catch {}
 }
 
-// 关闭面板时调用：把服务端所有已处于终态（成功/失败/终止/超时）的构建记录标记为已读，
-// 避免下次打开面板时重复展示旧记录；构建中的记录保留。
-export async function dismissFinishedBgJenkinsBuilds(): Promise<void> {
-  const finished = mrStore.bgJenkinsBuilds.filter((b) => !b.active);
-  if (!finished.length) return;
-  mrStore.bgJenkinsBuilds = mrStore.bgJenkinsBuilds.filter((b) => b.active);
-  const ws = repoStore.activeWorkspace || repoStore.repo?.repoRoot;
-  if (!ws) return;
-  try {
-    await apiPost('/api/create-mr/dismiss-finished-jenkins', { workspace: ws });
-  } catch {}
-}
-
 function ensureBgJenkinsPoll(): void {
   if (bgJenkinsPollTimer !== null) return;
   bgJenkinsPollTimer = window.setInterval(() => {

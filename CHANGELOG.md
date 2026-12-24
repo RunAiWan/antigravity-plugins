@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## git-panel v2.0.16 (2026-12-24)
+- 还原关闭MR面板自动收起终态Jenkins记录的逻辑至v2.0.14行为，保留终止构建按钮持续loading
+
 ## git-panel v2.0.15 (2026-12-24)
 - 关闭MR面板即收起终态Jenkins后台构建记录，终止构建按钮增加持续loading与终止中文案
 

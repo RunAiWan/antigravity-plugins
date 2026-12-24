@@ -15,7 +15,6 @@ import {
   stopJenkinsEnv,
   syncBgJenkinsBuilds,
   dismissBgJenkinsBuild,
-  dismissFinishedBgJenkinsBuilds,
   renderMrPillText,
   renderMrInlineTokens,
   formatMrLogHtml,
@@ -162,8 +161,6 @@ function toggleTarget(env: string): void {
 
 function closePanel(): void {
   repoStore.showMrPanel = false;
-  // 关闭面板即视为已读：终态（成功/失败/终止/超时）的后台构建记录不再在下次打开时重复展示
-  dismissFinishedBgJenkinsBuilds().catch(() => {});
   if (!mrStore.running && !mrStore.activeJobId) {
     resetMrResult(true);
   }
