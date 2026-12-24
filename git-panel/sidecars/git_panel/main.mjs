@@ -10287,6 +10287,20 @@ function registerMrRoutes(app2) {
     const ok = dismissJenkinsBuild(jobId, env);
     return { ok };
   }, "POST");
+  app2.api("/api/create-mr/dismiss-finished-jenkins", async (data) => {
+    try {
+      const repoRoot = await resolveRepoRoot(data.workspace);
+      const builds = getJenkinsBuildsForRepo(repoRoot);
+      let count = 0;
+      for (const b of builds) {
+        if (b.active) continue;
+        if (dismissJenkinsBuild(b.jobId, b.env)) count += 1;
+      }
+      return { ok: true, count };
+    } catch (err) {
+      return { ok: false, error: err.message, count: 0 };
+    }
+  }, "POST");
   app2.api("/api/create-mr/input", async (data) => {
     const job = mrJobs.get(String(data.jobId || ""));
     if (!job || !job.running || !job.child?.stdin?.writable) {

@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## git-panel v2.0.15 (2026-12-24)
+- 关闭MR面板即收起终态Jenkins后台构建记录，终止构建按钮增加持续loading与终止中文案
+
 ## git-panel v2.0.14 (2026-12-24)
 - MR与Jenkins构建状态解耦并新增后台构建条、修复Windows受保护分支invalid_token及解冲突横幅重复
 

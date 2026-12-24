@@ -99,6 +99,8 @@ export const mrStore = reactive({
 
 let mrPollTimer: number | null = null;
 let bgJenkinsPollTimer: number | null = null;
+// 终止请求发出后 loading 最长保持时间：构建离开 active 后由 syncBgJenkinsBuilds 提前清除，超时兜底
+const STOP_PENDING_TIMEOUT_MS = 20000;
 let promptCurrentSig = '';
 let promptSuppressedSig = '';
 // 合并完成 toast 只弹一次（在合并终态出现时即时弹出，不等 Jenkins 监控结束）
@@ -795,20 +797,38 @@ export async function stopJenkinsEnv(target: {
     if (res.ok) {
       showToast(`已请求终止 [${env}] 构建${res.target ? ` (${res.target})` : ''}`, 'ok');
       syncBgJenkinsBuilds().catch(() => {});
-    } else {
-      showToast(res.error || `终止 [${env}] 构建失败`, 'err', 4500);
+      // loading 保持到构建真正离开「构建中」状态（由 syncBgJenkinsBuilds 清除），超时兜底自动清除
+      window.setTimeout(() => clearStopPending(key, env), STOP_PENDING_TIMEOUT_MS);
+      return;
     }
+    showToast(res.error || `终止 [${env}] 构建失败`, 'err', 4500);
   } catch (err: any) {
     showToast(err?.message || `终止 [${env}] 构建失败`, 'err', 4500);
-  } finally {
-    mrStore.stoppingJenkinsEnvs = mrStore.stoppingJenkinsEnvs.filter((e) => e !== key && e !== env);
   }
+  clearStopPending(key, env);
+}
+
+function clearStopPending(key: string, env: string): void {
+  mrStore.stoppingJenkinsEnvs = mrStore.stoppingJenkinsEnvs.filter((e) => e !== key && e !== env);
 }
 
 export async function dismissBgJenkinsBuild(jobId: string, env: string): Promise<void> {
   mrStore.bgJenkinsBuilds = mrStore.bgJenkinsBuilds.filter((b) => !(b.jobId === jobId && b.env === env));
   try {
     await apiPost('/api/create-mr/dismiss-jenkins', { jobId, env });
+  } catch {}
+}
+
+// 关闭面板时调用：把服务端所有已处于终态（成功/失败/终止/超时）的构建记录标记为已读，
+// 避免下次打开面板时重复展示旧记录；构建中的记录保留。
+export async function dismissFinishedBgJenkinsBuilds(): Promise<void> {
+  const finished = mrStore.bgJenkinsBuilds.filter((b) => !b.active);
+  if (!finished.length) return;
+  mrStore.bgJenkinsBuilds = mrStore.bgJenkinsBuilds.filter((b) => b.active);
+  const ws = repoStore.activeWorkspace || repoStore.repo?.repoRoot;
+  if (!ws) return;
+  try {
+    await apiPost('/api/create-mr/dismiss-finished-jenkins', { workspace: ws });
   } catch {}
 }
 
@@ -829,6 +849,16 @@ export async function syncBgJenkinsBuilds(): Promise<void> {
     if (!res.ok) return;
     const builds = Array.isArray(res.builds) ? res.builds : [];
     mrStore.bgJenkinsBuilds = builds;
+
+    // 终止请求已生效：构建离开 active 后清除对应按钮的 loading 态
+    for (const b of builds) {
+      if (b.active) continue;
+      const stopKey = b.id || '';
+      const stopEnv = b.env || '';
+      if (mrStore.stoppingJenkinsEnvs.includes(stopKey) || mrStore.stoppingJenkinsEnvs.includes(stopEnv)) {
+        clearStopPending(stopKey, stopEnv);
+      }
+    }
 
     // 终态通知（每个构建 ID 只提示一次）
     for (const b of builds) {

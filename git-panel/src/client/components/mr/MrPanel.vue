@@ -15,6 +15,7 @@ import {
   stopJenkinsEnv,
   syncBgJenkinsBuilds,
   dismissBgJenkinsBuild,
+  dismissFinishedBgJenkinsBuilds,
   renderMrPillText,
   renderMrInlineTokens,
   formatMrLogHtml,
@@ -91,6 +92,10 @@ function getEnvFinishing(env?: string, isSub?: boolean) {
   return (ev.phase === 'committing' || ev.phase === 'pushing' || ev.phase === 'cleaning') ? ev : null;
 }
 
+function isStoppingRow(b: { id?: string; env?: string }): boolean {
+  return mrStore.stoppingJenkinsEnvs.includes(b.id || '') || mrStore.stoppingJenkinsEnvs.includes(b.env || '');
+}
+
 const hasResult = computed(() =>
   Boolean(
     mrStore.running
@@ -157,6 +162,8 @@ function toggleTarget(env: string): void {
 
 function closePanel(): void {
   repoStore.showMrPanel = false;
+  // 关闭面板即视为已读：终态（成功/失败/终止/超时）的后台构建记录不再在下次打开时重复展示
+  dismissFinishedBgJenkinsBuilds().catch(() => {});
   if (!mrStore.running && !mrStore.activeJobId) {
     resetMrResult(true);
   }
@@ -312,7 +319,7 @@ function sendJenkinsChoice(): void {
           <span v-if="b.active" class="mr-link-spin" aria-hidden="true" />
           <span v-else class="mr-bg-jenkins-dot" :class="`is-${b.state}`" aria-hidden="true" />
           <span class="mr-env-pill">{{ b.env }}</span>
-          <span class="mr-bg-jenkins-detail" :title="b.detail">{{ b.detail }}</span>
+          <span class="mr-bg-jenkins-detail" :title="b.detail">{{ b.active && isStoppingRow(b) ? '正在终止构建…' : b.detail }}</span>
           <span class="mr-bg-jenkins-actions">
             <a
               v-if="b.url"
