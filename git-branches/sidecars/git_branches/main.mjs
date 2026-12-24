@@ -325,18 +325,18 @@ import { basename as basename5, join as join6, resolve as resolve7 } from "node:
 // src/server/git/core.ts
 import { execFile as execFile4 } from "node:child_process";
 import { existsSync as existsSync5, readdirSync as readdirSync2, readFileSync as readFileSync4, statSync as statSync3 } from "node:fs";
-import { basename as basename4, dirname as dirname5, isAbsolute as isAbsolute2, join as join4, resolve as resolve5 } from "node:path";
+import { basename as basename4, dirname as dirname5, isAbsolute as isAbsolute3, join as join4, resolve as resolve5 } from "node:path";
 
 // src/server/worktree/deps.ts
 import { execFile as execFile3 } from "node:child_process";
 import { constants as fsConstants, copyFileSync, cpSync, existsSync as existsSync4, lstatSync, mkdirSync as mkdirSync2, promises as fsp, readdirSync, readFileSync as readFileSync3, rmdirSync, statSync as statSync2, symlinkSync, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "node:fs";
-import { basename as basename3, dirname as dirname4, isAbsolute, join as join3, relative, resolve as resolve4 } from "node:path";
+import { basename as basename3, dirname as dirname4, isAbsolute as isAbsolute2, join as join3, relative, resolve as resolve4 } from "node:path";
 import { pathToFileURL as pathToFileURL2 } from "node:url";
 
 // src/server/gitlab/index.ts
 import { execFile as execFile2, spawn as spawn2 } from "node:child_process";
 import { existsSync as existsSync2, readFileSync as readFileSync2 } from "node:fs";
-import { basename, dirname as dirname2, join as join2, resolve as resolve2 } from "node:path";
+import { basename, dirname as dirname2, isAbsolute, join as join2, resolve as resolve2 } from "node:path";
 import { homedir as homedir2 } from "node:os";
 var PROTECTED_REMOTE_BRANCHES = /* @__PURE__ */ new Set(["master", "main", "uat", "test", "demo", "stage", "pre_prod"]);
 function formatPushError(errMsg, targetBranch = "") {
@@ -792,53 +792,123 @@ async function tryAutoCreateAndMergeGlabMr(wtPath, tempBranch, targetEnv, title)
   }
   return { created: true, merged: false, mrUrl, mrIid, error: lastErr || apiRes.error };
 }
-async function pushConflictWorktreeWithMrFallback(wtPath, targetEnv) {
+async function syncConflictWorktreeWithRemote(wtPath, targetEnv) {
+  await fetchRemoteBranch(wtPath, `origin/${targetEnv}`).catch(
+    () => runGit(wtPath, ["fetch", "origin", targetEnv], 3e4)
+  );
+  const alreadyMerged = await runGit(wtPath, ["merge-base", "--is-ancestor", "HEAD", `origin/${targetEnv}`]).then(() => true).catch(() => false);
+  if (alreadyMerged) return { alreadyMerged: true, mergedRemote: false };
+  const remoteIncluded = await runGit(wtPath, ["merge-base", "--is-ancestor", `origin/${targetEnv}`, "HEAD"]).then(() => true).catch(() => false);
+  if (remoteIncluded) return { alreadyMerged: false, mergedRemote: false };
+  const stRes = await runGit(wtPath, ["status", "--porcelain=v1"]).catch(() => ({ stdout: "dirty" }));
+  const gdRes = await runGit(wtPath, ["rev-parse", "--git-dir"]).catch(() => ({ stdout: "" }));
+  const gdRaw = gdRes.stdout.trim();
+  const gdAbs = gdRaw ? isAbsolute(gdRaw) ? gdRaw : join2(wtPath, gdRaw) : "";
+  const isMergingNow = Boolean(gdAbs && existsSync2(join2(gdAbs, "MERGE_HEAD")));
+  if (String(stRes.stdout || "").trim() || isMergingNow) {
+    return { alreadyMerged: false, mergedRemote: false, dirty: true };
+  }
   try {
-    await runGit(wtPath, ["push", "origin", `HEAD:refs/heads/${targetEnv}`], 6e4);
-    return { ok: true, usedMrFallback: false, mrMerged: false, targetEnv };
-  } catch (pushErr) {
-    const rawMsg = String(pushErr?.message || "");
-    if (!/not allowed to push code to protected branches/i.test(rawMsg)) {
-      throw pushErr;
+    await runGit(
+      wtPath,
+      [
+        ...NO_HOOKS_ARGS,
+        "merge",
+        "--no-edit",
+        "-m",
+        `Merge remote-tracking branch 'origin/${targetEnv}' into ${targetEnv}`,
+        `origin/${targetEnv}`
+      ],
+      6e4
+    );
+    return { alreadyMerged: false, mergedRemote: true };
+  } catch (mergeErr) {
+    const mergingAfter = Boolean(gdAbs && existsSync2(join2(gdAbs, "MERGE_HEAD")));
+    if (mergingAfter) {
+      const err = new Error(
+        `远端 origin/${targetEnv} 在解冲突期间有新提交，自动拉取合并时产生新冲突，请点击「AI 解决冲突」后再推送`
+      );
+      err.isNewConflict = true;
+      throw err;
     }
-    const tempBranch = basename(wtPath) || `resolve-${targetEnv}-${Date.now()}`;
-    await runGit(wtPath, ["push", "origin", `HEAD:refs/heads/${tempBranch}`], 6e4);
-    const meta = await readWorktreeConflictMeta(wtPath).catch(() => null);
-    const mrTitle = meta?.sourceBranch ? `Merge branch '${meta.sourceBranch}' into ${targetEnv}` : `Merge ${tempBranch} into ${targetEnv}`;
-    const glabRes = await tryAutoCreateAndMergeGlabMr(wtPath, tempBranch, targetEnv, mrTitle).catch((e) => ({
-      created: false,
-      merged: false,
-      mrUrl: "",
-      mrIid: "",
-      error: String(e?.message || "")
-    }));
-    if (glabRes.merged) {
-      await runGit(wtPath, ["fetch", "origin", "--prune"], 3e4).catch(() => {
+    throw mergeErr;
+  }
+}
+async function pushConflictWorktreeWithMrFallback(wtPath, targetEnv) {
+  const MAX_SYNC_RETRIES = 2;
+  let syncedRemote = false;
+  for (let attempt = 0; attempt <= MAX_SYNC_RETRIES; attempt += 1) {
+    try {
+      await runGit(wtPath, ["push", "origin", `HEAD:refs/heads/${targetEnv}`], 6e4);
+      return { ok: true, usedMrFallback: false, mrMerged: false, syncedRemote, targetEnv };
+    } catch (pushErr) {
+      const rawMsg = String(pushErr?.message || "");
+      if (/fetch first|non-fast-forward|Updates were rejected/i.test(rawMsg)) {
+        const syncRes = await syncConflictWorktreeWithRemote(wtPath, targetEnv);
+        if (syncRes.alreadyMerged) {
+          return { ok: true, alreadyMerged: true, usedMrFallback: false, mrMerged: false, syncedRemote, targetEnv };
+        }
+        if (syncRes.mergedRemote && attempt < MAX_SYNC_RETRIES) {
+          syncedRemote = true;
+          continue;
+        }
+        throw pushErr;
+      }
+      if (!/not allowed to push code to protected branches/i.test(rawMsg)) {
+        throw pushErr;
+      }
+      const preSync = await syncConflictWorktreeWithRemote(wtPath, targetEnv).catch((syncErr) => {
+        if (syncErr?.isNewConflict) throw syncErr;
+        return { alreadyMerged: false, mergedRemote: false };
       });
+      if (preSync.alreadyMerged) {
+        return { ok: true, alreadyMerged: true, usedMrFallback: false, mrMerged: false, syncedRemote, targetEnv };
+      }
+      if (preSync.mergedRemote) syncedRemote = true;
+      const tempBranch = basename(wtPath) || `resolve-${targetEnv}-${Date.now()}`;
+      const canForceTemp = tempBranch !== targetEnv && !PROTECTED_REMOTE_BRANCHES.has(tempBranch);
+      const pushTempArgs = canForceTemp ? ["push", "--force", "origin", `HEAD:refs/heads/${tempBranch}`] : ["push", "origin", `HEAD:refs/heads/${tempBranch}`];
+      await runGit(wtPath, pushTempArgs, 6e4);
+      const meta = await readWorktreeConflictMeta(wtPath).catch(() => null);
+      const mrTitle = meta?.sourceBranch ? `Merge branch '${meta.sourceBranch}' into ${targetEnv}` : `Merge ${tempBranch} into ${targetEnv}`;
+      const glabRes = await tryAutoCreateAndMergeGlabMr(wtPath, tempBranch, targetEnv, mrTitle).catch((e) => ({
+        created: false,
+        merged: false,
+        mrUrl: "",
+        mrIid: "",
+        error: String(e?.message || "")
+      }));
+      if (glabRes.merged) {
+        await runGit(wtPath, ["fetch", "origin", "--prune"], 3e4).catch(() => {
+        });
+        return {
+          ok: true,
+          usedMrFallback: true,
+          mrCreated: true,
+          mrMerged: true,
+          mrIid: glabRes.mrIid,
+          mrUrl: glabRes.mrUrl,
+          tempBranch,
+          syncedRemote,
+          targetEnv
+        };
+      }
+      const mrUrl = glabRes.mrUrl || await buildGitLabMrNewUrl(wtPath, tempBranch, targetEnv);
       return {
         ok: true,
         usedMrFallback: true,
-        mrCreated: true,
-        mrMerged: true,
+        mrCreated: glabRes.created,
+        mrMerged: false,
         mrIid: glabRes.mrIid,
-        mrUrl: glabRes.mrUrl,
+        mrError: String(glabRes.error || "").split(/\r?\n/)[0].slice(0, 140),
         tempBranch,
-        targetEnv
+        syncedRemote,
+        targetEnv,
+        mrUrl
       };
     }
-    const mrUrl = glabRes.mrUrl || await buildGitLabMrNewUrl(wtPath, tempBranch, targetEnv);
-    return {
-      ok: true,
-      usedMrFallback: true,
-      mrCreated: glabRes.created,
-      mrMerged: false,
-      mrIid: glabRes.mrIid,
-      mrError: String(glabRes.error || "").split(/\r?\n/)[0].slice(0, 140),
-      tempBranch,
-      targetEnv,
-      mrUrl
-    };
   }
+  throw new Error(`推送到 origin/${targetEnv} 失败：远端分支持续有新提交，请稍后重试`);
 }
 function resolvePushArgs(curState) {
   const up = String(curState.upstream || "");
@@ -1877,7 +1947,7 @@ function cloneDirLinuxCow(src, dst) {
 }
 function remapSymlinkTarget(rawTarget, srcRoot, dstRoot) {
   const cleanTarget = stripWinLongPrefix(rawTarget);
-  if (!cleanTarget || !isAbsolute(cleanTarget)) return cleanTarget;
+  if (!cleanTarget || !isAbsolute2(cleanTarget)) return cleanTarget;
   const normSrc = resolve4(stripWinLongPrefix(srcRoot));
   const normTarget = resolve4(cleanTarget);
   const cmpSrc = process.platform === "win32" ? normSrc.toLowerCase() : normSrc;
@@ -1945,7 +2015,7 @@ async function cloneDirZeroCopyTree(srcRoot, dstRoot, finalDstRoot = dstRoot) {
         const isDir = await fsp.stat(fsPath(srcEntry)).then((s) => s.isDirectory()).catch(() => false);
         if (isDir) {
           const finalEntryDir = join3(effectiveDstRoot, relative(dstRoot, dirname4(dstEntry)));
-          const junctionTarget = isAbsolute(remapped) ? remapped : resolve4(finalEntryDir, remapped);
+          const junctionTarget = isAbsolute2(remapped) ? remapped : resolve4(finalEntryDir, remapped);
           await fsp.symlink(junctionTarget, fsPath(dstEntry), "junction");
           return;
         }
@@ -1953,7 +2023,7 @@ async function cloneDirZeroCopyTree(srcRoot, dstRoot, finalDstRoot = dstRoot) {
           await fsp.symlink(remapped, fsPath(dstEntry), "file");
           return;
         } catch {
-          const realSrc = isAbsolute(rawTarget) ? stripWinLongPrefix(rawTarget) : resolve4(dirname4(srcEntry), rawTarget);
+          const realSrc = isAbsolute2(rawTarget) ? stripWinLongPrefix(rawTarget) : resolve4(dirname4(srcEntry), rawTarget);
           try {
             await fsp.link(fsPath(realSrc), fsPath(dstEntry));
           } catch {
@@ -2382,7 +2452,7 @@ async function resolveWorktreeGitDir(wtPath) {
   const { stdout } = await runGit(wtPath, ["rev-parse", "--git-dir"]).catch(() => ({ stdout: "" }));
   const raw = stdout.trim();
   if (!raw) return "";
-  return isAbsolute(raw) ? raw : join3(wtPath, raw);
+  return isAbsolute2(raw) ? raw : join3(wtPath, raw);
 }
 async function readWorktreeConflictMeta(wtPath, knownGitDir = "") {
   try {
@@ -2816,7 +2886,7 @@ function readGitDirSyncFast(repoPath) {
       const m = content.match(/^gitdir:\s*(.+)$/im);
       if (m && m[1]) {
         const raw = m[1].trim();
-        return isAbsolute2(raw) ? raw : resolve5(repoPath, raw);
+        return isAbsolute3(raw) ? raw : resolve5(repoPath, raw);
       }
     }
   } catch {
@@ -2835,7 +2905,7 @@ function readHeadHashSyncFast(gitDirAbs, headRaw) {
     if (existsSync5(commonFile)) {
       const relCommon = readFileSync4(commonFile, "utf-8").trim();
       if (relCommon) {
-        const commonDir = isAbsolute2(relCommon) ? relCommon : resolve5(gitDirAbs, relCommon);
+        const commonDir = isAbsolute3(relCommon) ? relCommon : resolve5(gitDirAbs, relCommon);
         if (commonDir && !samePath(commonDir, gitDirAbs)) searchDirs.push(commonDir);
       }
     }
@@ -2893,7 +2963,7 @@ async function readHeadAndGitDir(cwd) {
   ]);
   const gitDirRaw = gitDirRes.stdout.trim() || ".git";
   return {
-    gitDirAbs: isAbsolute2(gitDirRaw) ? gitDirRaw : resolve5(cwd, gitDirRaw),
+    gitDirAbs: isAbsolute3(gitDirRaw) ? gitDirRaw : resolve5(cwd, gitDirRaw),
     headHash: headHashRes.stdout.trim(),
     currentBranch: headBranchRes.stdout.trim()
   };
@@ -3216,7 +3286,7 @@ function findMrScriptPath(repoRoot) {
       const mrCmd = String(pkg?.scripts?.mr || "").trim();
       const m = mrCmd.match(/(?:^|\s)node\s+["']?([^\s"']+\.(?:js|mjs|cjs))["']?/i);
       if (m && m[1]) {
-        const resolved = isAbsolute2(m[1]) ? m[1] : resolve5(repoRoot, m[1]);
+        const resolved = isAbsolute3(m[1]) ? m[1] : resolve5(repoRoot, m[1]);
         if (existsSync5(resolved)) return resolved;
       }
     }
@@ -3370,7 +3440,11 @@ async function fetchRemoteBranch(repoRoot, branch) {
   const remoteName = branch.slice(0, slashIdx);
   const remoteRef = branch.slice(slashIdx + 1);
   if (!remoteName || !remoteRef) return false;
-  await runGit(repoRoot, ["fetch", remoteName, remoteRef], 6e4);
+  try {
+    await runGit(repoRoot, ["fetch", remoteName, `+refs/heads/${remoteRef}:refs/remotes/${remoteName}/${remoteRef}`], 6e4);
+  } catch {
+    await runGit(repoRoot, ["fetch", remoteName, remoteRef], 6e4);
+  }
   return true;
 }
 async function fastForwardLocalBranch(repoRoot, remoteBranch, localBranch) {
@@ -6062,7 +6136,7 @@ function set_cachedCompareCdpWsUrl(v) {
 // src/server/platform/ide.ts
 import { execFile as execFile5, spawn as spawn3 } from "node:child_process";
 import { existsSync as existsSync9, readFileSync as readFileSync8, writeFileSync as writeFileSync3 } from "node:fs";
-import { dirname as dirname6, isAbsolute as isAbsolute3, join as join8, relative as relative2, resolve as resolve9 } from "node:path";
+import { dirname as dirname6, isAbsolute as isAbsolute4, join as join8, relative as relative2, resolve as resolve9 } from "node:path";
 import { homedir as homedir5 } from "node:os";
 function detectInstalledIdes() {
   if (process.platform === "darwin") {
@@ -6147,7 +6221,7 @@ function openFileInIde(workspacePath, relFile, line = 0, ideId = "") {
     const rootAbs = resolve9(workspacePath);
     const absFile = resolve9(rootAbs, cleanRel);
     const relCheck = relative2(rootAbs, absFile);
-    if (relCheck.startsWith("..") || isAbsolute3(relCheck)) {
+    if (relCheck.startsWith("..") || isAbsolute4(relCheck)) {
       return rejectOpen(new Error("非法文件路径"));
     }
     if (!existsSync9(absFile)) {
@@ -7318,11 +7392,32 @@ function registerBranchRoutes(app2) {
   app2.api("/api/pull", async (data) => {
     const repoRoot = await resolveRepoRoot(data.workspace);
     try {
+      const curState = await getRepoState(repoRoot);
+      if (curState.detached) {
+        const conflictMeta = await readWorktreeConflictMeta(repoRoot).catch(() => null);
+        if (conflictMeta?.targetEnv) {
+          const targetEnv = conflictMeta.targetEnv;
+          const syncRes = await syncConflictWorktreeWithRemote(repoRoot, targetEnv);
+          const state2 = await getRepoState(repoRoot);
+          if (syncRes.dirty) {
+            return { ok: false, error: "当前解冲突工作树存在未提交改动，请先完成合并提交或暂存后再同步远端", state: state2 };
+          }
+          if (syncRes.alreadyMerged) {
+            return { ok: true, message: `当前提交已包含在 origin/${targetEnv} 中，可直接推送并销毁`, state: state2 };
+          }
+          return {
+            ok: true,
+            message: syncRes.mergedRemote ? `已拉取并合入 origin/${targetEnv} 最新提交，现在可以直接推送` : `当前已是 origin/${targetEnv} 最新基线，无需拉取`,
+            state: state2
+          };
+        }
+      }
       const { stdout } = await runGit(repoRoot, ["pull", "--ff-only"], 6e4);
       const state = await getRepoState(repoRoot);
       return { ok: true, message: stdout.trim().split(/\r?\n/)[0] || "拉取成功", state };
     } catch (err) {
-      return { ok: false, error: err.message };
+      const state = await getRepoState(repoRoot).catch(() => null);
+      return { ok: false, error: err.message, ...state ? { state } : {} };
     }
   }, "POST");
   app2.api("/api/push", async (data) => {
@@ -7379,7 +7474,7 @@ function registerBranchRoutes(app2) {
             const cleaned = isCleanForCleanup ? await cleanupConflictWorktreeAfterMerge(repoRoot, { tempBranch: pushRes.tempBranch || "", deleteRemoteTemp: true }) : null;
             const state2 = cleaned ? cleaned.state : await getRepoState(repoRoot);
             const cleanTip = cleaned ? "并销毁工作树及临时分支" : isCleanForCleanup ? "" : "（工作区存在未提交改动，已保留工作树）";
-            const msg = pushRes.usedMrFallback ? `${targetEnv} 为受保护分支，已通过临时分支 ${pushRes.tempBranch} 自动建 MR 合入 ${targetEnv}${cleanTip}` : `已推送到 origin/${targetEnv}${cleanTip}`;
+            const msg = pushRes.alreadyMerged ? `检测到当前提交已合入 origin/${targetEnv}${cleaned ? "，已自动销毁临时解冲突工作树及临时分支" : ""}` : pushRes.usedMrFallback ? `${targetEnv} 为受保护分支，已${pushRes.syncedRemote ? "自动同步远端新提交并" : ""}通过临时分支 ${pushRes.tempBranch} 自动建 MR 合入 ${targetEnv}${cleanTip}` : `${pushRes.syncedRemote ? "已自动同步远端最新提交并" : "已"}推送到 origin/${targetEnv}${cleanTip}`;
             return {
               ok: true,
               usedMrFallback: Boolean(pushRes.usedMrFallback),
@@ -7418,7 +7513,13 @@ function registerBranchRoutes(app2) {
                 }
               }
             }
-            return { ok: false, error: formatPushError(pushErr.message, targetEnv) };
+            const state2 = await getRepoState(repoRoot).catch(() => null);
+            return {
+              ok: false,
+              error: formatPushError(pushErr.message, targetEnv),
+              isNewConflict: Boolean(pushErr?.isNewConflict),
+              ...state2 ? { state: state2 } : {}
+            };
           }
         }
         return { ok: false, error: "当前处于 detached HEAD，无法直接推送，请先新建或切换到分支" };
@@ -7543,7 +7644,7 @@ function registerBranchRoutes(app2) {
 
 // src/server/routes/changes.ts
 import { existsSync as existsSync13, readFileSync as readFileSync12 } from "node:fs";
-import { basename as basename7, dirname as dirname8, isAbsolute as isAbsolute4, join as join11 } from "node:path";
+import { basename as basename7, dirname as dirname8, isAbsolute as isAbsolute5, join as join11 } from "node:path";
 
 // src/server/ai/index.ts
 import { spawn as spawn4 } from "node:child_process";
@@ -8417,7 +8518,7 @@ function registerChangesRoutes(app2) {
     const andPush = Boolean(data.push);
     const gitDirRes = await runGit(repoRoot, ["rev-parse", "--git-dir"]).catch(() => ({ stdout: ".git" }));
     const gitDirRaw = gitDirRes.stdout.trim() || ".git";
-    const gitDirAbs = isAbsolute4(gitDirRaw) ? gitDirRaw : join11(repoRoot, gitDirRaw);
+    const gitDirAbs = isAbsolute5(gitDirRaw) ? gitDirRaw : join11(repoRoot, gitDirRaw);
     const isMerging = existsSync13(join11(gitDirAbs, "MERGE_HEAD"));
     if (!message && !isMerging) {
       return { ok: false, error: "请输入提交说明（Commit Message）" };
@@ -8515,7 +8616,10 @@ function registerChangesRoutes(app2) {
                 }
                 const doneMsg = (hasCleaned) => {
                   const keepTip = isCleanForCleanup ? "" : "（工作区存在未提交改动，已保留工作树）";
-                  return pushRes.usedMrFallback ? `${targetEnv} 为受保护分支，已完成提交并通过临时分支 ${pushRes.tempBranch} 自动建 MR 合入 ${targetEnv}${hasCleaned ? "并销毁工作树及临时分支" : keepTip}` : `${isMerging ? "合并提交" : "提交"}成功并推送到 origin/${targetEnv}${hasCleaned ? "（已销毁临时解冲突工作树及分支）" : keepTip}`;
+                  if (pushRes.alreadyMerged) {
+                    return `检测到当前提交已合入 origin/${targetEnv}${hasCleaned ? "（已销毁临时解冲突工作树及分支）" : keepTip}`;
+                  }
+                  return pushRes.usedMrFallback ? `${targetEnv} 为受保护分支，已完成提交并${pushRes.syncedRemote ? "自动同步远端新提交、" : ""}通过临时分支 ${pushRes.tempBranch} 自动建 MR 合入 ${targetEnv}${hasCleaned ? "并销毁工作树及临时分支" : keepTip}` : `${isMerging ? "合并提交" : "提交"}成功并${pushRes.syncedRemote ? "自动同步远端最新提交后" : ""}推送到 origin/${targetEnv}${hasCleaned ? "（已销毁临时解冲突工作树及分支）" : keepTip}`;
                 };
                 const cleaned = isCleanForCleanup ? await cleanupConflictWorktreeAfterMerge(repoRoot, {
                   tempBranch: pushRes.tempBranch || "",
@@ -8558,7 +8662,8 @@ function registerChangesRoutes(app2) {
                 };
               }
             } catch (pushErr) {
-              const errMsg = `${isMerging ? "合并提交" : "提交"}已完成，但推送失败：${formatPushError(pushErr.message, targetEnv)}`;
+              const formatted = formatPushError(pushErr.message, targetEnv);
+              const errMsg = pushErr?.isNewConflict ? `${isMerging ? "合并提交" : "提交"}已完成，${formatted}` : `${isMerging ? "合并提交" : "提交"}已完成，但推送失败：${formatted}`;
               setConflictFinishEvent(repoRoot, targetEnv, {
                 phase: "error",
                 detail: errMsg,
@@ -8568,6 +8673,7 @@ function registerChangesRoutes(app2) {
               return {
                 ok: false,
                 error: errMsg,
+                isNewConflict: Boolean(pushErr?.isNewConflict),
                 state
               };
             }
@@ -8700,7 +8806,7 @@ function registerChangesRoutes(app2) {
       const files = rawFiles.filter((rel) => fileHasConflictMarkers(join11(repoRoot, rel)));
       const gitDirRes = await runGit(repoRoot, ["rev-parse", "--git-dir"]).catch(() => ({ stdout: ".git" }));
       const gitDirRaw = gitDirRes.stdout.trim() || ".git";
-      const gitDirAbs = isAbsolute4(gitDirRaw) ? gitDirRaw : join11(repoRoot, gitDirRaw);
+      const gitDirAbs = isAbsolute5(gitDirRaw) ? gitDirRaw : join11(repoRoot, gitDirRaw);
       let mergeSummary = "";
       const mergeMsgPath = join11(gitDirAbs, "MERGE_MSG");
       if (existsSync13(mergeMsgPath)) {
@@ -9671,7 +9777,7 @@ function registerWorktreeRoutes(app2) {
         mrCreated: Boolean(pushRes.mrCreated),
         tempBranch: pushRes.tempBranch || ""
       });
-      const buildFinalMsg = (hasCleaned) => pushRes.usedMrFallback ? pushRes.mrMerged ? `${targetEnv} 为受保护分支，已通过临时分支 ${pushRes.tempBranch} 自动建 MR 合入 ${targetEnv}${hasCleaned ? " 并销毁工作树" : ""}` : `${targetEnv} 为受保护分支，已推送至临时分支 ${pushRes.tempBranch}${hasCleaned ? " 并销毁工作树" : ""}，请点击上方按钮在 GitLab 完成 MR（目标分支 ${targetEnv}）` : `已推送至 origin/${targetEnv}${hasCleaned ? " 并销毁临时解冲突工作树" : ""}`;
+      const buildFinalMsg = (hasCleaned) => pushRes.alreadyMerged ? `检测到当前提交已合入 origin/${targetEnv}${hasCleaned ? "，已自动销毁临时解冲突工作树" : ""}` : pushRes.usedMrFallback ? pushRes.mrMerged ? `${targetEnv} 为受保护分支，已${pushRes.syncedRemote ? "自动同步远端新提交并" : ""}通过临时分支 ${pushRes.tempBranch} 自动建 MR 合入 ${targetEnv}${hasCleaned ? " 并销毁工作树" : ""}` : `${targetEnv} 为受保护分支，已${pushRes.syncedRemote ? "自动同步远端新提交并" : ""}推送至临时分支 ${pushRes.tempBranch}${hasCleaned ? " 并销毁工作树" : ""}，请点击上方按钮在 GitLab 完成 MR（目标分支 ${targetEnv}）` : `${pushRes.syncedRemote ? "已自动同步远端最新提交并" : "已"}推送至 origin/${targetEnv}${hasCleaned ? " 并销毁临时解冲突工作树" : ""}`;
       const cleaned = await cleanupConflictWorktreeAfterMerge(wtPath, {
         tempBranch: pushRes.tempBranch || "",
         deleteRemoteTemp: Boolean(!pushRes.usedMrFallback || pushRes.mrMerged),
@@ -9723,7 +9829,7 @@ function registerWorktreeRoutes(app2) {
         message: buildFinalMsg(false)
       };
     } catch (err) {
-      const errMsg = formatPushError(err.message);
+      const errMsg = formatPushError(err.message, activeTargetEnv);
       if (activeWtPath && activeTargetEnv) {
         setConflictFinishEvent(activeWtPath, activeTargetEnv, {
           phase: "error",
@@ -9731,7 +9837,13 @@ function registerWorktreeRoutes(app2) {
           error: errMsg
         });
       }
-      return { ok: false, error: errMsg };
+      const state = activeWtPath && existsSync14(activeWtPath) ? await getRepoState(activeWtPath).catch(() => null) : null;
+      return {
+        ok: false,
+        error: errMsg,
+        isNewConflict: Boolean(err?.isNewConflict),
+        ...state ? { state } : {}
+      };
     } finally {
       if (lockKey) {
         activeConflictFinishes.delete(lockKey);
