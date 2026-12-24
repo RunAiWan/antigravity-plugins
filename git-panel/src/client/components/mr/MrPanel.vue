@@ -14,7 +14,6 @@ import {
   closeSubConflictMrs,
   stopJenkinsEnv,
   syncBgJenkinsBuilds,
-  dismissBgJenkinsBuild,
   renderMrPillText,
   renderMrInlineTokens,
   formatMrLogHtml,
@@ -91,8 +90,10 @@ function getEnvFinishing(env?: string, isSub?: boolean) {
   return (ev.phase === 'committing' || ev.phase === 'pushing' || ev.phase === 'cleaning') ? ev : null;
 }
 
-function isStoppingRow(b: { id?: string; env?: string }): boolean {
-  return mrStore.stoppingJenkinsEnvs.includes(b.id || '') || mrStore.stoppingJenkinsEnvs.includes(b.env || '');
+function isStoppingRow(b: { id?: string; jobId?: string; env?: string }): boolean {
+  const key = b.id || (b.jobId && b.env ? `${b.jobId}:${b.env}` : '');
+  return (Boolean(key) && mrStore.stoppingJenkinsEnvs.includes(key))
+    || mrStore.stoppingJenkinsEnvs.includes(b.env || '');
 }
 
 const hasResult = computed(() =>
@@ -295,65 +296,6 @@ function sendJenkinsChoice(): void {
         >
           {{ mrStore.running ? '执行中…' : '开始建 MR' }}
         </button>
-      </div>
-    </div>
-
-    <!-- Jenkins 独立后台构建栏：与 MR 表单解耦，构建中也可随时继续合并代码 -->
-    <div v-if="mrStore.bgJenkinsBuilds.length" class="mr-bg-jenkins-bar">
-      <div class="mr-bg-jenkins-head">
-        <span class="mr-bg-jenkins-title">
-          🚀 Jenkins 后台构建
-          <span v-if="mrStore.bgJenkinsBuilds.some((b) => b.active)" class="mr-bg-jenkins-hint">· 构建中可继续合并代码</span>
-        </span>
-      </div>
-      <div class="mr-bg-jenkins-list">
-        <div
-          v-for="b in mrStore.bgJenkinsBuilds"
-          :key="b.id"
-          class="mr-bg-jenkins-row"
-          :class="`is-${b.state}`"
-        >
-          <span v-if="b.active" class="mr-link-spin" aria-hidden="true" />
-          <span v-else class="mr-bg-jenkins-dot" :class="`is-${b.state}`" aria-hidden="true" />
-          <span class="mr-env-pill">{{ b.env }}</span>
-          <span class="mr-bg-jenkins-detail" :title="b.detail">{{ b.active && isStoppingRow(b) ? '正在终止构建…' : b.detail }}</span>
-          <span class="mr-bg-jenkins-actions">
-            <a
-              v-if="b.url"
-              class="mr-bg-jenkins-link"
-              :href="b.url"
-              :title="`打开 Jenkins 查看 ${b.env} 构建进度`"
-              @click.prevent="openExternalUrl(b.url!)"
-            >
-              {{ b.state === 'timeout' ? '去 Jenkins 查看 ↗' : (b.buildNumber ? `#${b.buildNumber} ↗` : 'Jenkins ↗') }}
-            </a>
-            <button
-              v-if="b.active"
-              type="button"
-              class="mr-link-stop"
-              :class="{ 'is-stopping': mrStore.stoppingJenkinsEnvs.includes(b.id) }"
-              :disabled="mrStore.stoppingJenkinsEnvs.includes(b.id)"
-              :title="`终止 ${b.env} Jenkins 构建${b.buildNumber ? ` (#${b.buildNumber})` : ''}`"
-              :aria-label="`终止 ${b.env} 构建`"
-              @click="stopJenkinsEnv(b)"
-            >
-              <span v-if="mrStore.stoppingJenkinsEnvs.includes(b.id)" class="mr-link-stop-spin" aria-hidden="true" />
-              <svg v-else viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-                <path d="M3 3l6 6M9 3l-6 6" />
-              </svg>
-            </button>
-            <button
-              v-else
-              type="button"
-              class="mr-bg-jenkins-dismiss"
-              title="收起此构建记录"
-              aria-label="收起"
-              @click="dismissBgJenkinsBuild(b.jobId, b.env)"
-            >
-              ×
-            </button>
-          </span>
-        </div>
       </div>
     </div>
 
@@ -645,7 +587,7 @@ function sendJenkinsChoice(): void {
             v-for="step in g.steps"
             :key="step.key"
             class="mr-step"
-            :class="`is-${step.status}`"
+            :class="[`is-${step.status}`, { 'is-jenkins-stack': Boolean(step.jenkinsItems?.length) }]"
           >
             <span class="mr-step-icon">
               <svg v-if="step.status === 'done'" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
@@ -669,37 +611,54 @@ function sendJenkinsChoice(): void {
               </svg>
             </span>
             <span class="mr-step-text" v-html="renderMrPillText(step.text)" />
-            <span v-if="step.jenkinsItems?.length || step.subText || step.url" class="mr-step-extra">
-              <span v-if="step.jenkinsItems?.length" class="mr-jenkins-items">
-                <span v-for="ji in step.jenkinsItems" :key="ji.env" class="mr-jenkins-chip" :class="`is-${ji.state}`">
-                  <span class="mr-jenkins-chip-text">{{ ji.env }}: {{ ji.detail }}</span>
+            <div v-if="step.jenkinsItems?.length" class="mr-jenkins-items">
+              <div v-for="ji in step.jenkinsItems" :key="ji.env" class="mr-jenkins-row" :class="`is-${ji.state}`">
+                <span class="mr-step-icon">
+                  <span v-if="ji.active" class="mr-spinner">
+                    <span class="mr-spinner-ring" />
+                    <span class="mr-spinner-dot" />
+                  </span>
+                  <span v-else class="mr-bg-jenkins-dot" :class="`is-${ji.state}`" aria-hidden="true" />
+                </span>
+                <div class="mr-jenkins-chip" :class="`is-${ji.state}`">
+                  <span class="mr-env-pill">{{ ji.env }}</span>
+                <span class="mr-jenkins-chip-text" :title="ji.detail">{{ ji.active && isStoppingRow(ji) ? '正在终止构建…' : ji.detail }}</span>
+                <span class="mr-jenkins-chip-actions">
                   <a
                     v-if="ji.url"
                     class="mr-jenkins-chip-link"
                     :href="ji.url"
-                    :title="`打开 Jenkins 查看 ${ji.env} 构建进度`"
+                    :title="ji.state === 'timeout' ? `监控超时，打开 Jenkins 查看 ${ji.env} 构建进度` : `打开 Jenkins 查看 ${ji.env} 构建进度`"
+                    :data-tip="ji.state === 'timeout' ? `监控超时，去 Jenkins 查看 ${ji.env} 进度` : `查看 ${ji.env} 构建进度`"
+                    :aria-label="`查看 ${ji.env} Jenkins 构建进度`"
                     @click.prevent="openExternalUrl(ji.url!)"
                   >
-                    {{ ji.state === 'timeout' ? '去页面查看 ↗' : '查看 ↗' }}
+                    <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M4.5 2.5h5v5" />
+                      <path d="M9.5 2.5L3 9" />
+                    </svg>
                   </a>
                   <button
                     v-if="ji.active"
                     type="button"
                     class="mr-link-stop"
-                    :class="{ 'is-stopping': mrStore.stoppingJenkinsEnvs.includes(ji.env) }"
-                    :disabled="mrStore.stoppingJenkinsEnvs.includes(ji.env)"
+                    :class="{ 'is-stopping': isStoppingRow(ji) }"
+                    :disabled="isStoppingRow(ji)"
                     :title="`终止 ${ji.env} Jenkins 构建${ji.buildNumber ? ` (#${ji.buildNumber})` : ''}`"
                     :aria-label="`终止 ${ji.env} 构建`"
                     @click="stopJenkinsEnv(ji)"
                   >
-                    <span v-if="mrStore.stoppingJenkinsEnvs.includes(ji.env)" class="mr-link-stop-spin" aria-hidden="true" />
+                    <span v-if="isStoppingRow(ji)" class="mr-link-stop-spin" aria-hidden="true" />
                     <svg v-else viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
                       <path d="M3 3l6 6M9 3l-6 6" />
                     </svg>
                   </button>
                 </span>
-              </span>
-              <span v-else-if="step.subText" class="mr-step-sub">{{ step.subText }}</span>
+                </div>
+              </div>
+            </div>
+            <span v-else-if="step.subText || step.url" class="mr-step-extra">
+              <span v-if="step.subText" class="mr-step-sub">{{ step.subText }}</span>
               <a
                 v-if="step.url"
                 class="mr-step-link"
@@ -926,6 +885,20 @@ function sendJenkinsChoice(): void {
   padding: 0 4px;
   border-radius: 3px;
   background: color-mix(in srgb, var(--gb-primary) 14%, transparent);
+}
+.mr-jenkins-chip-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 4px;
+}
+.mr-jenkins-chip-link svg {
+  width: 10px;
+  height: 10px;
+  display: block;
 }
 .mr-bg-jenkins-link:hover,
 .mr-jenkins-chip-link:hover {
@@ -1293,20 +1266,47 @@ function sendJenkinsChoice(): void {
   font-size: 11px;
   color: var(--gb-muted);
 }
-.mr-jenkins-items {
-  display: inline-flex;
-  align-items: center;
+.mr-step.is-jenkins-stack {
   flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 5px 8px;
+  row-gap: 6px;
+}
+.mr-jenkins-items {
+  flex: 1 0 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.mr-jenkins-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 .mr-jenkins-chip {
-  display: inline-flex;
+  flex: 1;
+  min-width: 0;
+  display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--gb-fg) 4%, transparent);
+  border: 1px solid color-mix(in srgb, var(--gb-border) 60%, transparent);
   font-family: var(--gb-font-mono);
   font-size: 11px;
   color: var(--gb-muted);
+}
+.mr-jenkins-chip-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mr-jenkins-chip-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 .mr-jenkins-chip.is-building {
   color: color-mix(in srgb, var(--gb-primary) 78%, var(--gb-fg));

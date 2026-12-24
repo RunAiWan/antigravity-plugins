@@ -212,10 +212,10 @@ function toggleMrPanel(): void {
           v-if="repoStore.repo?.hasMrScript"
           class="btn btn-sm btn-purple"
           :class="{ 'is-active': repoStore.showMrPanel }"
-          :data-tip="mrStore.bgJenkinsBuilds.some((b) => b.active) ? 'Jenkins 正在后台构建，点击查看或继续建 MR' : '调用项目 npm run mr 快捷建 MR 并合并'"
+          data-tip="调用项目 npm run mr 快捷建 MR 并合并"
           @click="toggleMrPanel"
         >
-          {{ mrStore.bgJenkinsBuilds.some((b) => b.active) ? '建 MR ●' : '建 MR' }}
+          建 MR
         </button>
         <button
           class="btn btn-sm"

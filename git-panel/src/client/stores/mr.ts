@@ -350,6 +350,10 @@ function extractMrSummary(rawOutput: string, forceShowScope = false): MrSummaryC
       if (closedSet.size && /^❌\s*存在代码冲突需先解决/.test(line)) {
         continue;
       }
+      // Jenkins 页面链接已在上方构建卡片里提供跳转，汇总区不再重复展示
+      if (/^🔗\s*Jenkins\s*页面/.test(line)) {
+        continue;
+      }
       let type: MrSummaryCard['type'] = 'info';
       let displayText = line;
       if (/^👑/.test(line)) {
@@ -856,13 +860,13 @@ export async function syncBgJenkinsBuilds(): Promise<void> {
       const fresh = !b.finishedAt || (Date.now() - b.finishedAt < 15000);
       if (!fresh) continue;
       if (b.state === 'success') {
-        showToast(`✅ [${b.env}] Jenkins 构建成功${b.buildNumber ? ` (#${b.buildNumber})` : ''}`, 'ok', 4500);
+        showToast(`[${b.env}] Jenkins 构建成功${b.buildNumber ? ` (#${b.buildNumber})` : ''}`, 'ok', 4500);
       } else if (b.state === 'error') {
-        showToast(`❌ [${b.env}] Jenkins 构建失败${b.buildNumber ? ` (#${b.buildNumber})` : ''}`, 'err', 5000);
+        showToast(`[${b.env}] Jenkins 构建失败${b.buildNumber ? ` (#${b.buildNumber})` : ''}`, 'err', 5000);
       } else if (b.state === 'aborted') {
-        showToast(`⚠️ [${b.env}] Jenkins 构建已终止`, 'warn', 4000);
+        showToast(`[${b.env}] Jenkins 构建已终止`, 'warn', 4000);
       } else if (b.state === 'timeout') {
-        showToast(`⏳ [${b.env}] Jenkins 构建耗时较长，仍在后台运行，可点击前往 Jenkins 查看进度`, 'warn', 6000);
+        showToast(`[${b.env}] Jenkins 构建耗时较长，仍在后台运行，可点击前往 Jenkins 查看进度`, 'warn', 6000);
       }
     }
 

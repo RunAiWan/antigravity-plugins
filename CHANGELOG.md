@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## git-panel v2.0.17 (2026-12-24)
+- MR面板Jenkins构建分行卡片对齐步骤图标并显示彩色转圈，隐藏顶部重复构建栏与Jenkins页面长链接汇总，终止图标化悬浮提示，去掉建MR按钮角标与重复toast emoji
+
 ## git-panel v2.0.16 (2026-12-24)
 - 还原关闭MR面板自动收起终态Jenkins记录的逻辑至v2.0.14行为，保留终止构建按钮持续loading
 
