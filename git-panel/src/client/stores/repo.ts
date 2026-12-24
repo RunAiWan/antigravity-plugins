@@ -28,6 +28,8 @@ export const repoStore = reactive({
   showWtConflictBox: false,
   pendingCommitMsg: '',
   pendingSubCommitMsg: {} as Record<string, string>,
+  commitDraftByWs: {} as Record<string, string>,
+  autoStageAllByWs: {} as Record<string, boolean>,
   showMrPanel: false,
   showAiSettings: false,
   showTaskSourceModal: false,

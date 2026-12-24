@@ -7,7 +7,7 @@ import { aiStore, selectAiModel, testSelectedAiModel } from '@/stores/ai';
 import { openFileCompare } from '@/stores/compare';
 import { markEnvsResolvedInMrPanel } from '@/stores/mr';
 import { showToast } from '@/stores/toast';
-import { extBadgeInfo, samePath } from '@/utils/path';
+import { extBadgeInfo, normalizeWsPath, samePath } from '@/utils/path';
 
 const props = defineProps<{
   repoData?: any;
@@ -19,9 +19,22 @@ const activeRepo = computed(() => props.repoData ?? repoStore.repo);
 const activeWorkspace = computed(() => props.workspace || activeRepo.value?.repoRoot || activeRepo.value?.path || '');
 const pendingDiscardKey = (file: string) => (props.isSubmodule ? `${activeWorkspace.value}:${file}` : file);
 
-const commitMsg = ref('');
+const draftKey = computed(() => normalizeWsPath(activeWorkspace.value) || '__default__');
+const commitMsg = computed<string>({
+  get: () => repoStore.commitDraftByWs[draftKey.value] ?? '',
+  set: (val) => {
+    const k = draftKey.value;
+    if (val) repoStore.commitDraftByWs[k] = val;
+    else delete repoStore.commitDraftByWs[k];
+  },
+});
 const commitInputRef = ref<HTMLTextAreaElement | null>(null);
-const autoStageAll = ref(false);
+const autoStageAll = computed<boolean>({
+  get: () => Boolean(repoStore.autoStageAllByWs[draftKey.value]),
+  set: (val) => {
+    repoStore.autoStageAllByWs[draftKey.value] = Boolean(val);
+  },
+});
 const collapsedGroups = reactive<Record<string, boolean>>({});
 
 function autoResizeCommitInput(): void {
@@ -212,11 +225,12 @@ async function confirmDiscardFile(item: FileChangeItem): Promise<void> {
 async function handleGenerateMsg(): Promise<void> {
   const ws = activeWorkspace.value;
   if (!ws || aiStore.generatingMsg) return;
+  const targetDraftKey = normalizeWsPath(ws) || '__default__';
   aiStore.generatingMsg = true;
   try {
     const res = await apiPost('/api/gen-msg', { workspace: ws });
     if (res.ok && res.message) {
-      commitMsg.value = res.message;
+      repoStore.commitDraftByWs[targetDraftKey] = res.message;
       await nextTick();
       autoResizeCommitInput();
       commitInputRef.value?.focus();
