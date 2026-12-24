@@ -7844,15 +7844,15 @@ function registerBranchRoutes(app2) {
       if (branch) {
         const ok = await fetchRemoteBranch(repoRoot, branch);
         if (!ok) return { ok: false, error: `无效的远程分支名: ${branch}` };
-        let message = `已拉取最新 ${branch}`;
+        let message = `已拉取 ${branch}`;
         if (localBranch) {
           const ff = await fastForwardLocalBranch(repoRoot, branch, localBranch);
           if (ff) {
-            message = `已更新本地分支 ${localBranch} 至最新 ${branch}`;
+            message = `已更新本地 ${localBranch}`;
           } else {
             const curRes = await runGit(repoRoot, ["branch", "--show-current"]).catch(() => ({ stdout: "" }));
             if (localBranch !== curRes.stdout.trim()) {
-              message = `已拉取最新 ${branch}（本地 ${localBranch} 有未推送提交，未快进）`;
+              message = `已拉取 ${branch}（本地 ${localBranch} 有未推送提交，未快进）`;
             }
           }
         }
@@ -8068,50 +8068,41 @@ function registerBranchRoutes(app2) {
         const localBranch = String(data.localBranch || "").trim();
         if (localBranch && localBranch !== curBefore) {
           const ff = await fastForwardLocalBranch(repoRoot, branch, localBranch);
-          localNote = ff ? `；本地 ${localBranch} 已同步至 ${branch}` : `；本地 ${localBranch} 有未推送提交，未同步`;
+          localNote = ff ? `，已同步本地 ${localBranch}` : `（本地 ${localBranch} 有未推送提交，未同步）`;
         }
       }
-      const pullPrefix = fetchFirst ? `已拉取 ${branch}，` : "";
       let mergeRes;
       try {
         mergeRes = await runGit(repoRoot, ["merge", "--no-edit", branch], 6e4);
       } catch (mergeErr) {
         const midState = await getRepoState(repoRoot).catch(() => null);
-        const curName = midState?.currentBranch || curBefore || "当前分支";
         if (midState?.isMerging) {
-          return { ok: false, error: `${pullPrefix}合并 ${branch} 到 ${curName} 存在冲突，请解决后提交${localNote}`, state: midState };
+          return { ok: false, error: `合并 ${branch} 存在冲突，请解决后提交${localNote}`, state: midState };
         }
         return { ok: false, error: String(mergeErr?.message || `合并 ${branch} 失败`) + localNote, state: midState };
       }
       let state = await getRepoState(repoRoot);
-      const cur = state.currentBranch || curBefore || "当前分支";
       const noChange = /Already up-to-date|Already up to date/i.test(mergeRes.stdout || "");
       let isMergeCommit = false;
       if (!noChange && !state.isMerging) {
         isMergeCommit = await runGit(repoRoot, ["rev-parse", "--verify", "-q", "HEAD^2"]).then(() => true).catch(() => false);
       }
       const mergeDesc = isMergeCommit ? "合并" : "快进合并";
-      let head;
-      if (noChange) {
-        head = fetchFirst ? `已拉取 ${branch}，${cur} 已是最新` : `${cur} 已是最新（${branch} 无新增提交）`;
-      } else {
-        head = fetchFirst ? `已拉取 ${branch}，${mergeDesc}到 ${cur}` : `已${mergeDesc} ${branch} 到 ${cur}`;
-      }
+      const head = noChange ? "已是最新" : `已${mergeDesc} ${branch}`;
       if (autoPush && !state.isMerging && !state.detached) {
         const { needsPublish, args } = resolvePushArgs(state);
         if (needsPublish || state.ahead > 0) {
           try {
             await runGit(repoRoot, args, 6e4);
             state = await getRepoState(repoRoot);
-            const pushedMsg = needsPublish ? `，并发布新远端分支 origin/${cur}` : `，已推送 origin/${cur}`;
-            return { ok: true, message: head + pushedMsg + localNote, state };
+            const pushedMsg = needsPublish ? "并发布" : "并推送";
+            return { ok: true, message: `${head}${pushedMsg}${localNote}`, state };
           } catch (pushErr) {
-            return { ok: false, error: `${head}，但自动推送失败：${pushErr.message}${localNote}`, state };
+            return { ok: false, error: `${head}，自动推送失败：${pushErr.message}${localNote}`, state };
           }
         }
       }
-      const skipPush = autoPush && !noChange && !state.isMerging && !state.detached && state.ahead === 0;
-      return { ok: true, message: head + (skipPush ? "；与上游一致，未推送" : "") + localNote, state };
+      return { ok: true, message: `${head}${localNote}`, state };
     } catch (err) {
       const state = await getRepoState(repoRoot).catch(() => null);
       return { ok: false, error: err.message, state };

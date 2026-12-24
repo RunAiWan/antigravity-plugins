@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## git-panel v2.0.20 (2026-12-24)
+- 简化分支拉取与合并提示文案
+
 ## git-panel v2.0.19 (2026-12-24)
 - 解冲突自动合并对齐MR脚本改为优先直走glab CLI并补齐Windows注册表Path读取，避免invalid_token掩盖真实原因
 
