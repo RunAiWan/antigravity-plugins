@@ -7,7 +7,7 @@ import { join as join16 } from "node:path";
 import { SidecarApp, Response } from "sidecar_sdk";
 
 // src/server/platform/runtime.ts
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join, resolve, toNamespacedPath } from "node:path";
 import { homedir } from "node:os";
@@ -70,8 +70,50 @@ function findExecutableInPath(names = []) {
   }
   return "";
 }
+var cachedWinRegPath = { ts: 0, value: "" };
+function expandWindowsEnvVars(rawPath) {
+  const envEntries = Object.entries(process.env);
+  return String(rawPath || "").replace(/%([^%]+)%/g, (full, name) => {
+    const lower = String(name).toLowerCase();
+    const hit = envEntries.find(([k]) => k.toLowerCase() === lower);
+    return hit && hit[1] ? hit[1] : full;
+  });
+}
+function readWindowsRegistryPath() {
+  if (process.platform !== "win32") return [];
+  const now = Date.now();
+  if (cachedWinRegPath.ts && now - cachedWinRegPath.ts < 6e4) {
+    return cachedWinRegPath.value ? cachedWinRegPath.value.split(";").filter(Boolean) : [];
+  }
+  const keys = [
+    "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
+    "HKCU\\Environment"
+  ];
+  const parts = [];
+  for (const key of keys) {
+    try {
+      const out = execFileSync("reg.exe", ["query", key, "/v", "Path"], {
+        encoding: "utf-8",
+        timeout: 2500,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "ignore"]
+      });
+      const m = String(out || "").match(/\bPath\s+REG_(?:EXPAND_)?SZ\s+([^\r\n]+)/i);
+      if (m && m[1]?.trim()) {
+        for (const seg of expandWindowsEnvVars(m[1].trim()).split(";")) {
+          const clean = seg.trim();
+          if (clean) parts.push(clean);
+        }
+      }
+    } catch {
+    }
+  }
+  cachedWinRegPath = { ts: now, value: parts.join(";") };
+  return parts;
+}
 function buildExtraPath() {
   const home = homedir();
+  const winRegEntries = process.platform === "win32" ? readWindowsRegistryPath() : [];
   const entries = process.platform === "win32" ? [
     join(home, ".local", "bin"),
     join(home, "scoop", "shims"),
@@ -83,9 +125,21 @@ function buildExtraPath() {
     process.env.ProgramFiles ? join(process.env.ProgramFiles, "GitLab CLI") : "",
     process.env["ProgramFiles(x86)"] ? join(process.env["ProgramFiles(x86)"], "glab") : "",
     process.env["ProgramFiles(x86)"] ? join(process.env["ProgramFiles(x86)"], "GitLab CLI") : "",
-    process.env.ProgramData ? join(process.env.ProgramData, "chocolatey", "bin") : ""
+    process.env.ProgramData ? join(process.env.ProgramData, "chocolatey", "bin") : "",
+    ...winRegEntries
   ] : ["/opt/homebrew/bin", "/usr/local/bin", join(home, ".local", "bin")];
-  return [...entries, process.env.PATH || ""].filter(Boolean).join(delimiter);
+  const sep5 = process.platform === "win32" ? ";" : delimiter;
+  const seen = /* @__PURE__ */ new Set();
+  const merged = [];
+  for (const raw of [...entries, ...(process.env.PATH || "").split(sep5)]) {
+    const clean = String(raw || "").trim();
+    if (!clean) continue;
+    const key = process.platform === "win32" ? clean.toLowerCase() : clean;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(clean);
+  }
+  return merged.join(sep5);
 }
 function findGlabBin() {
   if (process.platform !== "win32") {
@@ -334,7 +388,7 @@ import { basename as basename3, dirname as dirname4, isAbsolute as isAbsolute2, 
 import { pathToFileURL as pathToFileURL2 } from "node:url";
 
 // src/server/gitlab/index.ts
-import { execFile as execFile2, execFileSync, spawn as spawn2 } from "node:child_process";
+import { execFile as execFile2, execFileSync as execFileSync2, spawn as spawn2 } from "node:child_process";
 import { existsSync as existsSync2, readFileSync as readFileSync2 } from "node:fs";
 import { basename, dirname as dirname2, isAbsolute, join as join2, resolve as resolve2 } from "node:path";
 import { homedir as homedir2 } from "node:os";
@@ -422,7 +476,7 @@ function readWindowsRegistryGitLabToken() {
   for (const key of keys) {
     for (const varName of varNames) {
       try {
-        const out = execFileSync("reg.exe", ["query", key, "/v", varName], {
+        const out = execFileSync2("reg.exe", ["query", key, "/v", varName], {
           encoding: "utf-8",
           timeout: 2500,
           windowsHide: true,
@@ -772,6 +826,30 @@ async function tryAutoCreateAndMergeGitLabApi(wtPath, tempBranch, targetEnv, tit
     return { created: false, merged: false, mrUrl: "", mrIid: "", error: String(err?.message || "") };
   }
 }
+function formatGlabError(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const msgMatch = s.match(/\{message:\s*\[?([^\]}]+)\]?\}/i);
+  if (msgMatch && msgMatch[1]) {
+    return msgMatch[1].replace(/['"]/g, "").trim();
+  }
+  const lines = s.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("Creating merge request") && !l.startsWith("Failed to create merge request") && !l.startsWith("Run the command again") && l !== "ERROR");
+  return lines.join(" ") || s;
+}
+function isGlabUnavailableResult(res) {
+  if (res.code === "ENOENT") return true;
+  return /ENOENT|not recognized as an internal or external command|command not found|cannot find the file/i.test(res.output || "");
+}
+function isGlabTokenErrorText(text) {
+  return /\b401\b|invalid_token|token is expired|401 unauthorized|not logged in|glab auth login|no token provided|oauth2/i.test(text || "");
+}
+function isGlabForbiddenErrorText(text) {
+  if (isGlabTokenErrorText(text)) return false;
+  return /\b403\b|403 forbidden|you are not allowed to|insufficient_scope/i.test(text || "");
+}
+function isGlabConflictErrorText(text) {
+  return /conflict|Merge conflicts exist|cannot be merged due to conflict|resolve the conflict/i.test(text || "");
+}
 async function runGlab(cwd, args, timeoutMs = 3e4, opts = {}) {
   const bin = findGlabBin();
   const env = { ...process.env, PATH: buildExtraPath() };
@@ -789,7 +867,8 @@ async function runGlab(cwd, args, timeoutMs = 3e4, opts = {}) {
         stdout: String(stdout || ""),
         stderr: String(stderr || ""),
         output: `${stdout || ""}
-${stderr || ""}`.trim() || (err ? String(err.message || "") : "")
+${stderr || ""}`.trim() || (err ? String(err.message || "") : ""),
+        code: err?.code
       });
     };
     if (process.platform === "win32" && /\.(cmd|bat)$/i.test(bin)) {
@@ -806,118 +885,178 @@ ${stderr || ""}`.trim() || (err ? String(err.message || "") : "")
     execFile2(bin, args, { cwd, timeout: timeoutMs, windowsHide: true, env }, onDone);
   });
 }
-async function tryAutoCreateAndMergeGlabMr(wtPath, tempBranch, targetEnv, title) {
-  const apiRes = await tryAutoCreateAndMergeGitLabApi(wtPath, tempBranch, targetEnv, title).catch((e) => ({
+async function resolveConflictAutoMergeFlow(wtPath, tempBranch, targetEnv, title, deps) {
+  const sleep = deps.sleepFn || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const initialDelayMs = deps.initialDelayMs ?? 1500;
+  const maxRetries = deps.maxRetries ?? 7;
+  const glabCwd = await deps.resolveGlabCwdFn(wtPath);
+  let glabOpts = {};
+  let glabUnavailable = false;
+  let glabAuthFailed = false;
+  let glabCreated = false;
+  let mrUrl = "";
+  let mrIid = "";
+  let glabError = "";
+  const runGlabWithEnvRetry = async (args, timeoutMs) => {
+    let res = await deps.runGlabFn(glabCwd, args, timeoutMs, glabOpts);
+    if (!res.ok && !glabOpts.stripEnvToken && deps.hasEnvTokenFn() && isGlabTokenErrorText(res.output)) {
+      glabOpts = { stripEnvToken: true };
+      res = await deps.runGlabFn(glabCwd, args, timeoutMs, glabOpts);
+    }
+    return res;
+  };
+  const createArgs = [
+    "mr",
+    "create",
+    "--source-branch",
+    tempBranch,
+    "--target-branch",
+    targetEnv,
+    "--title",
+    title,
+    "--yes"
+  ];
+  const createRes = await runGlabWithEnvRetry(createArgs, 3e4);
+  if (createRes.ok) {
+    glabCreated = true;
+    const urlMatch = createRes.output.match(/https?:\/\/[^\s]+/);
+    const iidMatch = createRes.output.match(/\/merge_requests\/(\d+)/) || createRes.output.match(/!(\d+)/);
+    mrUrl = urlMatch ? urlMatch[0] : "";
+    mrIid = iidMatch ? iidMatch[1] : "";
+  } else if (/(?:Another open[\s\S]*merge request already exists|already exists for this source branch|已存在)/i.test(createRes.output)) {
+    glabCreated = true;
+    const iidMatch = createRes.output.match(/!(\d+)/) || createRes.output.match(/\/merge_requests\/(\d+)/);
+    mrIid = iidMatch ? iidMatch[1] : "";
+    const urlMatch = createRes.output.match(/https?:\/\/[^\s]+/);
+    mrUrl = urlMatch ? urlMatch[0] : "";
+  } else if (isGlabUnavailableResult(createRes)) {
+    glabUnavailable = true;
+    glabError = formatGlabError(createRes.output) || "未检测到 glab CLI";
+  } else if (isGlabTokenErrorText(createRes.output)) {
+    glabAuthFailed = true;
+    glabError = formatGlabError(createRes.output);
+  } else {
+    glabError = formatGlabError(createRes.output) || "glab 创建 MR 失败";
+    return {
+      created: false,
+      merged: false,
+      mrUrl,
+      mrIid,
+      isForbidden: isGlabForbiddenErrorText(createRes.output),
+      error: glabError
+    };
+  }
+  if (!glabUnavailable && !glabAuthFailed) {
+    if (!mrIid) {
+      const qUrl = `projects/:id/merge_requests?state=opened&source_branch=${encodeURIComponent(tempBranch)}&target_branch=${encodeURIComponent(targetEnv)}`;
+      const listRes = await runGlabWithEnvRetry(["api", qUrl], 15e3);
+      if (listRes.ok) {
+        try {
+          const arr = JSON.parse(listRes.stdout);
+          if (Array.isArray(arr) && arr[0]?.iid) {
+            mrIid = String(arr[0].iid);
+            if (!mrUrl && arr[0].web_url) mrUrl = String(arr[0].web_url);
+          }
+        } catch {
+        }
+      }
+    }
+    const mergeTarget = mrIid || tempBranch;
+    let lastMergeOut = "";
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      const delay = attempt === 0 ? initialDelayMs : Math.min(Math.round(initialDelayMs * Math.pow(1.6, attempt)), 8e3);
+      await sleep(delay);
+      if (attempt > 0 && mrIid) {
+        const detailRes = await runGlabWithEnvRetry(["api", `projects/:id/merge_requests/${mrIid}`], 15e3);
+        if (detailRes.ok) {
+          try {
+            const info = JSON.parse(detailRes.stdout);
+            if (!mrUrl && info.web_url) mrUrl = String(info.web_url);
+            if (info.state === "merged") {
+              return { created: true, merged: true, mrUrl, mrIid, error: "" };
+            }
+            if (info.has_conflicts === true || info.merge_status === "cannot_be_merged" || info.detailed_merge_status === "conflict") {
+              return { created: true, merged: false, mrUrl, mrIid, isConflict: true, error: "GitLab 检测到分支存在新冲突" };
+            }
+          } catch {
+          }
+        }
+      }
+      let mergeRes = await runGlabWithEnvRetry(["mr", "merge", mergeTarget, "--yes", "--auto-merge=false"], 3e4);
+      if (!mergeRes.ok && /unknown flag|bad flag/i.test(mergeRes.output)) {
+        mergeRes = await runGlabWithEnvRetry(["mr", "merge", mergeTarget, "--yes"], 3e4);
+      }
+      if (mergeRes.ok) {
+        return { created: true, merged: true, mrUrl, mrIid, error: "" };
+      }
+      lastMergeOut = mergeRes.output || "";
+      if (isGlabConflictErrorText(lastMergeOut)) {
+        return { created: true, merged: false, mrUrl, mrIid, isConflict: true, error: "GitLab 检测到分支存在新冲突" };
+      }
+      const isAsyncChecking = /\b(422|405|406|409)\b|cannot be merged|checking|unchecked|preparing|not mergeable yet/i.test(lastMergeOut);
+      if (!isAsyncChecking) {
+        if (isGlabTokenErrorText(lastMergeOut)) {
+          glabAuthFailed = true;
+          glabError = formatGlabError(lastMergeOut);
+        }
+        break;
+      }
+    }
+    if (mrIid) {
+      const finalRes = await runGlabWithEnvRetry(["api", `projects/:id/merge_requests/${mrIid}`], 15e3);
+      if (finalRes.ok) {
+        try {
+          const info = JSON.parse(finalRes.stdout);
+          if (info.state === "merged") {
+            return { created: true, merged: true, mrUrl: info.web_url || mrUrl, mrIid, error: "" };
+          }
+        } catch {
+        }
+      }
+    }
+    if (!glabAuthFailed) {
+      return {
+        created: glabCreated,
+        merged: false,
+        mrUrl,
+        mrIid,
+        isForbidden: isGlabForbiddenErrorText(lastMergeOut),
+        error: formatGlabError(lastMergeOut) || "glab 自动合并未成功"
+      };
+    }
+  }
+  const apiRes = await deps.runApiFn(wtPath, tempBranch, targetEnv, title).catch((e) => ({
     created: false,
     merged: false,
     mrUrl: "",
     mrIid: "",
     error: String(e?.message || "")
   }));
-  if (apiRes.merged || apiRes.isConflict || apiRes.isForbidden && !apiRes.isUnauthorized) {
+  if (apiRes.merged || apiRes.isConflict) {
     return apiRes;
   }
-  const glabOpts = apiRes.envTokenInvalid ? { stripEnvToken: true } : apiRes.winRegToken ? { injectToken: apiRes.winRegToken } : {};
-  const worktrees = await getWorktreesState(wtPath).catch(() => []);
-  const glabCwd = worktrees[0]?.path && existsSync2(worktrees[0].path) ? worktrees[0].path : inferMainRepoFromWorktreePath(wtPath) || wtPath;
-  let mrUrl = apiRes.mrUrl || "";
-  let mrIid = apiRes.mrIid || "";
-  if (!mrIid) {
-    const createArgs = [
-      "mr",
-      "create",
-      "--source-branch",
-      tempBranch,
-      "--target-branch",
-      targetEnv,
-      "--title",
-      title,
-      "--yes"
-    ];
-    const createRes = await runGlab(glabCwd, createArgs, 3e4, glabOpts);
-    if (createRes.ok) {
-      const urlMatch = createRes.output.match(/https?:\/\/[^\s]+/);
-      const iidMatch = createRes.output.match(/\/merge_requests\/(\d+)/) || createRes.output.match(/!(\d+)/);
-      mrUrl = urlMatch ? urlMatch[0] : mrUrl;
-      mrIid = iidMatch ? iidMatch[1] : mrIid;
-    } else if (/(?:Another open[\s\S]*merge request already exists|already exists for this source branch|已存在)/i.test(createRes.output)) {
-      const iidMatch = createRes.output.match(/!(\d+)/) || createRes.output.match(/\/merge_requests\/(\d+)/);
-      mrIid = iidMatch ? iidMatch[1] : mrIid;
-      const urlMatch = createRes.output.match(/https?:\/\/[^\s]+/);
-      mrUrl = urlMatch ? urlMatch[0] : mrUrl;
-    } else {
-      return {
-        created: Boolean(apiRes.created),
-        merged: false,
-        mrUrl,
-        mrIid,
-        error: createRes.output || apiRes.error || "glab 执行失败"
-      };
-    }
-  }
-  if (!mrIid) {
-    const qUrl = `projects/:id/merge_requests?state=opened&source_branch=${encodeURIComponent(tempBranch)}&target_branch=${encodeURIComponent(targetEnv)}`;
-    const listRes = await runGlab(glabCwd, ["api", qUrl], 15e3, glabOpts);
-    if (listRes.ok) {
-      try {
-        const arr = JSON.parse(listRes.stdout);
-        if (Array.isArray(arr) && arr[0]?.iid) {
-          mrIid = String(arr[0].iid);
-          if (!mrUrl && arr[0].web_url) mrUrl = String(arr[0].web_url);
-        }
-      } catch {
-      }
-    }
-  }
-  const mergeTarget = mrIid || tempBranch;
-  const initialDelayMs = 1500;
-  const maxRetries = 7;
-  let lastErr = "";
-  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-    const delay = attempt === 0 ? initialDelayMs : Math.min(Math.round(initialDelayMs * Math.pow(1.6, attempt)), 8e3);
-    await new Promise((r) => setTimeout(r, delay));
-    if (attempt > 0 && mrIid) {
-      const detailRes = await runGlab(glabCwd, ["api", `projects/:id/merge_requests/${mrIid}`], 15e3, glabOpts);
-      if (detailRes.ok) {
-        try {
-          const info = JSON.parse(detailRes.stdout);
-          if (!mrUrl && info.web_url) mrUrl = info.web_url;
-          if (info.state === "merged") {
-            return { created: true, merged: true, mrUrl, mrIid, error: "" };
-          }
-          if (info.has_conflicts === true || info.merge_status === "cannot_be_merged" || info.detailed_merge_status === "conflict") {
-            return { created: true, merged: false, mrUrl, mrIid, isConflict: true, error: "GitLab 检测到分支存在新冲突" };
-          }
-        } catch {
-        }
-      }
-    }
-    let mergeRes = await runGlab(glabCwd, ["mr", "merge", mergeTarget, "--yes", "--auto-merge=false"], 3e4, glabOpts);
-    if (!mergeRes.ok && /unknown flag|bad flag/i.test(mergeRes.output)) {
-      mergeRes = await runGlab(glabCwd, ["mr", "merge", mergeTarget, "--yes"], 3e4, glabOpts);
-    }
-    if (mergeRes.ok) {
-      return { created: true, merged: true, mrUrl, mrIid, error: "" };
-    }
-    lastErr = mergeRes.output || "";
-    const isAsyncChecking = /\b(422|405|406|409)\b|cannot be merged|checking|unchecked|preparing|not mergeable yet/i.test(mergeRes.output);
-    if (!isAsyncChecking) {
-      break;
-    }
-  }
-  if (mrIid) {
-    const finalRes = await runGlab(glabCwd, ["api", `projects/:id/merge_requests/${mrIid}`], 15e3, glabOpts);
-    if (finalRes.ok) {
-      try {
-        const info = JSON.parse(finalRes.stdout);
-        if (info.state === "merged") {
-          return { created: true, merged: true, mrUrl: info.web_url || mrUrl, mrIid, error: "" };
-        }
-      } catch {
-      }
-    }
-  }
-  return { created: true, merged: false, mrUrl, mrIid, error: lastErr || apiRes.error };
+  return {
+    created: Boolean(glabCreated || apiRes.created),
+    merged: false,
+    mrUrl: mrUrl || apiRes.mrUrl || "",
+    mrIid: mrIid || apiRes.mrIid || "",
+    isForbidden: Boolean(apiRes.isForbidden && !apiRes.isUnauthorized),
+    // 优先透传 glab 真实报错，避免被 REST API 的 bare invalid_token 掩盖
+    error: !glabUnavailable && glabError ? glabError : apiRes.error || glabError || "自动创建/合并 MR 失败"
+  };
+}
+async function tryAutoCreateAndMergeGlabMr(wtPath, tempBranch, targetEnv, title) {
+  return resolveConflictAutoMergeFlow(wtPath, tempBranch, targetEnv, title, {
+    runGlabFn: runGlab,
+    runApiFn: tryAutoCreateAndMergeGitLabApi,
+    resolveGlabCwdFn: async (p) => {
+      const worktrees = await getWorktreesState(p).catch(() => []);
+      return worktrees[0]?.path && existsSync2(worktrees[0].path) ? worktrees[0].path : inferMainRepoFromWorktreePath(p) || p;
+    },
+    hasEnvTokenFn: () => Boolean(
+      String(process.env.GITLAB_TOKEN || process.env.GL_TOKEN || process.env.GITLAB_PRIVATE_TOKEN || "").trim()
+    )
+  });
 }
 async function syncConflictWorktreeWithRemote(wtPath, targetEnv) {
   await fetchRemoteBranch(wtPath, `origin/${targetEnv}`).catch(

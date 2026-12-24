@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## git-panel v2.0.19 (2026-12-24)
+- 解冲突自动合并对齐MR脚本改为优先直走glab CLI并补齐Windows注册表Path读取，避免invalid_token掩盖真实原因
+
 ## git-panel v2.0.18 (2026-12-24)
 - Jenkins构建卡片改为一行并排显示，彩色转圈移入卡片内部
 

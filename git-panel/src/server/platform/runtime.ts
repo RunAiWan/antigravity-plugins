@@ -1,4 +1,4 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join, resolve, toNamespacedPath } from 'node:path';
 import { homedir } from 'node:os';
@@ -70,8 +70,52 @@ export function findExecutableInPath(names = []) {
   return '';
 }
 
+let cachedWinRegPath = { ts: 0, value: '' };
+
+function expandWindowsEnvVars(rawPath: string): string {
+  const envEntries = Object.entries(process.env);
+  return String(rawPath || '').replace(/%([^%]+)%/g, (full, name) => {
+    const lower = String(name).toLowerCase();
+    const hit = envEntries.find(([k]) => k.toLowerCase() === lower);
+    return (hit && hit[1]) ? hit[1] : full;
+  });
+}
+
+export function readWindowsRegistryPath(): string[] {
+  if (process.platform !== 'win32') return [];
+  const now = Date.now();
+  if (cachedWinRegPath.ts && now - cachedWinRegPath.ts < 60000) {
+    return cachedWinRegPath.value ? cachedWinRegPath.value.split(';').filter(Boolean) : [];
+  }
+  const keys = [
+    'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment',
+    'HKCU\\Environment',
+  ];
+  const parts: string[] = [];
+  for (const key of keys) {
+    try {
+      const out = execFileSync('reg.exe', ['query', key, '/v', 'Path'], {
+        encoding: 'utf-8',
+        timeout: 2500,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      const m = String(out || '').match(/\bPath\s+REG_(?:EXPAND_)?SZ\s+([^\r\n]+)/i);
+      if (m && m[1]?.trim()) {
+        for (const seg of expandWindowsEnvVars(m[1].trim()).split(';')) {
+          const clean = seg.trim();
+          if (clean) parts.push(clean);
+        }
+      }
+    } catch {}
+  }
+  cachedWinRegPath = { ts: now, value: parts.join(';') };
+  return parts;
+}
+
 export function buildExtraPath() {
   const home = homedir();
+  const winRegEntries = process.platform === 'win32' ? readWindowsRegistryPath() : [];
   const entries = process.platform === 'win32'
     ? [
         join(home, '.local', 'bin'),
@@ -85,9 +129,21 @@ export function buildExtraPath() {
         process.env['ProgramFiles(x86)'] ? join(process.env['ProgramFiles(x86)'], 'glab') : '',
         process.env['ProgramFiles(x86)'] ? join(process.env['ProgramFiles(x86)'], 'GitLab CLI') : '',
         process.env.ProgramData ? join(process.env.ProgramData, 'chocolatey', 'bin') : '',
+        ...winRegEntries,
       ]
     : ['/opt/homebrew/bin', '/usr/local/bin', join(home, '.local', 'bin')];
-  return [...entries, process.env.PATH || ''].filter(Boolean).join(delimiter);
+  const sep = process.platform === 'win32' ? ';' : delimiter;
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const raw of [...entries, ...(process.env.PATH || '').split(sep)]) {
+    const clean = String(raw || '').trim();
+    if (!clean) continue;
+    const key = process.platform === 'win32' ? clean.toLowerCase() : clean;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(clean);
+  }
+  return merged.join(sep);
 }
 
 export function findGlabBin() {
