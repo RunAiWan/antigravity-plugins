@@ -1148,7 +1148,13 @@
         try {
           const res = await apiPost('/api/plugin/apply-update', {});
           if (res?.ok && res.updated) {
-            showToast(res.message || `已更新至 v${latestVer}，请重启 Antigravity 生效`);
+            if (res.hotReload) {
+              btn.textContent = '重载中…';
+              showToast(res.message || `已更新至 v${latestVer}，正在自动刷新界面…`);
+              setTimeout(() => window.location.reload(), 550);
+              return;
+            }
+            showToast(res.message || `已更新至 v${latestVer}，请重开终端面板或重启 Antigravity 生效`);
             btn.classList.remove('show');
           } else if (res?.command) {
             try { await navigator.clipboard?.writeText(res.command); } catch {}

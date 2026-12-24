@@ -696,32 +696,35 @@ function readLocalPluginVersion() {
 }
 
 async function fetchRemoteReleaseInfo(pluginDir) {
-  const headers = { 'User-Agent': 'antigravity-plugins', Accept: 'application/vnd.github+json' };
+  const rawHeaders = { 'User-Agent': 'antigravity-plugins', 'Cache-Control': 'no-cache' };
+  const apiHeaders = { 'User-Agent': 'antigravity-plugins', Accept: 'application/vnd.github+json' };
   try {
-    const res = await fetch('https://api.github.com/repos/RunAiWan/antigravity-plugins/releases/latest', {
-      headers,
-      signal: AbortSignal.timeout(5000),
-    });
-    if (res.ok) {
-      const json = await res.json();
-      const ver = String(json?.tag_name || '').replace(/^v/i, '').trim();
+    const rawRes = await fetch(
+      `https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/${pluginDir}/plugin.json?t=${Date.now()}`,
+      { headers: rawHeaders, signal: AbortSignal.timeout(5000) }
+    );
+    if (rawRes.ok) {
+      const json = await rawRes.json();
+      const ver = String(json?.version || '').trim();
       if (ver) {
         return {
           remoteVersion: ver,
-          releaseUrl: json?.html_url || 'https://github.com/RunAiWan/antigravity-plugins/releases',
-          notes: String(json?.body || '').slice(0, 600),
+          releaseUrl: 'https://github.com/RunAiWan/antigravity-plugins/releases',
+          notes: '',
         };
       }
     }
   } catch {}
   try {
-    const rawRes = await fetch(`https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/${pluginDir}/plugin.json`, {
-      headers: { 'User-Agent': 'antigravity-plugins' },
-      signal: AbortSignal.timeout(5000),
-    });
-    if (rawRes.ok) {
-      const json = await rawRes.json();
-      const ver = String(json?.version || '').trim();
+    const res = await fetch(
+      `https://api.github.com/repos/RunAiWan/antigravity-plugins/contents/${pluginDir}/plugin.json?ref=main`,
+      { headers: apiHeaders, signal: AbortSignal.timeout(5000) }
+    );
+    if (res.ok) {
+      const json = await res.json();
+      const content = json?.content ? Buffer.from(String(json.content).replace(/\s+/g, ''), 'base64').toString('utf8') : '';
+      const parsed = content ? JSON.parse(content) : null;
+      const ver = String(parsed?.version || '').trim();
       if (ver) {
         return {
           remoteVersion: ver,
@@ -741,7 +744,7 @@ app.api('/api/plugin/check-update', async (data) => {
   if (!force && updateCheckMemCache && now - updateCheckMemCache.at < UPDATE_CACHE_TTL_MS) {
     return { ...updateCheckMemCache.data, localVersion, hasUpdate: compareSemver(updateCheckMemCache.data.remoteVersion, localVersion) > 0 };
   }
-  const cachePath = join(homedir(), '.gemini', 'antigravity', 'cache', 'antigravity-plugins-update.json');
+  const cachePath = join(homedir(), '.gemini', 'antigravity', 'cache', 'antigravity-plugins-update-ghostty-terminal.json');
   if (!force && existsSync(cachePath)) {
     try {
       const cached = JSON.parse(readFileSync(cachePath, 'utf8'));
@@ -779,37 +782,49 @@ app.api('/api/plugin/check-update', async (data) => {
 
 app.api('/api/plugin/apply-update', async () => {
   const repoDir = join(homedir(), '.antigravity-plugins');
-  const winCmd = 'irm https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/update.js | node';
-  const unixCmd = 'curl -fsSL https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/update.js | node';
+  const winCmd = 'irm https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/install.ps1 | iex';
+  const unixCmd = 'curl -fsSL https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/install.sh | sh';
   const fallbackCmd = process.platform === 'win32' ? winCmd : unixCmd;
+  const runGitCmd = (gitArgs, timeout = 30000) => new Promise((resolvePromise, rejectPromise) => {
+    execFile('git', gitArgs, { timeout, windowsHide: true }, (err) => (err ? rejectPromise(err) : resolvePromise()));
+  });
   try {
-    await new Promise((resolvePromise, rejectPromise) => {
-      if (existsSync(join(repoDir, '.git'))) {
-        execFile('git', ['-C', repoDir, 'pull', '--ff-only'], { timeout: 30000, windowsHide: true }, (err) => {
-          if (err) rejectPromise(err);
-          else resolvePromise();
-        });
-      } else {
-        if (existsSync(repoDir)) {
-          try { rmSync(repoDir, { recursive: true, force: true }); } catch {}
-        }
-        execFile('git', ['clone', '--depth', '1', 'https://github.com/RunAiWan/antigravity-plugins.git', repoDir], { timeout: 45000, windowsHide: true }, (err) => {
-          if (err) rejectPromise(err);
-          else resolvePromise();
-        });
+    if (existsSync(join(repoDir, '.git'))) {
+      try {
+        await runGitCmd(['-C', repoDir, 'pull', '--ff-only'], 30000);
+      } catch {
+        await runGitCmd(['-C', repoDir, 'fetch', '--depth', '1', 'origin', 'main'], 35000);
+        await runGitCmd(['-C', repoDir, 'reset', '--hard', 'origin/main'], 15000);
       }
-    });
-    const destRoot = join(homedir(), '.gemini', 'config', 'plugins');
-    for (const dirName of ['git-branches', 'ghostty-terminal']) {
-      const src = join(repoDir, dirName);
-      const dest = join(destRoot, dirName);
-      if (existsSync(src) && existsSync(dest)) {
-        cpSync(src, dest, { recursive: true, force: true });
+    } else {
+      if (existsSync(repoDir)) {
+        try { rmSync(repoDir, { recursive: true, force: true }); } catch {}
       }
+      await runGitCmd(['clone', '--depth', '1', 'https://github.com/RunAiWan/antigravity-plugins.git', repoDir], 45000);
     }
+    const destRoot = join(homedir(), '.gemini', 'config', 'plugins');
+    const src = join(repoDir, 'ghostty-terminal');
+    const dest = join(destRoot, 'ghostty-terminal');
+    const mainMjsPath = join(dest, 'sidecars', 'ghostty_terminal', 'main.mjs');
+    const oldMainBuf = existsSync(mainMjsPath) ? readFileSync(mainMjsPath) : null;
+    if (existsSync(src) && existsSync(dest)) {
+      cpSync(src, dest, { recursive: true, force: true });
+    }
+    const newMainBuf = existsSync(mainMjsPath) ? readFileSync(mainMjsPath) : null;
+    const backendChanged = Boolean(
+      (oldMainBuf && !newMainBuf)
+      || (!oldMainBuf && newMainBuf)
+      || (oldMainBuf && newMainBuf && Buffer.compare(oldMainBuf, newMainBuf) !== 0)
+    );
     updateCheckMemCache = null;
+    const cachePath = join(homedir(), '.gemini', 'antigravity', 'cache', 'antigravity-plugins-update-ghostty-terminal.json');
+    try { rmSync(cachePath, { force: true }); } catch {}
     const newVer = readLocalPluginVersion();
-    return { ok: true, updated: true, version: newVer, message: `已更新至 v${newVer}，请重启 Antigravity 客户端生效` };
+    if (backendChanged) {
+      setTimeout(() => { try { process.exit(0); } catch {} }, 600);
+      return { ok: true, updated: true, restarting: true, hotReload: false, version: newVer, message: `已更新至 v${newVer} 并触发后台服务重载，请关闭再重开终端面板（或重启 Antigravity）生效` };
+    }
+    return { ok: true, updated: true, restarting: false, hotReload: true, version: newVer, message: `已更新至 v${newVer}，正在自动刷新界面…` };
   } catch (err) {
     return { ok: false, needExternalCmd: true, command: fallbackCmd, error: err?.message || '自动更新失败，已复制更新命令到剪贴板，请在外部终端执行' };
   }

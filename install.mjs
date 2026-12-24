@@ -5,7 +5,7 @@
  * 用法：
  *   node install.mjs              # 交互式选择要安装的插件（回车默认全部）
  *   node install.mjs --all        # 不询问，直接安装/更新全部插件
- *   node install.mjs --only=git-branches,ai-gateway-bridge   # 仅安装指定插件
+ *   node install.mjs --only=git-panel,ai-gateway-bridge      # 仅安装指定插件
  *   node install.mjs --skip=ghostty-terminal                 # 跳过指定插件
  *   node install.mjs --symlink    # 软链接/目录联接模式（部分客户端版本可能不识别软链）
  *   node install.mjs --uninstall  # 卸载插件（同样支持 --only / --skip / --all）
@@ -34,16 +34,36 @@ import { fileURLToPath } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const isWin = process.platform === 'win32';
 const args = new Set(process.argv.slice(2));
-const COPY_FILTER = (src) => !/(^|[\\/])(\.DS_Store|node_modules)(\/|$)|\.log$/i.test(src);
+const GIT_PANEL_DEV_ENTRIES = new Set([
+  'src', 'scripts', 'dist', '.vite', '.ai-tmp', '.git', '.gitignore',
+  'index.html', 'package.json', 'package-lock.json', 'README.md',
+  'tsconfig.json', 'tsconfig.server.json', 'vite.config.ts',
+]);
+const GIT_PANEL_DEV_ASSETS = new Set(['logo-dev.svg', 'webpack_worktree_preload.cjs', 'win_hide_preload.cjs']);
+const GIT_PANEL_SRC_ROOT = resolve(__dirname, 'git-panel');
+const COPY_FILTER = (src) => {
+  if (/(^|[\\/])(\.DS_Store|node_modules)(\/|$)|\.log$/i.test(src)) return false;
+  const normSrc = resolve(src);
+  if (normSrc.startsWith(`${GIT_PANEL_SRC_ROOT}${process.platform === 'win32' ? '\\' : '/'}`)) {
+    const rel = normSrc.slice(GIT_PANEL_SRC_ROOT.length + 1).replace(/\\/g, '/');
+    const top = rel.split('/')[0];
+    if (GIT_PANEL_DEV_ENTRIES.has(top)) return false;
+    if (top === 'assets' && rel.includes('/')) {
+      const assetFile = rel.slice('assets/'.length);
+      if (GIT_PANEL_DEV_ASSETS.has(assetFile)) return false;
+    }
+  }
+  return true;
+};
 const useSymlink = args.has('--symlink');
 const isUninstall = args.has('--uninstall');
 
 const PLUGINS = [
-  { dir: 'git-branches', title: 'Git 分支 & Worktree 管理', desc: '分支 / 工作树 / Diff / AI 提交说明 / 解冲突 / 一键建 MR' },
+  { dir: 'git-panel', title: 'GitFlow 工作台', desc: '分支 / 工作树 / Diff / AI 提交说明 / 解冲突 / 一键建 MR（Vue 3 + TS）' },
   { dir: 'ghostty-terminal', title: '悬浮终端面板', desc: '顶栏悬浮终端与多标签交互终端（macOS PTY / Windows ConPTY）' },
-  { dir: 'ai-gateway-bridge', title: 'AI 协议转换', desc: '将仅支持 Anthropic 的上游网关模型转为 OpenAI 协议接入 AGY / CC Switch' },
+  { dir: 'ai-gateway-bridge', title: 'AI 协议转换', desc: '将仅支持 Anthropic 的上游网关模型转为 GenAI / OpenAI 协议接入 AGY / CC Switch' },
 ];
-const PLUGIN_ID_RE = '(git[-_]branches|ghostty[-_]terminal|ai[-_]gateway[-_]bridge)';
+const PLUGIN_ID_RE = '(git[-_]panel|git[-_]branches|ghostty[-_]terminal|ai[-_]gateway[-_]bridge)';
 
 function readVersionAt(baseDir, dir) {
   try {
@@ -78,7 +98,7 @@ async function resolveSelection() {
     .toLowerCase();
   const SPLIT_RE = /[,\uFF0C\u3001;\uFF1B/\s+|]+/;
   const norm = (raw) => normalizeInput(raw).split(SPLIT_RE).filter(Boolean);
-  const aliasToDir = (s) => (s === 'gb' ? 'git-branches' : s === 'gt' ? 'ghostty-terminal' : (s === 'agb' || s === 'bridge') ? 'ai-gateway-bridge' : s);
+  const aliasToDir = (s) => ((s === 'gp' || s === 'gb' || s === 'git-branches') ? 'git-panel' : s === 'gt' ? 'ghostty-terminal' : (s === 'agb' || s === 'bridge') ? 'ai-gateway-bridge' : s);
   const known = new Set(PLUGINS.map(p => p.dir));
   const pick = (list) => {
     const hit = new Set(norm(list).map(aliasToDir));
@@ -586,7 +606,7 @@ if (needPython) {
   } else {
     console.log('⚠️  Python 3: 未检测到');
     console.log('   用途说明：仅「ghostty-terminal 侧边栏内嵌终端」需要用 Python 3 调用系统 ConPTY/PTY 桥接默认终端；');
-    console.log('             「git-branches 分支/Worktree 管理」「ai-gateway-bridge 协议转换」与 Antigravity 自带底部终端均不依赖 Python。');
+    console.log('             「git-panel GitFlow 工作台」「ai-gateway-bridge 协议转换」与 Antigravity 自带底部终端均不依赖 Python。');
     let shouldInstallPy = args.has('--with-python');
     if (!shouldInstallPy && process.stdin.isTTY) {
       const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -607,7 +627,7 @@ if (needPython) {
         }`
       );
     } else {
-      console.log('ℹ️  已跳过安装 Python 3（不影响 git-branches / ai-gateway-bridge 使用，后续需要内嵌终端时再安装即可）。');
+      console.log('ℹ️  已跳过安装 Python 3（不影响 git-panel / ai-gateway-bridge 使用，后续需要内嵌终端时再安装即可）。');
     }
   }
 } else {

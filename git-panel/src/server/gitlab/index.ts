@@ -1,0 +1,984 @@
+import { execFile, spawn } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { NO_HOOKS_ARGS, fetchRemoteBranch, inferMainRepoFromWorktreePath, runGit } from '../git/core.js';
+import { buildExtraPath, findGlabBin, killChildTree, WIN_HIDE_PRELOAD_PATH } from '../platform/runtime.js';
+import { getWorktreesState } from '../git/state.js';
+import { readWorktreeConflictMeta } from '../worktree/deps.js';
+
+export const PROTECTED_REMOTE_BRANCHES = new Set(['master', 'main', 'uat', 'test', 'demo', 'stage', 'pre_prod']);
+
+export function formatPushError(errMsg, targetBranch = '') {
+  const raw = String(errMsg || '');
+  if (/not allowed to push code to protected branches/i.test(raw)) {
+    const label = targetBranch ? `「${targetBranch}」` : '';
+    return `受保护分支${label}不允许当前账号直接推送，请推送到临时分支后在 GitLab 提 MR 合入`;
+  }
+  if (/fetch first|non-fast-forward|Updates were rejected/i.test(raw)) {
+    return '远端分支已有新提交（non-fast-forward），请先 Fetch / Pull 或基于最新远端重新合并后再推送';
+  }
+  return raw;
+}
+
+export function parseGitRemoteWebUrl(remoteUrl) {
+  const raw = String(remoteUrl || '').trim();
+  if (!raw) return '';
+  if (/^https?:\/\//i.test(raw)) {
+    return raw.replace(/\.git$/i, '').replace(/\/+$/, '');
+  }
+  const sshMatch = raw.match(/^git@([^:]+):(.+?)(?:\.git)?$/i);
+  if (sshMatch) {
+    return `https://${sshMatch[1]}/${sshMatch[2].replace(/\/+$/, '')}`;
+  }
+  const sshProtoMatch = raw.match(/^ssh:\/\/git@([^/]+)\/(.+?)(?:\.git)?$/i);
+  if (sshProtoMatch) {
+    return `https://${sshProtoMatch[1]}/${sshProtoMatch[2].replace(/\/+$/, '')}`;
+  }
+  return '';
+}
+
+export async function buildGitLabMrNewUrl(repoRoot, sourceBranch, targetBranch) {
+  try {
+    const { stdout } = await runGit(repoRoot, ['remote', 'get-url', 'origin']);
+    const webBase = parseGitRemoteWebUrl(stdout);
+    if (!webBase) return '';
+    const params = new URLSearchParams();
+    params.set('merge_request[source_branch]', sourceBranch);
+    if (targetBranch) params.set('merge_request[target_branch]', targetBranch);
+    return `${webBase}/-/merge_requests/new?${params.toString()}`;
+  } catch {
+    return '';
+  }
+}
+
+export function parseGitLabRemoteInfo(remoteUrl) {
+  const raw = String(remoteUrl || '').trim();
+  if (!raw) return null;
+  let protocol = 'https';
+  let host = '';
+  let projectPath = '';
+  const httpM = raw.match(/^(https?):\/\/(?:[^@/\s]+@)?([^/\s]+)\/(.+?)(?:\.git)?\/?$/i);
+  if (httpM) {
+    protocol = httpM[1].toLowerCase();
+    host = httpM[2];
+    projectPath = httpM[3].replace(/\/+$/, '');
+  } else {
+    const sshM = raw.match(/^git@([^:]+):(.+?)(?:\.git)?\/?$/i);
+    if (sshM) {
+      host = sshM[1];
+      projectPath = sshM[2].replace(/\/+$/, '');
+    } else {
+      const sshProtoM = raw.match(/^ssh:\/\/git@([^/]+)\/(.+?)(?:\.git)?\/?$/i);
+      if (sshProtoM) {
+        host = sshProtoM[1].replace(/:\d+$/, '');
+        projectPath = sshProtoM[2].replace(/\/+$/, '');
+      }
+    }
+  }
+  if (!host || !projectPath) return null;
+  return { protocol, host, projectPath };
+}
+
+export function readGlabHostAuth(targetHost) {
+  const envToken = String(process.env.GITLAB_TOKEN || process.env.GL_TOKEN || process.env.GITLAB_PRIVATE_TOKEN || '').trim();
+  const home = homedir();
+  const cfgCandidates = [
+    process.env.GLAB_CONFIG_DIR ? join(process.env.GLAB_CONFIG_DIR, 'config.yml') : '',
+    process.env.APPDATA ? join(process.env.APPDATA, 'glab-cli', 'config.yml') : '',
+    process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'glab-cli', 'config.yml') : '',
+    process.env.XDG_CONFIG_HOME ? join(process.env.XDG_CONFIG_HOME, 'glab-cli', 'config.yml') : '',
+    join(home, '.config', 'glab-cli', 'config.yml'),
+  ].filter(Boolean);
+
+  const normHost = String(targetHost || '').toLowerCase();
+  const hostNoPort = normHost.replace(/:\d+$/, '');
+  for (const cfgPath of cfgCandidates) {
+    try {
+      if (!existsSync(cfgPath)) continue;
+      const raw = readFileSync(cfgPath, 'utf-8');
+      const lines = raw.split(/\r?\n/);
+      let inHosts = false;
+      let hostIndent = -1;
+      let curHost = '';
+      let matched = null;
+      let firstEntry = null;
+      const entries = {};
+      for (const line of lines) {
+        if (/^hosts:\s*(?:#.*)?$/.test(line)) { inHosts = true; hostIndent = -1; continue; }
+        if (!inHosts) continue;
+        if (!line.trim() || /^\s*#/.test(line)) continue;
+        const indentMatch = line.match(/^([ \t]+)/);
+        if (!indentMatch) { inHosts = false; curHost = ''; continue; }
+        const indentLen = indentMatch[1].replace(/\t/g, '  ').length;
+        if (hostIndent < 0) hostIndent = indentLen;
+        if (indentLen <= hostIndent) {
+          const hm = line.trim().match(/^([^:\s][^]*?):\s*(?:#.*)?$/);
+          if (hm) {
+            curHost = hm[1].trim().replace(/^['"]|['"]$/g, '');
+            entries[curHost] = entries[curHost] || { host: curHost, token: '', apiProtocol: '', apiHost: '' };
+            if (!firstEntry) firstEntry = entries[curHost];
+          }
+          continue;
+        }
+        if (!curHost) continue;
+        const kv = line.trim().match(/^([a-zA-Z0-9_]+):\s*(.*)$/);
+        if (!kv) continue;
+        const k = kv[1];
+        const v = kv[2].replace(/\s+#.*$/, '').trim().replace(/^['"]|['"]$/g, '');
+        if (k === 'token' && v) entries[curHost].token = v;
+        else if (k === 'api_protocol' && v) entries[curHost].apiProtocol = v;
+        else if (k === 'api_host' && v) entries[curHost].apiHost = v;
+      }
+      for (const [h, info] of Object.entries(entries)) {
+        const lh = h.toLowerCase();
+        if (lh === normHost || lh === hostNoPort || lh.replace(/:\d+$/, '') === hostNoPort) {
+          matched = info;
+          break;
+        }
+      }
+      const nonEmptyEntries = Object.values(entries).filter((e: any) => e.token) as any[];
+      const picked = (matched && (matched.token || envToken))
+        ? matched
+        : (nonEmptyEntries.length === 1 ? nonEmptyEntries[0] : (Object.keys(entries).length === 1 ? firstEntry : null));
+      if (picked && (picked.token || envToken)) {
+        return {
+          token: envToken || picked.token,
+          apiProtocol: picked.apiProtocol || '',
+          apiHost: picked.apiHost || picked.host || '',
+        };
+      }
+    } catch {}
+  }
+  if (envToken) return { token: envToken, apiProtocol: '', apiHost: '' };
+  return null;
+}
+
+export async function closeGitLabMrsByUrls(
+  repoPath: string,
+  urls: string[],
+): Promise<{ ok: boolean; closed: string[]; failed: Array<{ url: string; error: string }> }> {
+  const list = [...new Set((urls || []).map((u) => String(u || '').trim()).filter(Boolean))];
+  const closed: string[] = [];
+  const failed: Array<{ url: string; error: string }> = [];
+  if (!list.length) return { ok: true, closed, failed };
+
+  let remote: any = null;
+  let auth: any = null;
+  try {
+    const { stdout } = await runGit(repoPath, ['remote', 'get-url', 'origin']);
+    remote = parseGitLabRemoteInfo(stdout);
+    if (remote?.host) auth = readGlabHostAuth(remote.host);
+  } catch {}
+
+  for (const url of list) {
+    const m = url.match(/\/([^/\s]+\/[^/\s]+?)\/-\/merge_requests\/(\d+)/) || url.match(/\/merge_requests\/(\d+)/);
+    const iid = m ? (m[2] || m[1]) : '';
+    const projectPath = (m && m[2]) ? m[1] : (remote?.projectPath || '');
+    if (!iid) {
+      failed.push({ url, error: '无法解析 MR 编号' });
+      continue;
+    }
+
+    let done = false;
+    let errMsg = '';
+    if (auth?.token && projectPath) {
+      try {
+        const uObj = new URL(url);
+        const proto = auth.apiProtocol || uObj.protocol.replace(':', '') || remote?.protocol || 'https';
+        const host = auth.apiHost || uObj.host || remote?.host;
+        const apiUrl = `${proto}://${host}/api/v4/projects/${encodeURIComponent(projectPath)}/merge_requests/${iid}`;
+        const resp = await fetch(apiUrl, {
+          method: 'PUT',
+          headers: {
+            'PRIVATE-TOKEN': auth.token,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({ state_event: 'close' }),
+        });
+        if (resp.ok) {
+          done = true;
+        } else {
+          errMsg = `HTTP ${resp.status}`;
+        }
+      } catch (e: any) {
+        errMsg = e?.message || 'API 请求失败';
+      }
+    }
+
+    if (!done && existsSync(repoPath)) {
+      const cliRes = await runGlab(repoPath, ['mr', 'close', String(iid)], 15000);
+      if (cliRes.ok) {
+        done = true;
+      } else if (!errMsg) {
+        errMsg = cliRes.output || 'glab mr close 失败';
+      }
+    }
+
+    if (done) closed.push(url);
+    else failed.push({ url, error: errMsg || '关闭失败' });
+  }
+
+  return { ok: closed.length > 0 || failed.length === 0, closed, failed };
+}
+
+export async function tryAutoCreateAndMergeGitLabApi(wtPath, tempBranch, targetEnv, title): Promise<any> {
+  try {
+    const { stdout: remoteOut } = await runGit(wtPath, ['remote', 'get-url', 'origin']);
+    const remote = parseGitLabRemoteInfo(remoteOut);
+    if (!remote) return { created: false, merged: false, mrUrl: '', mrIid: '', error: '', noToken: true };
+    const auth = readGlabHostAuth(remote.host);
+    if (!auth?.token) return { created: false, merged: false, mrUrl: '', mrIid: '', error: '', noToken: true };
+
+    const apiProto = auth.apiProtocol || remote.protocol || 'https';
+    const apiHost = auth.apiHost || remote.host;
+    const apiBase = `${apiProto}://${apiHost}/api/v4/projects/${encodeURIComponent(remote.projectPath)}`;
+    const headers = {
+      'PRIVATE-TOKEN': auth.token,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    };
+
+    const reqJson = async (url, init = {}) => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 20000);
+      try {
+        const resp = await fetch(url, { ...init, headers, signal: ctrl.signal });
+        const text = await resp.text();
+        let json = null;
+        try { json = JSON.parse(text); } catch {}
+        return { ok: resp.ok, status: resp.status, json, text };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    let mrIid = '';
+    let mrUrl = '';
+    const createRes = await reqJson(`${apiBase}/merge_requests`, {
+      method: 'POST',
+      body: JSON.stringify({
+        source_branch: tempBranch,
+        target_branch: targetEnv,
+        title,
+        remove_source_branch: true,
+      }),
+    });
+
+    const createErrStr = Array.isArray(createRes.json?.message)
+      ? createRes.json.message.join('; ')
+      : String(createRes.json?.message || createRes.json?.error || '');
+
+    if (createRes.ok && createRes.json?.iid) {
+      mrIid = String(createRes.json.iid);
+      mrUrl = String(createRes.json.web_url || '');
+    } else if (createRes.status === 409 || /already exists/i.test(createErrStr)) {
+      const listRes = await reqJson(
+        `${apiBase}/merge_requests?state=opened&source_branch=${encodeURIComponent(tempBranch)}&target_branch=${encodeURIComponent(targetEnv)}`
+      );
+      if (listRes.ok && Array.isArray(listRes.json) && listRes.json[0]?.iid) {
+        mrIid = String(listRes.json[0].iid);
+        mrUrl = String(listRes.json[0].web_url || '');
+      }
+    }
+
+    if (!mrIid) {
+      const isForbidden = createRes.status === 401 || createRes.status === 403;
+      return {
+        created: false,
+        merged: false,
+        mrUrl: '',
+        mrIid: '',
+        isForbidden,
+        error: createErrStr || `HTTP ${createRes.status}`,
+      };
+    }
+
+    // 对齐 create-mr-batch.js：先等待 1.5s 给 GitLab 异步算 Diff，再最多 7 轮指数退避 + 真理源核验
+    const initialDelayMs = 1500;
+    const maxRetries = 7;
+    let lastMergeErr = '';
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      const delay = attempt === 0
+        ? initialDelayMs
+        : Math.min(Math.round(initialDelayMs * Math.pow(1.6, attempt)), 8000);
+      await new Promise((r) => setTimeout(r, delay));
+
+      if (attempt > 0) {
+        const detailRes = await reqJson(`${apiBase}/merge_requests/${mrIid}`);
+        if (detailRes.ok && detailRes.json) {
+          const info = detailRes.json;
+          if (!mrUrl && info.web_url) mrUrl = String(info.web_url);
+          if (info.state === 'merged') {
+            return { created: true, merged: true, mrUrl, mrIid, error: '' };
+          }
+          if (info.has_conflicts === true || info.merge_status === 'cannot_be_merged' || info.detailed_merge_status === 'conflict') {
+            return { created: true, merged: false, mrUrl, mrIid, isConflict: true, error: 'GitLab 检测到分支存在新冲突' };
+          }
+        }
+      }
+
+      const mergeRes = await reqJson(`${apiBase}/merge_requests/${mrIid}/merge`, {
+        method: 'PUT',
+        body: JSON.stringify({ should_remove_source_branch: true }),
+      });
+      if (mergeRes.ok || mergeRes.json?.state === 'merged') {
+        return { created: true, merged: true, mrUrl: mergeRes.json?.web_url || mrUrl, mrIid, error: '' };
+      }
+      lastMergeErr = String(mergeRes.json?.message || mergeRes.json?.error || `HTTP ${mergeRes.status}`);
+      if (mergeRes.status === 401 || mergeRes.status === 403) {
+        return { created: true, merged: false, mrUrl, mrIid, isForbidden: true, error: `无权合并受保护分支（${lastMergeErr}）` };
+      }
+      const isChecking = [405, 406, 409, 422].includes(mergeRes.status)
+        || /cannot be merged|checking|unchecked|preparing|not mergeable/i.test(lastMergeErr);
+      if (!isChecking) break;
+    }
+
+    // 终局核验一次 MR 状态（防超时边缘实际已合入）
+    const finalRes = await reqJson(`${apiBase}/merge_requests/${mrIid}`);
+    if (finalRes.ok && finalRes.json?.state === 'merged') {
+      return { created: true, merged: true, mrUrl: finalRes.json.web_url || mrUrl, mrIid, error: '' };
+    }
+    return { created: true, merged: false, mrUrl, mrIid, error: lastMergeErr };
+  } catch (err) {
+    return { created: false, merged: false, mrUrl: '', mrIid: '', error: String(err?.message || '') };
+  }
+}
+
+export async function runGlab(cwd, args, timeoutMs = 30000): Promise<{ ok: boolean; stdout: string; stderr: string; output: string }> {
+  const bin = findGlabBin();
+  const env = { ...process.env, PATH: buildExtraPath() };
+  return new Promise<{ ok: boolean; stdout: string; stderr: string; output: string }>((resolve) => {
+    const onDone = (err, stdout, stderr) => {
+      resolve({
+        ok: !err,
+        stdout: String(stdout || ''),
+        stderr: String(stderr || ''),
+        output: `${stdout || ''}\n${stderr || ''}`.trim() || (err ? String(err.message || '') : ''),
+      });
+    };
+    if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin)) {
+      // .cmd/.bat 必须经过 cmd.exe，且显式逐个加引号防止带空格参数（如 --title）被拆散
+      const quoteWinArg = (s) => `"${String(s).replace(/"/g, '\\"')}"`;
+      const cmdLine = [quoteWinArg(bin), ...args.map(quoteWinArg)].join(' ');
+      execFile(
+        'cmd.exe',
+        ['/d', '/s', '/c', `"${cmdLine}"`],
+        { cwd, timeout: timeoutMs, windowsVerbatimArguments: true, windowsHide: true, env },
+        onDone
+      );
+      return;
+    }
+    // 直接执行 glab.exe / glab，不经过 shell，避免 Windows 拆散带空格参数和闪黑框
+    execFile(bin, args, { cwd, timeout: timeoutMs, windowsHide: true, env }, onDone);
+  });
+}
+
+export async function tryAutoCreateAndMergeGlabMr(wtPath, tempBranch, targetEnv, title) {
+  // 1. 优先走纯 Node GitLab REST API v4：零子进程、零黑框、不受 detached HEAD 与 Windows 参数拆散影响
+  const apiRes = await tryAutoCreateAndMergeGitLabApi(wtPath, tempBranch, targetEnv, title).catch((e) => ({
+    created: false,
+    merged: false,
+    mrUrl: '',
+    mrIid: '',
+    error: String(e?.message || ''),
+  }));
+  if (apiRes.merged || apiRes.isConflict || apiRes.isForbidden) {
+    return apiRes;
+  }
+
+  // 2. 无明文 token（如系统 keyring）或 API 不可达时，降级到 glab CLI（在主仓库目录执行，避开 detached HEAD 怪癖）
+  const worktrees = await getWorktreesState(wtPath).catch(() => []);
+  const glabCwd = (worktrees[0]?.path && existsSync(worktrees[0].path))
+    ? worktrees[0].path
+    : (inferMainRepoFromWorktreePath(wtPath) || wtPath);
+
+  let mrUrl = apiRes.mrUrl || '';
+  let mrIid = apiRes.mrIid || '';
+  if (!mrIid) {
+    const createArgs = [
+      'mr', 'create',
+      '--source-branch', tempBranch,
+      '--target-branch', targetEnv,
+      '--title', title,
+      '--yes',
+    ];
+    const createRes = await runGlab(glabCwd, createArgs, 30000);
+    if (createRes.ok) {
+      const urlMatch = createRes.output.match(/https?:\/\/[^\s]+/);
+      const iidMatch = createRes.output.match(/\/merge_requests\/(\d+)/) || createRes.output.match(/!(\d+)/);
+      mrUrl = urlMatch ? urlMatch[0] : mrUrl;
+      mrIid = iidMatch ? iidMatch[1] : mrIid;
+    } else if (/(?:Another open[\s\S]*merge request already exists|already exists for this source branch|已存在)/i.test(createRes.output)) {
+      const iidMatch = createRes.output.match(/!(\d+)/) || createRes.output.match(/\/merge_requests\/(\d+)/);
+      mrIid = iidMatch ? iidMatch[1] : mrIid;
+      const urlMatch = createRes.output.match(/https?:\/\/[^\s]+/);
+      mrUrl = urlMatch ? urlMatch[0] : mrUrl;
+    } else {
+      return {
+        created: Boolean(apiRes.created),
+        merged: false,
+        mrUrl,
+        mrIid,
+        error: apiRes.error || createRes.output || 'glab 执行失败',
+      };
+    }
+  }
+
+  if (!mrIid) {
+    const qUrl = `projects/:id/merge_requests?state=opened&source_branch=${encodeURIComponent(tempBranch)}&target_branch=${encodeURIComponent(targetEnv)}`;
+    const listRes = await runGlab(glabCwd, ['api', qUrl], 15000);
+    if (listRes.ok) {
+      try {
+        const arr = JSON.parse(listRes.stdout);
+        if (Array.isArray(arr) && arr[0]?.iid) {
+          mrIid = String(arr[0].iid);
+          if (!mrUrl && arr[0].web_url) mrUrl = String(arr[0].web_url);
+        }
+      } catch {}
+    }
+  }
+
+  const mergeTarget = mrIid || tempBranch;
+  const initialDelayMs = 1500;
+  const maxRetries = 7;
+  let lastErr = '';
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    const delay = attempt === 0
+      ? initialDelayMs
+      : Math.min(Math.round(initialDelayMs * Math.pow(1.6, attempt)), 8000);
+    await new Promise((r) => setTimeout(r, delay));
+
+    if (attempt > 0 && mrIid) {
+      const detailRes = await runGlab(glabCwd, ['api', `projects/:id/merge_requests/${mrIid}`], 15000);
+      if (detailRes.ok) {
+        try {
+          const info = JSON.parse(detailRes.stdout);
+          if (!mrUrl && info.web_url) mrUrl = info.web_url;
+          if (info.state === 'merged') {
+            return { created: true, merged: true, mrUrl, mrIid, error: '' };
+          }
+          if (info.has_conflicts === true || info.merge_status === 'cannot_be_merged' || info.detailed_merge_status === 'conflict') {
+            return { created: true, merged: false, mrUrl, mrIid, isConflict: true, error: 'GitLab 检测到分支存在新冲突' };
+          }
+        } catch {}
+      }
+    }
+
+    let mergeRes = await runGlab(glabCwd, ['mr', 'merge', mergeTarget, '--yes', '--auto-merge=false'], 30000);
+    if (!mergeRes.ok && /unknown flag|bad flag/i.test(mergeRes.output)) {
+      mergeRes = await runGlab(glabCwd, ['mr', 'merge', mergeTarget, '--yes'], 30000);
+    }
+    if (mergeRes.ok) {
+      return { created: true, merged: true, mrUrl, mrIid, error: '' };
+    }
+    lastErr = mergeRes.output || '';
+    const isAsyncChecking = /\b(422|405|406|409)\b|cannot be merged|checking|unchecked|preparing|not mergeable yet/i.test(mergeRes.output);
+    if (!isAsyncChecking) {
+      break;
+    }
+  }
+  if (mrIid) {
+    const finalRes = await runGlab(glabCwd, ['api', `projects/:id/merge_requests/${mrIid}`], 15000);
+    if (finalRes.ok) {
+      try {
+        const info = JSON.parse(finalRes.stdout);
+        if (info.state === 'merged') {
+          return { created: true, merged: true, mrUrl: info.web_url || mrUrl, mrIid, error: '' };
+        }
+      } catch {}
+    }
+  }
+  return { created: true, merged: false, mrUrl, mrIid, error: lastErr || apiRes.error };
+}
+
+export async function syncConflictWorktreeWithRemote(wtPath, targetEnv) {
+  await fetchRemoteBranch(wtPath, `origin/${targetEnv}`).catch(() =>
+    runGit(wtPath, ['fetch', 'origin', targetEnv], 30000),
+  );
+  const alreadyMerged = await runGit(wtPath, ['merge-base', '--is-ancestor', 'HEAD', `origin/${targetEnv}`])
+    .then(() => true)
+    .catch(() => false);
+  if (alreadyMerged) return { alreadyMerged: true, mergedRemote: false };
+
+  const remoteIncluded = await runGit(wtPath, ['merge-base', '--is-ancestor', `origin/${targetEnv}`, 'HEAD'])
+    .then(() => true)
+    .catch(() => false);
+  if (remoteIncluded) return { alreadyMerged: false, mergedRemote: false };
+
+  const stRes = await runGit(wtPath, ['status', '--porcelain=v1']).catch(() => ({ stdout: 'dirty' }));
+  const gdRes = await runGit(wtPath, ['rev-parse', '--git-dir']).catch(() => ({ stdout: '' }));
+  const gdRaw = gdRes.stdout.trim();
+  const gdAbs = gdRaw ? (isAbsolute(gdRaw) ? gdRaw : join(wtPath, gdRaw)) : '';
+  const isMergingNow = Boolean(gdAbs && existsSync(join(gdAbs, 'MERGE_HEAD')));
+  if (String(stRes.stdout || '').trim() || isMergingNow) {
+    return { alreadyMerged: false, mergedRemote: false, dirty: true };
+  }
+
+  try {
+    await runGit(
+      wtPath,
+      [
+        ...NO_HOOKS_ARGS,
+        'merge',
+        '--no-edit',
+        '-m',
+        `Merge remote-tracking branch 'origin/${targetEnv}' into ${targetEnv}`,
+        `origin/${targetEnv}`,
+      ],
+      60000,
+    );
+    return { alreadyMerged: false, mergedRemote: true };
+  } catch (mergeErr) {
+    const mergingAfter = Boolean(gdAbs && existsSync(join(gdAbs, 'MERGE_HEAD')));
+    if (mergingAfter) {
+      const err: any = new Error(
+        `远端 origin/${targetEnv} 在解冲突期间有新提交，自动拉取合并时产生新冲突，请点击「AI 解决冲突」后再推送`,
+      );
+      err.isNewConflict = true;
+      throw err;
+    }
+    throw mergeErr;
+  }
+}
+
+export async function pushConflictWorktreeWithMrFallback(wtPath, targetEnv) {
+  const MAX_SYNC_RETRIES = 2;
+  let syncedRemote = false;
+
+  for (let attempt = 0; attempt <= MAX_SYNC_RETRIES; attempt += 1) {
+    try {
+      await runGit(wtPath, ['push', 'origin', `HEAD:refs/heads/${targetEnv}`], 60000);
+      return { ok: true, usedMrFallback: false, mrMerged: false, syncedRemote, targetEnv };
+    } catch (pushErr) {
+      const rawMsg = String(pushErr?.message || '');
+
+      // 远端目标分支在解冲突期间有新提交（non-fast-forward）：在 detached HEAD 解冲突工作树里自动拉取并合入最新远端后重试推送
+      if (/fetch first|non-fast-forward|Updates were rejected/i.test(rawMsg)) {
+        const syncRes = await syncConflictWorktreeWithRemote(wtPath, targetEnv);
+        if (syncRes.alreadyMerged) {
+          return { ok: true, alreadyMerged: true, usedMrFallback: false, mrMerged: false, syncedRemote, targetEnv };
+        }
+        if (syncRes.mergedRemote && attempt < MAX_SYNC_RETRIES) {
+          syncedRemote = true;
+          continue;
+        }
+        throw pushErr;
+      }
+
+      if (!/not allowed to push code to protected branches/i.test(rawMsg)) {
+        throw pushErr;
+      }
+
+      // 受保护分支走临时分支建 MR 前，先检查远端目标分支是否前进并自动合入，避免推上去的 MR 因新提交冲突失败
+      const preSync = await syncConflictWorktreeWithRemote(wtPath, targetEnv).catch((syncErr) => {
+        if (syncErr?.isNewConflict) throw syncErr;
+        return { alreadyMerged: false, mergedRemote: false };
+      });
+      if (preSync.alreadyMerged) {
+        return { ok: true, alreadyMerged: true, usedMrFallback: false, mrMerged: false, syncedRemote, targetEnv };
+      }
+      if (preSync.mergedRemote) syncedRemote = true;
+
+      const tempBranch = basename(wtPath) || `resolve-${targetEnv}-${Date.now()}`;
+      const canForceTemp = tempBranch !== targetEnv && !PROTECTED_REMOTE_BRANCHES.has(tempBranch);
+      const pushTempArgs = canForceTemp
+        ? ['push', '--force', 'origin', `HEAD:refs/heads/${tempBranch}`]
+        : ['push', 'origin', `HEAD:refs/heads/${tempBranch}`];
+      await runGit(wtPath, pushTempArgs, 60000);
+      const meta = await readWorktreeConflictMeta(wtPath).catch(() => null);
+      const mrTitle = meta?.sourceBranch
+        ? `Merge branch '${meta.sourceBranch}' into ${targetEnv}`
+        : `Merge ${tempBranch} into ${targetEnv}`;
+
+      const glabRes = await tryAutoCreateAndMergeGlabMr(wtPath, tempBranch, targetEnv, mrTitle).catch((e) => ({
+        created: false,
+        merged: false,
+        mrUrl: '',
+        mrIid: '',
+        error: String(e?.message || ''),
+      }));
+
+      if (glabRes.merged) {
+        await runGit(wtPath, ['fetch', 'origin', '--prune'], 30000).catch(() => {});
+        return {
+          ok: true,
+          usedMrFallback: true,
+          mrCreated: true,
+          mrMerged: true,
+          mrIid: glabRes.mrIid,
+          mrUrl: glabRes.mrUrl,
+          tempBranch,
+          syncedRemote,
+          targetEnv,
+        };
+      }
+
+      const mrUrl = glabRes.mrUrl || await buildGitLabMrNewUrl(wtPath, tempBranch, targetEnv);
+      // 不再后台强行拉起浏览器（避免打断工作流与 Windows 闪窗），前端横幅已提供「打开 GitLab 建/合并 MR」按钮
+      return {
+        ok: true,
+        usedMrFallback: true,
+        mrCreated: glabRes.created,
+        mrMerged: false,
+        mrIid: glabRes.mrIid,
+        mrError: String(glabRes.error || '').split(/\r?\n/)[0].slice(0, 140),
+        tempBranch,
+        syncedRemote,
+        targetEnv,
+        mrUrl,
+      };
+    }
+  }
+  throw new Error(`推送到 origin/${targetEnv} 失败：远端分支持续有新提交，请稍后重试`);
+}
+
+export function resolvePushArgs(curState) {
+  const up = String(curState.upstream || '');
+  const upBranch = up.includes('/') ? up.split('/').slice(1).join('/') : up;
+  const curInfo = (curState.localBranches || []).find((b) => b.name === curState.currentBranch);
+  const isGone = Boolean(curInfo?.gone);
+  const needsPublish = !up || isGone || upBranch !== curState.currentBranch;
+  return {
+    needsPublish,
+    args: needsPublish ? ['push', '-u', 'origin', curState.currentBranch] : ['push'],
+  };
+}
+
+export function stripAnsi(s) {
+  return String(s || '').replace(/\x1B\[[0-9;]*[a-zA-Z]/g, '');
+}
+
+export const mrJobs = new Map();
+
+export let nextMrJobId = 1;
+
+export function spawnMrJob({ repoRoot, scriptPath, pkg, sourceBranch, targets, autoMerge, toMaster, jenkins, title }) {
+  const scriptArgs = [
+    scriptPath,
+    '--pkg', pkg,
+    '--targets', targets.join(','),
+    autoMerge !== false ? '--auto-merge' : '--no-merge',
+    toMaster ? '--to-master' : '--no-master',
+  ];
+  if (sourceBranch) scriptArgs.push('--source', sourceBranch);
+  if (!jenkins) scriptArgs.push('--no-jenkins');
+  if (title) scriptArgs.push('--title', title);
+
+  // Windows 下 windowsHide 不会自动继承到脚本内部再派生的子进程（powershell/cmd/git/glab），
+  // 通过 -r 注入轻量 preload 给 child_process 统一默认补上 windowsHide: true，彻底消除建 MR 闪黑框
+  const args = (process.platform === 'win32' && existsSync(WIN_HIDE_PRELOAD_PATH))
+    ? ['-r', WIN_HIDE_PRELOAD_PATH, ...scriptArgs]
+    : scriptArgs;
+
+  const jobId = `mr_${Date.now()}_${nextMrJobId++}`;
+  const job = {
+    id: jobId,
+    repoRoot,
+    scriptPath,
+    running: true,
+    code: null,
+    output: '',
+    waitingConflictChoice: false,
+    waitingJenkinsChoice: false,
+    jenkinsChoices: [],
+    pendingPrompt: '',
+    promptTimer: null,
+    child: null,
+    timer: null,
+  };
+
+  const child = spawn(process.execPath, args, {
+    cwd: repoRoot,
+    windowsHide: true,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      PATH: buildExtraPath(),
+      FORCE_COLOR: '0',
+      NO_COLOR: '1',
+    },
+  });
+  job.child = child;
+
+  const answeredPrompts = new Set();
+  const clearPromptState = () => {
+    clearTimeout(job.promptTimer);
+    job.promptTimer = null;
+    job.pendingPrompt = '';
+    job.waitingConflictChoice = false;
+    job.waitingJenkinsChoice = false;
+    job.jenkinsChoices = [];
+  };
+  const append = (chunk) => {
+    const clean = stripAnsi(chunk.toString('utf-8')).replace(/\r/g, '');
+    job.output += clean;
+    if (job.output.length > 200000) {
+      job.output = job.output.slice(-180000);
+    }
+    clearPromptState();
+    const tail = job.output.slice(-300);
+    if (!answeredPrompts.has('title') && /请输入 MR 标题[^\n]*:\s*$/.test(tail)) {
+      answeredPrompts.add('title');
+      try { child.stdin.write(`${title || ''}\n`); } catch {}
+      return;
+    }
+    if (!answeredPrompts.has('desc') && /请输入 MR 描述[^\n]*:\s*$/.test(tail)) {
+      answeredPrompts.add('desc');
+      try { child.stdin.write('\n'); } catch {}
+      return;
+    }
+    const lastNewline = job.output.lastIndexOf('\n');
+    const lastLine = (lastNewline >= 0 ? job.output.slice(lastNewline + 1) : job.output).trim();
+    if (jenkins && !answeredPrompts.has('jenkins') && /请选择需要构建的环境[^\n]*:\s*$/.test(tail)) {
+      answeredPrompts.add('jenkins');
+      const secIdx = job.output.lastIndexOf('已就绪构建环境:');
+      const section = secIdx >= 0 ? job.output.slice(secIdx) : job.output.slice(-1500);
+      const choices = [];
+      for (const m of section.matchAll(/^\s*\[(\d+)\]\s+([a-zA-Z0-9_-]+)/gm)) {
+        choices.push({ index: m[1], env: m[2] });
+      }
+      job.waitingJenkinsChoice = true;
+      job.jenkinsChoices = choices;
+      job.pendingPrompt = lastLine || '请选择需要构建的环境 [勾选分支/跳过构建]:';
+      return;
+    }
+    if (!answeredPrompts.has('conflict') && /是否需要关闭冲突 MR[？?][^\n]*:\s*$/.test(tail)) {
+      answeredPrompts.add('conflict');
+      job.waitingConflictChoice = true;
+      job.pendingPrompt = lastLine || '是否需要关闭冲突 MR？[输入序号/直接回车跳过关闭]:';
+      return;
+    }
+    if (lastLine && /[:：?？]$/.test(lastLine) && /(输入|选择|回车|是否|Token|用户名|密码|序号)/i.test(lastLine)) {
+      job.promptTimer = setTimeout(() => {
+        if (!job.running) return;
+        job.pendingPrompt = lastLine;
+      }, 150);
+    }
+  };
+
+  child.stdout.on('data', append);
+  child.stderr.on('data', append);
+  child.on('error', (err) => {
+    job.output += `\n❌ 启动失败: ${err.message}\n`;
+    job.running = false;
+    job.code = -1;
+    clearPromptState();
+    clearTimeout(job.timer);
+  });
+  child.on('close', (code) => {
+    job.running = false;
+    job.code = code ?? 0;
+    clearPromptState();
+    clearTimeout(job.timer);
+  });
+
+  job.timer = setTimeout(() => {
+    if (!job.running) return;
+    job.output += '\n[超时] 脚本运行超过 180 秒已终止\n';
+    killChildTree(child);
+    job.running = false;
+    job.code = -1;
+  }, 180000);
+
+  mrJobs.set(jobId, job);
+  // Keep at most last 10 jobs in memory
+  if (mrJobs.size > 10) {
+    const firstKey = mrJobs.keys().next().value;
+    mrJobs.delete(firstKey);
+  }
+  return job;
+}
+
+export async function stopJenkinsBuild({
+  repoRoot,
+  scriptPath,
+  env,
+  queueId,
+  buildNumber,
+}: {
+  repoRoot: string;
+  scriptPath?: string;
+  env: string;
+  queueId?: string;
+  buildNumber?: string;
+}): Promise<{ ok: boolean; mode?: 'build' | 'queue'; target?: string; error?: string }> {
+  const cleanEnv = String(env || '').trim();
+  if (!cleanEnv) return { ok: false, error: '未指定环境名称' };
+
+  const scriptRoot = scriptPath ? resolve(dirname(scriptPath), '..') : '';
+  const mainRepoRoot = repoRoot ? inferMainRepoFromWorktreePath(repoRoot) : '';
+  const cfgCandidates = [...new Set([
+    scriptRoot ? join(scriptRoot, '.jenkins.local.json') : '',
+    repoRoot ? join(repoRoot, '.jenkins.local.json') : '',
+    mainRepoRoot ? join(mainRepoRoot, '.jenkins.local.json') : '',
+  ].filter(Boolean))];
+
+  let cfg: { host?: string; username?: string; token?: string; apiToken?: string; jobMap?: Record<string, string> } | null = null;
+  for (const p of cfgCandidates) {
+    if (!existsSync(p)) continue;
+    try {
+      // 兼容 Windows PowerShell / 记事本保存的 UTF-8 BOM 文件
+      const raw = readFileSync(p, 'utf-8').replace(/^\uFEFF/, '');
+      const parsed = JSON.parse(raw);
+      if (parsed && (parsed.token || parsed.apiToken)) {
+        cfg = parsed;
+        break;
+      }
+    } catch {}
+  }
+  if (!cfg) {
+    return { ok: false, error: '未找到本地 Jenkins 凭据 (.jenkins.local.json)' };
+  }
+
+  let scriptContent = '';
+  if (scriptPath && existsSync(scriptPath)) {
+    try { scriptContent = readFileSync(scriptPath, 'utf-8').replace(/^\uFEFF/, ''); } catch {}
+  }
+
+  let host = String(cfg.host || '').trim().replace(/\/+$/, '');
+  if (!host && scriptContent) {
+    const hm = scriptContent.match(/JENKINS_DEFAULT_HOST\s*=\s*['"]([^'"]+)['"]/);
+    if (hm) host = hm[1].trim().replace(/\/+$/, '');
+  }
+  if (!host) {
+    return { ok: false, error: '未配置 Jenkins 服务地址 (host)' };
+  }
+
+  const username = String(cfg.username || '').replace(/[\r\n]+/g, '').trim();
+  const token = String(cfg.token || cfg.apiToken || '').replace(/[\r\n]+/g, '').trim();
+  if (!username || !token) {
+    return { ok: false, error: 'Jenkins 凭据缺少 username 或 token' };
+  }
+
+  const escEnv = cleanEnv.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  let jobName = '';
+  let viewName = '';
+  const customJob = cfg.jobMap?.[cleanEnv];
+  if (customJob) {
+    const jm = String(customJob).match(/\/job\/([^/]+)/);
+    jobName = jm ? jm[1] : String(customJob).replace(/^\/+|\/+$/g, '');
+  }
+  if (scriptContent) {
+    const specMatch = scriptContent.match(new RegExp(`\\b${escEnv}\\s*:\\s*\\{[\\s\\S]{0,450}?\\bname\\s*:\\s*['"]([^'"]+)['"]`));
+    if (!jobName && specMatch) jobName = specMatch[1].trim();
+    const viewMatch = scriptContent.match(new RegExp(`\\b${escEnv}\\s*:\\s*\\{[\\s\\S]{0,450}?\\bview\\s*:\\s*['"]([^'"]+)['"]`));
+    if (viewMatch) viewName = viewMatch[1].trim();
+  }
+
+  const authHeader = `Basic ${Buffer.from(`${username}:${token}`).toString('base64')}`;
+  const baseHeaders: Record<string, string> = { Authorization: authHeader };
+  try {
+    const crumbRes = await fetch(`${host}/crumbIssuer/api/json`, {
+      method: 'GET',
+      headers: { Authorization: authHeader },
+      signal: AbortSignal.timeout(6000),
+    });
+    if (crumbRes.ok) {
+      const crumbData = await crumbRes.json().catch(() => null) as { crumbRequestField?: string; crumb?: string } | null;
+      if (crumbData?.crumbRequestField && crumbData?.crumb) {
+        baseHeaders[crumbData.crumbRequestField] = crumbData.crumb;
+      }
+    }
+  } catch {}
+
+  const postStopBuild = async (num: string): Promise<{ ok: boolean; status: number; error?: string }> => {
+    if (!jobName) return { ok: false, status: 0, error: `未能解析环境 [${cleanEnv}] 对应的 Jenkins 任务名` };
+    const paths = [
+      ...(viewName ? [`/view/${encodeURIComponent(viewName)}/job/${encodeURIComponent(jobName)}/${encodeURIComponent(num)}/stop`] : []),
+      `/job/${encodeURIComponent(jobName)}/${encodeURIComponent(num)}/stop`,
+    ];
+    let lastStatus = 0;
+    let lastErr = '';
+    for (const p of paths) {
+      try {
+        const res = await fetch(`${host}${p}`, {
+          method: 'POST',
+          headers: baseHeaders,
+          redirect: 'manual',
+          signal: AbortSignal.timeout(8000),
+        });
+        lastStatus = res.status;
+        if (res.status === 200 || res.status === 201 || res.status === 204 || res.status === 302) {
+          return { ok: true, status: res.status };
+        }
+        if (res.status !== 404) {
+          lastErr = `HTTP ${res.status}`;
+          break;
+        }
+      } catch (e: any) {
+        lastErr = e?.message || '网络请求失败';
+      }
+    }
+    return { ok: false, status: lastStatus, error: lastErr || `HTTP ${lastStatus || 'ERR'}` };
+  };
+
+  const bNum = String(buildNumber || '').trim();
+  const qId = String(queueId || '').trim();
+
+  if (bNum) {
+    const r = await postStopBuild(bNum);
+    return r.ok
+      ? { ok: true, mode: 'build', target: `#${bNum}` }
+      : { ok: false, error: `终止构建 #${bNum} 失败：${r.error}` };
+  }
+
+  if (qId) {
+    try {
+      const qRes = await fetch(`${host}/queue/cancelItem?id=${encodeURIComponent(qId)}`, {
+        method: 'POST',
+        headers: baseHeaders,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(8000),
+      });
+      if (qRes.status === 200 || qRes.status === 204 || qRes.status === 302) {
+        return { ok: true, mode: 'queue', target: `队列 #${qId}` };
+      }
+      // 可能已离开队列开始构建，回查 executable.number 再 stop
+      const infoRes = await fetch(`${host}/queue/item/${encodeURIComponent(qId)}/api/json`, {
+        method: 'GET',
+        headers: { Authorization: authHeader },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (infoRes.ok) {
+        const info = await infoRes.json().catch(() => null) as { cancelled?: boolean; executable?: { number?: number } } | null;
+        if (info?.cancelled) {
+          return { ok: true, mode: 'queue', target: `队列 #${qId}` };
+        }
+        if (info?.executable?.number) {
+          const num = String(info.executable.number);
+          const r = await postStopBuild(num);
+          return r.ok
+            ? { ok: true, mode: 'build', target: `#${num}` }
+            : { ok: false, error: `终止构建 #${num} 失败：${r.error}` };
+        }
+      }
+      return { ok: false, error: `取消队列 #${qId} 失败：HTTP ${qRes.status}` };
+    } catch (e: any) {
+      return { ok: false, error: `取消队列 #${qId} 失败：${e?.message || '网络异常'}` };
+    }
+  }
+
+  return { ok: false, error: `尚未获取到 [${cleanEnv}] 的队列号或构建编号，请稍后再试` };
+}
+
+export const mrCheckFetchInFlight = new Map();
+
+export const mrCheckFetchQueue = new Map();
+
+export function runSerializedRepoFetch(commonDirKey, fn) {
+  const prev = mrCheckFetchQueue.get(commonDirKey) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  const tail = next.finally(() => {
+    if (mrCheckFetchQueue.get(commonDirKey) === tail) {
+      mrCheckFetchQueue.delete(commonDirKey);
+    }
+  });
+  mrCheckFetchQueue.set(commonDirKey, tail);
+  return next;
+}
+
+export function get_nextMrJobId(): any { return nextMrJobId; }
+export function set_nextMrJobId(v: any): void { nextMrJobId = v; }
+export function inc_nextMrJobId(): number { return nextMrJobId++; }

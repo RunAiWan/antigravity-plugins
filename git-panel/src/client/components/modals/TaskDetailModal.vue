@@ -1,0 +1,608 @@
+<script setup lang="ts">
+import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { apiPost, copyToClipboard, openExternalUrl } from '@/api/client';
+import { repoStore } from '@/stores/repo';
+import { showToast } from '@/stores/toast';
+
+const CACHE_TTL_MS = 30 * 1000;
+const cache = new Map<string, { detail: any; at: number }>();
+
+const bodyRef = ref<HTMLElement | null>(null);
+const loading = ref(false);
+const detail = ref<any>(null);
+const errorMsg = ref('');
+
+let loadSeq = 0;
+
+async function loadDetail(force = false): Promise<void> {
+  const item = repoStore.taskDetailItem;
+  if (!item?.id) {
+    errorMsg.value = '无效的任务 ID';
+    return;
+  }
+  const seq = ++loadSeq;
+  const key = `${item.type || 'task'}:${item.id}`;
+  const cached = cache.get(key);
+  if (!force && cached && Date.now() - cached.at < CACHE_TTL_MS) {
+    detail.value = cached.detail;
+    loading.value = false;
+    errorMsg.value = '';
+    return;
+  }
+
+  loading.value = true;
+  errorMsg.value = '';
+  try {
+    const res = await apiPost('/api/zentao/detail', {
+      workspace: repoStore.repo?.repoRoot || repoStore.activeWorkspace,
+      item,
+      force,
+    });
+    if (seq !== loadSeq) return;
+    if (res.ok && res.detail) {
+      detail.value = res.detail;
+      cache.set(key, { detail: res.detail, at: Date.now() });
+    } else {
+      errorMsg.value = res.error || '拉取任务明细失败';
+    }
+  } catch (err: any) {
+    if (seq !== loadSeq) return;
+    errorMsg.value = err?.message || '拉取任务明细失败';
+  } finally {
+    if (seq === loadSeq) loading.value = false;
+  }
+}
+
+watch(
+  () => repoStore.taskDetailItem,
+  async (val) => {
+    detail.value = null;
+    errorMsg.value = '';
+    if (!val) return;
+    await nextTick();
+    if (bodyRef.value) bodyRef.value.scrollTop = 0;
+    loadDetail(false);
+  },
+);
+
+function close(): void {
+  repoStore.taskDetailItem = null;
+}
+
+function onKeydown(e: KeyboardEvent): void {
+  if (repoStore.taskDetailItem && e.key === 'Escape') {
+    e.stopPropagation();
+    close();
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown);
+});
+onUnmounted(() => {
+  loadSeq += 1;
+  window.removeEventListener('keydown', onKeydown);
+});
+
+async function copyAll(): Promise<void> {
+  const txt = detail.value?.markdown || '';
+  if (!txt) return;
+  if (await copyToClipboard(txt)) showToast('已复制任务明细（Markdown）', 'ok');
+}
+
+function metaChips(): Array<{ label: string; value: string; isCode?: boolean }> {
+  const d = detail.value;
+  if (!d) return [];
+  const chips: Array<{ label: string; value: string; isCode?: boolean }> = [];
+  const push = (label: string, value: any, isCode = false): void => {
+    const v = value == null ? '' : String(value);
+    if (v.trim()) chips.push({ label, value: v.trim(), isCode });
+  };
+  push('关联需求', d.requirement ? [d.requirement.code, d.requirement.title].filter(Boolean).join(' ') : '');
+  push('排期', d.startDate || d.endDate ? `${d.startDate || '?'} ~ ${d.endDate || '?'}` : '');
+  push('预估工时', d.estimateHours ? `${d.estimateHours}h` : '');
+  push('基线分支', d.baseBranch, true);
+  push('环境', d.environment);
+  push('负责人', d.assigneeName);
+  push('创建人', d.createdByName);
+  push('解决状态', d.resolution);
+  return chips;
+}
+
+function displayItem(): any {
+  return detail.value || repoStore.taskDetailItem || {};
+}
+
+function displayCode(): string {
+  const d = displayItem();
+  return d.displayId || d.code || (d.id ? String(d.id).slice(0, 8) : '');
+}
+
+function externalUrl(): string {
+  const d = displayItem();
+  return d.url || d.baseUrl || '';
+}
+</script>
+
+<template>
+  <Transition name="gb-modal">
+    <div v-if="repoStore.taskDetailItem" class="gb-modal-mask" style="z-index:10020" @click.self="close">
+      <div class="gb-modal gb-td-modal" role="dialog" aria-modal="true" aria-labelledby="tdModalTitle">
+        <div class="gb-modal-head">
+          <div class="td-head-left">
+            <span class="zt-kind-tag" :class="displayItem().type === 'bug' ? 'is-bug' : 'is-task'">
+              {{ displayItem().type === 'bug' ? 'Bug' : '需求任务' }}
+            </span>
+            <span v-if="displayCode()" class="td-head-code" :class="{ 'is-bug': displayItem().type === 'bug' }">
+              {{ displayCode() }}
+            </span>
+            <span v-if="displayItem().statusLabel" class="zt-status" :class="displayItem().status ? `st-${displayItem().status}` : ''">
+              {{ displayItem().statusLabel }}
+            </span>
+            <span v-if="displayItem().priority" class="td-meta-chip">{{ displayItem().priority }}</span>
+            <span v-if="displayItem().severity" class="td-meta-chip">{{ displayItem().severity }}</span>
+          </div>
+          <div class="td-head-actions">
+            <button
+              type="button"
+              class="btn btn-xs"
+              :class="{ 'is-loading': loading }"
+              :disabled="loading"
+              data-tip="重新拉取最新任务明细"
+              @click="loadDetail(true)"
+            >
+              {{ loading ? '刷新中' : '↻ 刷新' }}
+            </button>
+            <button
+              v-if="externalUrl()"
+              type="button"
+              class="btn btn-xs"
+              data-tip="在浏览器打开研发协作平台"
+              @click="openExternalUrl(externalUrl())"
+            >
+              ↗ 平台
+            </button>
+            <button type="button" class="btn btn-xs" aria-label="关闭" @click="close">✕</button>
+          </div>
+        </div>
+
+        <div class="td-title-bar">
+          <div id="tdModalTitle" class="td-title">{{ displayItem().title || displayCode() || '任务明细' }}</div>
+        </div>
+
+        <div ref="bodyRef" class="td-body">
+          <div v-if="loading && !detail" class="td-loading">
+            <span class="zt-spin"></span>
+            <span>正在拉取任务与关联需求明细…</span>
+          </div>
+          <div v-else-if="errorMsg" class="td-error">
+            <div>{{ errorMsg }}</div>
+            <button type="button" class="btn btn-xs" @click="loadDetail(true)">重试</button>
+          </div>
+          <template v-else-if="detail">
+            <div v-if="metaChips().length" class="td-meta-grid">
+              <span v-for="(m, idx) in metaChips()" :key="idx" class="td-meta-chip">
+                <span class="td-mk">{{ m.label }}</span>
+                <code v-if="m.isCode">{{ m.value }}</code>
+                <span v-else>{{ m.value }}</span>
+              </span>
+            </div>
+
+            <div v-if="detail.blockingReason" class="td-banner-warn">
+              <strong>阻塞原因：</strong>{{ detail.blockingReason }}
+            </div>
+
+            <div v-if="detail.parent" class="td-section">
+              <div class="td-section-head">
+                <span>父任务上下文</span>
+                <span v-if="detail.parent.stateLabel" class="td-section-sub">{{ detail.parent.stateLabel }}</span>
+              </div>
+              <div class="td-pre">
+                <strong>{{ [detail.parent.code, detail.parent.title].filter(Boolean).join(' ') }}</strong><template v-if="detail.parent.description && detail.parent.description !== detail.description">{{ `\n${detail.parent.description}` }}</template>
+              </div>
+            </div>
+
+            <template v-if="detail.type === 'bug'">
+              <div v-if="detail.description || detail.actualResult || detail.expectedResult" class="td-section">
+                <div class="td-section-head"><span>缺陷详情与复现</span></div>
+                <div v-if="detail.description" class="td-pre">{{ detail.description }}</div>
+                <template v-if="detail.actualResult">
+                  <div class="td-subhead">实际结果</div>
+                  <div class="td-pre">{{ detail.actualResult }}</div>
+                </template>
+                <template v-if="detail.expectedResult">
+                  <div class="td-subhead">预期结果</div>
+                  <div class="td-pre">{{ detail.expectedResult }}</div>
+                </template>
+              </div>
+            </template>
+            <template v-else>
+              <div v-if="detail.description" class="td-section">
+                <div class="td-section-head"><span>任务描述</span></div>
+                <div class="td-pre">{{ detail.description }}</div>
+              </div>
+              <div v-if="detail.acceptance" class="td-section">
+                <div class="td-section-head"><span>验收标准</span></div>
+                <div class="td-pre">{{ detail.acceptance }}</div>
+              </div>
+              <div v-if="detail.children?.length" class="td-section">
+                <div class="td-section-head">
+                  <span>同需求子任务</span>
+                  <span class="td-section-sub">{{ detail.children.length }} 项</span>
+                </div>
+                <div class="td-children">
+                  <div v-for="ch in detail.children" :key="ch.id || ch.code" class="td-child-row">
+                    <span v-if="ch.code" class="td-child-code">{{ ch.code }}</span>
+                    <span class="td-child-title">{{ ch.title }}</span>
+                    <span v-if="ch.stateLabel" class="zt-status">{{ ch.stateLabel }}</span>
+                  </div>
+                </div>
+              </div>
+            </template>
+
+            <div v-if="detail.requirement" class="td-section">
+              <div class="td-section-head">
+                <span>关联需求详情</span>
+                <span v-if="detail.requirement.code" class="td-section-sub">{{ detail.requirement.code }}</span>
+              </div>
+              <template v-if="detail.requirement.sections?.length">
+                <template v-for="sec in detail.requirement.sections" :key="sec.heading">
+                  <div class="td-subhead">{{ sec.heading }}</div>
+                  <div class="td-pre">{{ sec.body }}</div>
+                </template>
+              </template>
+              <div v-else class="td-note">该需求暂无正文内容</div>
+            </div>
+
+            <div v-if="detail.pool && (detail.pool.description || detail.pool.acceptance || detail.pool.analyses?.length)" class="td-section">
+              <div class="td-section-head">
+                <span>原始需求池</span>
+                <span v-if="detail.pool.title" class="td-section-sub">{{ detail.pool.title }}</span>
+              </div>
+              <div v-if="detail.pool.description" class="td-pre">{{ detail.pool.description }}</div>
+              <template v-if="detail.pool.acceptance">
+                <div class="td-subhead">需求池验收标准</div>
+                <div class="td-pre">{{ detail.pool.acceptance }}</div>
+              </template>
+              <template v-for="(an, idx) in detail.pool.analyses || []" :key="idx">
+                <div v-if="an.summary" class="td-pre">{{ an.summary }}</div>
+                <div v-if="an.prdMarkdown" class="td-pre">{{ an.prdMarkdown }}</div>
+              </template>
+            </div>
+
+            <div v-if="detail.links?.length" class="td-section">
+              <div class="td-section-head">
+                <span>相关文档 / 原型链接</span>
+                <span class="td-section-sub">{{ detail.links.length }} 个</span>
+              </div>
+              <div class="td-link-list">
+                <button
+                  v-for="(lk, idx) in detail.links"
+                  :key="idx"
+                  type="button"
+                  class="td-link-btn"
+                  @click="openExternalUrl(lk.url)"
+                >
+                  <span class="td-link-tag">{{ lk.label }}</span>
+                  <span class="td-link-url">{{ lk.url }}</span>
+                  <span aria-hidden="true">↗</span>
+                </button>
+              </div>
+            </div>
+
+            <div
+              v-if="!detail.description && !detail.acceptance && !detail.actualResult && !detail.requirement && !detail.children?.length"
+              class="td-note"
+            >
+              该任务暂无更多文本描述
+            </div>
+          </template>
+        </div>
+
+        <div class="gb-modal-foot">
+          <div class="td-note">数据来自研发协作平台开放接口，点击刷新获取最新</div>
+          <div class="td-foot-btns">
+            <button type="button" class="btn btn-sm" :disabled="!detail?.markdown" @click="copyAll">复制 Markdown</button>
+            <button type="button" class="btn btn-primary btn-sm" @click="close">关闭</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </Transition>
+</template>
+
+<style scoped>
+.gb-modal.gb-td-modal {
+  width: min(620px, calc(100vw - 24px));
+  max-width: min(620px, calc(100vw - 24px));
+  max-height: calc(100vh - 36px);
+  background: var(--gb-bg);
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+.gb-td-modal .gb-modal-head {
+  padding: 11px 14px;
+  margin: 0;
+  border-bottom: 1px solid var(--gb-border);
+  gap: 8px;
+  flex-shrink: 0;
+}
+.td-head-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  flex-wrap: wrap;
+}
+.td-head-code {
+  font-family: var(--gb-font-mono);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: color-mix(in srgb, #6366f1 82%, var(--gb-fg));
+}
+.td-head-code.is-bug {
+  color: color-mix(in srgb, var(--gb-red) 84%, var(--gb-fg));
+}
+.td-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.zt-kind-tag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 5px;
+  height: 16px;
+  line-height: 16px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+.zt-kind-tag.is-task {
+  color: color-mix(in srgb, #6366f1 82%, var(--gb-fg));
+  background: color-mix(in srgb, #6366f1 14%, transparent);
+}
+.zt-kind-tag.is-bug {
+  color: color-mix(in srgb, var(--gb-red) 84%, var(--gb-fg));
+  background: color-mix(in srgb, var(--gb-red) 15%, transparent);
+}
+.zt-status {
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  line-height: 1.55;
+  background: color-mix(in srgb, var(--gb-fg) 10%, transparent);
+  color: var(--gb-muted);
+}
+.zt-status.st-doing,
+.zt-status.st-active {
+  background: rgba(32, 128, 240, 0.14);
+  color: color-mix(in srgb, var(--gb-primary) 82%, var(--gb-fg));
+}
+.zt-status.st-done,
+.zt-status.st-resolved {
+  background: rgba(24, 160, 88, 0.14);
+  color: color-mix(in srgb, var(--gb-green) 84%, var(--gb-fg));
+}
+.zt-status.st-wait,
+.zt-status.st-pause {
+  background: rgba(240, 160, 32, 0.14);
+  color: color-mix(in srgb, var(--gb-amber) 72%, var(--gb-fg));
+}
+.td-title-bar {
+  padding: 10px 14px 8px;
+  border-bottom: 1px solid var(--gb-border);
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--gb-card) 60%, transparent);
+}
+.td-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.42;
+  color: var(--gb-fg);
+  word-break: break-word;
+  user-select: text;
+}
+.td-body {
+  flex: 1;
+  min-height: 120px;
+  overflow-y: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.td-loading,
+.td-error {
+  padding: 28px 14px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--gb-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.td-error {
+  color: color-mix(in srgb, var(--gb-red) 84%, var(--gb-fg));
+  flex-direction: column;
+}
+.zt-spin {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border: 1.6px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: gb-spin 0.65s linear infinite;
+  flex-shrink: 0;
+}
+.td-meta-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.td-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  background: color-mix(in srgb, var(--gb-fg) 7%, transparent);
+  color: var(--gb-fg);
+  max-width: 100%;
+  user-select: text;
+}
+.td-meta-chip .td-mk {
+  color: var(--gb-muted);
+  flex-shrink: 0;
+}
+.td-meta-chip code {
+  font-family: var(--gb-font-mono);
+  font-size: 10.5px;
+}
+.td-banner-warn {
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--gb-amber) 45%, transparent);
+  background: rgba(240, 160, 32, 0.12);
+  color: color-mix(in srgb, var(--gb-amber) 76%, var(--gb-fg));
+  font-size: 11.5px;
+  line-height: 1.48;
+  user-select: text;
+}
+.td-section {
+  background: var(--gb-card);
+  border: 1px solid var(--gb-border);
+  border-radius: 8px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.td-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--gb-fg);
+}
+.td-section-sub {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--gb-muted);
+  font-family: var(--gb-font-mono);
+}
+.td-subhead {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--gb-primary-text);
+  margin-top: 2px;
+}
+.td-pre {
+  font-size: 12px;
+  line-height: 1.56;
+  color: var(--gb-fg);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  margin: 0;
+}
+.td-children {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.td-child-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--gb-fg);
+}
+.td-child-code {
+  font-family: var(--gb-font-mono);
+  font-size: 10.5px;
+  color: color-mix(in srgb, #6366f1 80%, var(--gb-fg));
+  flex-shrink: 0;
+}
+.td-child-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.td-link-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.td-link-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--gb-border);
+  background: transparent;
+  color: var(--gb-fg);
+  cursor: pointer;
+  transition: all 0.12s var(--gb-ease);
+}
+.td-link-btn:hover {
+  border-color: color-mix(in srgb, var(--gb-primary) 50%, transparent);
+  background: color-mix(in srgb, var(--gb-primary) 10%, transparent);
+}
+.td-link-tag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--gb-primary) 16%, transparent);
+  color: var(--gb-primary-text);
+  flex-shrink: 0;
+}
+.td-link-url {
+  font-size: 11.5px;
+  font-family: var(--gb-font-mono);
+  color: var(--gb-primary-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+.td-note {
+  font-size: 11px;
+  color: var(--gb-subtle);
+  line-height: 1.45;
+}
+.gb-td-modal .gb-modal-foot {
+  padding: 9px 14px;
+  margin: 0;
+  border-top: 1px solid var(--gb-border);
+  flex-shrink: 0;
+  justify-content: space-between;
+  align-items: center;
+}
+.td-foot-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+@keyframes gb-spin {
+  to { transform: rotate(360deg); }
+}
+</style>

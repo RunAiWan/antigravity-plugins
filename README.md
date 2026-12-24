@@ -1,10 +1,10 @@
-# Antigravity 效率插件包（Git 分支 & Worktree + 悬浮终端 + AI 协议转换）
+# Antigravity 效率插件包（GitFlow 工作台 + 悬浮终端 + AI 协议转换）
 
-> 当前版本：**`v2.0.12`** · 查看完整 [更新日志 (CHANGELOG.md)](./CHANGELOG.md) · [GitHub Releases](https://github.com/RunAiWan/antigravity-plugins/releases)
+> 当前版本：**`git-panel v2.0.12`** · **`ghostty-terminal v2.0.13`** · **`ai-gateway-bridge v2.0.12`** · 查看完整 [更新日志 (CHANGELOG.md)](./CHANGELOG.md) · [GitHub Releases](https://github.com/RunAiWan/antigravity-plugins/releases)
 
-一套面向 **Antigravity Desktop** 的零依赖增强插件，原生兼容 **macOS / Windows**，支持浅色与深色主题自适应，并内置 GitHub 新版本检测：
+一套面向 **Antigravity Desktop** 的零依赖增强插件，原生兼容 **macOS / Windows**，支持浅色与深色主题自适应，三款插件版本号各自独立并内置 GitHub 新版本检测：
 
-1. **`git-branches`（Git 分支）**：可视化管理 Git 分支、**Git Worktree（工作树）**、代码 Diff、AI 生成提交说明、合并冲突（含 AI 解冲突与工作树隔离解冲突）、贮藏（Stash）、提交历史与一键建 MR。
+1. **`git-panel`（GitFlow 工作台）**：Vue 3 + TypeScript 模块化架构，可视化管理 Git 分支、**Git Worktree（工作树）**、代码 Diff、Blame、AI 生成提交说明、合并冲突（含 AI 解冲突与工作树隔离解冲突）、贮藏（Stash）、提交历史与一键建 MR。（注：原 `git-branches` 目录已归档保留，后续新功能与修复统一在 `git-panel` 维护。）
 2. **`ghostty-terminal`（悬浮 / 侧栏终端）**：在顶栏提供随用随收的**悬浮终端**与多标签交互式终端（macOS 走 PTY + zsh/bash，Windows 走零依赖 ConPTY + PowerShell/CMD），并支持一键唤起外部终端。
 3. **`ai-gateway-bridge`（AI 协议转换）**：本地零依赖协议桥接，将上游 AI 网关中的 **Anthropic（`/v1/messages`）** 与 **OpenAI** 模型实时转换为 **Google GenAI（`genai`）** 与 **OpenAI Chat Completions** 双协议，让 Antigravity（AGY）/ CC Switch 无缝使用全部模型并完整支持**聊天传图与 `read_file` 看图**；支持流式 SSE、思考链、行内思考等级热切换、工具调用、一键批量测可用、一键同步 CC Switch 与后台独立常驻（开机自启，打开 Antigravity 即可直接使用）。
 
@@ -14,7 +14,7 @@
 
 ### 方式 A：一行命令安装 / 更新（推荐，秒级增量拉取 + 交互式按需勾选插件）
 
-> 安装脚本会列出全部三款插件并**让你按需选择要安装的插件**（直接回车 = 全部）以及按需询问是否安装 Python 3；也支持传参静默指定：`--all`、`--only=git-branches,ai-gateway-bridge`、`--skip=ghostty-terminal`、`--uninstall`。
+> 安装脚本会列出全部三款插件并**让你按需选择要安装的插件**（直接回车 = 全部）以及按需询问是否安装 Python 3；也支持传参静默指定：`--all`、`--only=git-panel,ai-gateway-bridge`、`--skip=ghostty-terminal`、`--uninstall`。
 >
 > 本地缓存目录为 `~/.antigravity-plugins`，首次浅克隆，后续更新走 `git pull` 增量拉取仅需 1~2 秒。Windows 在外部 PowerShell 中执行时，脚本会自动关闭并重启 Antigravity 以释放文件占用；若在 Antigravity 内置终端中执行遇到占用提示，请先手动关闭客户端后重试。
 
@@ -42,7 +42,7 @@ irm https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/install.
 3. **Windows 用户**：双击 `install-win.bat`。
 
 ### 生效方式
-安装完成后，**重启 Antigravity 客户端**（Windows 在外部 PowerShell 执行会自动重启），即可在右侧扩展栏看到 **`Git 分支`**，并在顶栏「打开 IDE」旁看到 **`>_ 终端`** 悬浮入口。
+安装完成后，**重启 Antigravity 客户端**（Windows 在外部 PowerShell 执行会自动重启），即可在右侧扩展栏看到 **`GitFlow 工作台`**，并在顶栏「打开 IDE」旁看到 **`>_ 终端`** 悬浮入口。
 
 ---
 
@@ -75,13 +75,13 @@ irm https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/install.
 
 | 插件 | macOS | Windows |
 | :--- | :--- | :--- |
-| **`git-branches`** | Node.js 18+、Git | Node.js 18+、Git |
+| **`git-panel`** | Node.js 18+、Git | Node.js 18+、Git |
 | **`ghostty-terminal`** | Python 3（系统自带） | **需 Python 3**（仅侧边栏/悬浮内嵌终端需要；脚本会说明用途并询问是否通过 `winget` 安装） |
 | **`ai-gateway-bridge`** | Node.js 18+（仅使用 CC Switch 一键同步时若 Node 较旧需 Python 3 兜底） | 同左 |
 
 ---
 
-## 四、`git-branches` 详细功能指南
+## 四、`git-panel`（GitFlow 工作台）详细功能指南
 
 ### 1. 提交、Diff 与 AI 提交说明
 <p align="center">

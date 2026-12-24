@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>GitFlow 工作台</title>
+  <script>
+    (function () {
+      try {
+        var sp = new URLSearchParams(location.search);
+        if (sp.get('compare') !== '1') return;
+        var root = document.documentElement;
+        root.classList.add('gb-compare-standalone');
+        var bg = sp.get('bg');
+        var fg = sp.get('fg');
+        if (bg) root.style.setProperty('--gb-bg', bg);
+        if (fg) root.style.setProperty('--gb-fg', fg);
+        var isLight = false;
+        if (bg) {
+          var m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+          if (m) isLight = (Number(m[1]) * 299 + Number(m[2]) * 587 + Number(m[3]) * 114) / 1000 > 140;
+          else if (/^#([0-9a-f]{6})$/i.test(bg)) {
+            var h = bg.slice(1);
+            isLight = (parseInt(h.slice(0, 2), 16) * 299 + parseInt(h.slice(2, 4), 16) * 587 + parseInt(h.slice(4, 6), 16) * 114) / 1000 > 140;
+          }
+        }
+        root.classList.toggle('gb-compare-light', isLight);
+      } catch (e) {}
+    })();
+  </script>
+  <script src="/preload.js"></script>
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module" src="/src/client/main.ts"></script>
+</body>
+</html>

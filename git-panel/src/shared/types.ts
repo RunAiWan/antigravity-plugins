@@ -1,0 +1,278 @@
+/**
+ * 前后端共享强类型定义（Git 面板）
+ */
+
+export interface ApiResult {
+  ok: boolean;
+  error?: string;
+  message?: string;
+  [key: string]: any;
+}
+
+export interface FileChangeItem {
+  xy: string;
+  x: string;
+  y: string;
+  file: string;
+  name: string;
+  dir: string;
+  isConflict: boolean;
+  isUntracked: boolean;
+  isStaged: boolean;
+  isUnstaged: boolean;
+  stagedCode: string;
+  unstagedCode: string;
+  resolved?: boolean;
+}
+
+export interface RepoChanges {
+  total: number;
+  staged: number;
+  unstaged: number;
+  conflicts: number;
+  resolvedUnstagedCount: number;
+  stagedFiles: FileChangeItem[];
+  unstagedFiles: FileChangeItem[];
+  conflictFiles: FileChangeItem[];
+  files: FileChangeItem[];
+}
+
+export interface LocalBranchItem {
+  name: string;
+  hash: string;
+  relTime: string;
+  upstream: string;
+  ahead: number;
+  behind: number;
+  gone: boolean;
+  isCurrent: boolean;
+  subject: string;
+  worktreePath?: string;
+}
+
+export interface RemoteBranchItem {
+  name: string;
+  hash: string;
+  relTime: string;
+  subject: string;
+}
+
+export interface ConflictTargetMeta {
+  targetEnv: string;
+  sourceBranch?: string;
+  tempBranch?: string;
+  createdAt?: number;
+}
+
+export interface WorktreeItem {
+  path: string;
+  name: string;
+  branch: string;
+  head?: string;
+  exists?: boolean;
+  isMain?: boolean;
+  isActive?: boolean;
+  detached?: boolean;
+  bare?: boolean;
+  locked?: boolean;
+  prunable?: boolean;
+  shortHash?: string;
+  relTime?: string;
+  subject?: string;
+  changesCount?: number;
+  conflictsCount?: number;
+  unpushedCount?: number;
+  isMergedToMain?: boolean;
+  isMerging?: boolean;
+  hasRemote?: boolean;
+  hasNodeModules?: boolean;
+  isNodeModulesSymlink?: boolean;
+  nodeModulesMode?: string;
+  depsCloning?: boolean;
+  conflictTarget?: ConflictTargetMeta | null;
+  remoteTempBranch?: string;
+}
+
+export interface StashItem {
+  ref: string;
+  relTime: string;
+  message: string;
+}
+
+export interface CommitItem {
+  hash: string;
+  relTime: string;
+  author: string;
+  subject: string;
+}
+
+export interface SubmoduleItem {
+  name: string;
+  relPath: string;
+  path: string;
+  currentBranch: string;
+  detached: boolean;
+  headHash: string;
+  upstream: string;
+  ahead: number;
+  behind: number;
+  changes: RepoChanges;
+  localBranches: LocalBranchItem[];
+  remoteBranches: RemoteBranchItem[];
+  stashes: StashItem[];
+  commits: CommitItem[];
+}
+
+export interface ZentaoBindingItem {
+  key: string;
+  id?: string | number;
+  kind?: string;
+  title?: string;
+  status?: string;
+  statusLabel?: string;
+  url?: string;
+  backendName?: string;
+  boundAt?: number;
+  [key: string]: any;
+}
+
+export interface TaskSourceSummary {
+  available: boolean;
+  activeProvider: string;
+  devcollabConfigured?: boolean;
+  assigneeId?: string;
+  baseUrl?: string;
+  [key: string]: any;
+}
+
+export type ConflictFinishPhase = 'committing' | 'pushing' | 'cleaning' | 'done' | 'mr_fallback' | 'aborted' | 'error';
+
+export interface ConflictFinishEvent {
+  id: string;
+  targetEnv: string;
+  phase: ConflictFinishPhase;
+  detail: string;
+  mrUrl?: string;
+  mrCreated?: boolean;
+  tempBranch?: string;
+  error?: string;
+  startedAt: number;
+  updatedAt: number;
+}
+
+export interface RepoState {
+  ok: boolean;
+  unchanged?: boolean;
+  etag?: string;
+  platform: string;
+  repoRoot: string;
+  repoName: string;
+  mainRepoRoot: string;
+  mainRepoName: string;
+  currentBranch: string;
+  detached: boolean;
+  headHash: string;
+  upstream: string;
+  ahead: number;
+  behind: number;
+  isMerging: boolean;
+  mergeMessage: string;
+  hasMrScript: boolean;
+  hasMods: boolean;
+  modsName: string;
+  zentaoAvailable: boolean;
+  taskSource?: TaskSourceSummary;
+  zentaoBindings: Record<string, ZentaoBindingItem>;
+  submodules: SubmoduleItem[];
+  worktrees: WorktreeItem[];
+  changes: RepoChanges;
+  localBranches: LocalBranchItem[];
+  remoteBranches: RemoteBranchItem[];
+  stashes: StashItem[];
+  commits: CommitItem[];
+  conflictFinishEvents?: ConflictFinishEvent[];
+  error?: string;
+}
+
+export interface IdeItem {
+  id: string;
+  name: string;
+  bin?: string;
+}
+
+export interface AiModelItem {
+  id: string;
+  label: string;
+  shortLabel?: string;
+  provider?: string;
+  source?: string;
+}
+
+export interface AiConfigState {
+  selectedModel: string;
+  custom?: {
+    enabled?: boolean;
+    provider?: string;
+    baseUrl?: string;
+    apiKeyMasked?: string;
+    hasApiKey?: boolean;
+    models?: string[];
+  };
+  [key: string]: any;
+}
+
+// 字段名必须与后端 /api/file-compare 返回体严格一致（leftText/rightText/isBinary/truncated/firstLine），
+// 对齐 git-branches 参考实现，曾因命名不一致导致对比弹窗整片空白。
+export interface CompareData {
+  ok: boolean;
+  file: string;
+  conflict?: boolean;
+  conflictView?: 'ours-working' | 'ours-theirs';
+  ignoreWs?: boolean;
+  leftTitle?: string;
+  rightTitle?: string;
+  leftRef?: string;
+  rightRef?: string;
+  leftFile?: string;
+  rightFile?: string;
+  leftText: string;
+  rightText: string;
+  diff?: string;
+  firstLine?: number;
+  isBinary?: boolean;
+  truncated?: boolean;
+  canRevertHunk?: boolean;
+  currentUser?: { name?: string; email?: string };
+  editorSettings?: { tabSize?: number; wordWrap?: string; fontSize?: number };
+  error?: string;
+}
+
+export interface BlameLineInfo {
+  line: number;
+  filename?: string;
+  hash: string;
+  shortHash: string;
+  author: string;
+  authorMail?: string;
+  authorTime: number;
+  summary: string;
+  isUncommitted?: boolean;
+  isSelf?: boolean;
+}
+
+export interface FileHistoryCommit {
+  hash: string;
+  shortHash: string;
+  parentHash?: string;
+  author: string;
+  authorTime?: number;
+  relTime: string;
+  date?: string;
+  subject: string;
+  filePath?: string;
+  additions?: number;
+  deletions?: number;
+  isSelf?: boolean;
+  authorMail?: string;
+  fileAtCommit?: string;
+}

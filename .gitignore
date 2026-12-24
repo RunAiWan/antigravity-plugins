@@ -3,3 +3,8 @@ Thumbs.db
 desktop.ini
 *.log
 node_modules/
+dist/
+.vite/
+.ai-tmp/
+.env
+.env.*
