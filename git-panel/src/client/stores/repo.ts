@@ -55,6 +55,7 @@ export const repoStore = reactive({
   inFlightLoad: null as Promise<void> | null,
   mutatingCount: 0,
   conflictFinishing: false,
+  conflictFinishMode: '' as '' | 'push' | 'abort',
 });
 
 export function beginMutation(): void {

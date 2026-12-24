@@ -2,10 +2,10 @@
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
 import type { FileChangeItem } from '@shared/types';
 import { apiGet, apiPost } from '@/api/client';
-import { repoStore, beginMutation, endMutation, syncStateAfterAction, openFileInIdeOrPane, switchWorkspace, setPendingAction, clearPendingAction, isPendingAction } from '@/stores/repo';
+import { repoStore, currentWorktree, beginMutation, endMutation, syncStateAfterAction, openFileInIdeOrPane, switchWorkspace, setPendingAction, clearPendingAction, isPendingAction } from '@/stores/repo';
 import { aiStore, selectAiModel, testSelectedAiModel } from '@/stores/ai';
 import { openFileCompare } from '@/stores/compare';
-import { markEnvsResolvedInMrPanel } from '@/stores/mr';
+import { markEnvsResolvedInMrPanel, notifyConflictFinishStart, notifyConflictFinishDone } from '@/stores/mr';
 import { showToast } from '@/stores/toast';
 import { extBadgeInfo, normalizeWsPath, samePath } from '@/utils/path';
 
@@ -253,10 +253,16 @@ async function handleCommit(pushAfter = false): Promise<void> {
   const r = activeRepo.value;
   const ws = activeWorkspace.value;
   if (!r || !ws || committing.value) return;
+  const conflictEnv = !props.isSubmodule ? (currentWorktree.value?.conflictTarget?.targetEnv || '') : '';
   if (pushAfter && r.changes.total === 0 && (isUnpublished.value || r.ahead > 0)) {
     committing.value = true;
     commitAction.value = 'push';
     beginMutation();
+    if (conflictEnv) {
+      repoStore.conflictFinishing = true;
+      repoStore.conflictFinishMode = 'push';
+      notifyConflictFinishStart(conflictEnv, `正在推送合并至 ${conflictEnv} 并销毁临时工作树…`);
+    }
     try {
       const res = await apiPost('/api/push', { workspace: ws });
       if (res.ok) {
@@ -266,6 +272,11 @@ async function handleCommit(pushAfter = false): Promise<void> {
         showToast(res.error || '推送失败', 'err', 4500);
       }
     } finally {
+      if (conflictEnv) {
+        notifyConflictFinishDone(conflictEnv);
+        repoStore.conflictFinishing = false;
+        repoStore.conflictFinishMode = '';
+      }
       endMutation();
       committing.value = false;
       commitAction.value = '';
@@ -280,6 +291,11 @@ async function handleCommit(pushAfter = false): Promise<void> {
   committing.value = true;
   commitAction.value = pushAfter ? 'push' : 'only';
   beginMutation();
+  if (pushAfter && conflictEnv) {
+    repoStore.conflictFinishing = true;
+    repoStore.conflictFinishMode = 'push';
+    notifyConflictFinishStart(conflictEnv, `正在合并推送至 ${conflictEnv} 并销毁临时工作树…`);
+  }
   try {
     const res = await apiPost('/api/commit', {
       workspace: ws,
@@ -314,6 +330,11 @@ async function handleCommit(pushAfter = false): Promise<void> {
       showToast(res.error || '提交失败', 'err', 4500);
     }
   } finally {
+    if (pushAfter && conflictEnv) {
+      notifyConflictFinishDone(conflictEnv);
+      repoStore.conflictFinishing = false;
+      repoStore.conflictFinishMode = '';
+    }
     endMutation();
     committing.value = false;
     commitAction.value = '';

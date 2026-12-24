@@ -20,6 +20,7 @@ import {
 } from '@/stores/ai';
 import { openFileCompare } from '@/stores/compare';
 import {
+  mrStore,
   markEnvsResolvedInMrPanel,
   markConflictFinishEventConsumed,
   notifyConflictFinishStart,
@@ -74,6 +75,15 @@ const pendingStageCount = computed(() => repoStore.repo?.changes?.resolvedUnstag
 const mergeReady = computed(() => isMerging.value && conflictsCount.value === 0);
 const conflictTargetEnv = computed(() => currentWorktree.value?.conflictTarget?.targetEnv || '');
 const isDetachedNoTarget = computed(() => Boolean(repoStore.repo?.detached && !conflictTargetEnv.value));
+const activeEnvFinishEvent = computed(() => {
+  const env = conflictTargetEnv.value;
+  if (!env) return null;
+  const ev = mrStore.conflictFinishing[env];
+  return ev && (ev.phase === 'committing' || ev.phase === 'pushing' || ev.phase === 'cleaning') ? ev : null;
+});
+const isFinishingConflict = computed(() =>
+  Boolean(conflictTargetEnv.value && (repoStore.conflictFinishing || activeEnvFinishEvent.value)),
+);
 
 watch(
   () => aiReport.value?.at,
@@ -86,6 +96,12 @@ watch(
 );
 
 const bannerText = computed(() => {
+  if (isFinishingConflict.value && conflictTargetEnv.value) {
+    if (busyAction.value === 'abort' || repoStore.conflictFinishMode === 'abort') {
+      return `正在中止 ${conflictTargetEnv.value} 合并并销毁临时工作树…`;
+    }
+    return activeEnvFinishEvent.value?.detail || `正在合并推送至 ${conflictTargetEnv.value} 并销毁临时工作树，完成后自动切回 MR 面板…`;
+  }
   if (busyAction.value === 'finish-push' && conflictTargetEnv.value) {
     return `正在合并并推送至 ${conflictTargetEnv.value}，完成后将自动销毁工作树并切回 MR 面板…`;
   }
@@ -230,6 +246,7 @@ async function finishMerge(pushAfter: boolean): Promise<void> {
   beginMutation();
   if (pushAfter && targetEnv) {
     repoStore.conflictFinishing = true;
+    repoStore.conflictFinishMode = 'push';
     notifyConflictFinishStart(targetEnv, `正在暂存并合并提交至 ${targetEnv}…`);
   }
   try {
@@ -282,6 +299,7 @@ async function finishMerge(pushAfter: boolean): Promise<void> {
     if (pushAfter && targetEnv) {
       notifyConflictFinishDone(targetEnv);
       repoStore.conflictFinishing = false;
+      repoStore.conflictFinishMode = '';
     }
     endMutation();
     busy.value = false;
@@ -312,7 +330,10 @@ async function abortMerge(): Promise<void> {
   busy.value = true;
   busyAction.value = 'abort';
   beginMutation();
-  if (targetEnv) repoStore.conflictFinishing = true;
+  if (targetEnv) {
+    repoStore.conflictFinishing = true;
+    repoStore.conflictFinishMode = 'abort';
+  }
   try {
     const res = await apiPost('/api/merge', { workspace: r.repoRoot, action: 'abort' });
     if (res.ok) {
@@ -339,7 +360,10 @@ async function abortMerge(): Promise<void> {
       showToast(res.error || '中止合并失败', 'err');
     }
   } finally {
-    if (targetEnv) repoStore.conflictFinishing = false;
+    if (targetEnv) {
+      repoStore.conflictFinishing = false;
+      repoStore.conflictFinishMode = '';
+    }
     endMutation();
     busy.value = false;
     busyAction.value = '';
@@ -395,13 +419,13 @@ async function restoreConflicts(): Promise<void> {
 <template>
   <div class="banners-stack">
     <!-- 合并中 / 冲突主横幅（一键推送/中止销毁途中保持可见，防中间态切换闪烁） -->
-    <div v-if="isMerging || (conflictTargetEnv && repoStore.conflictFinishing)" class="merge-banner" :class="{ 'is-ready': mergeReady && !repoStore.conflictFinishing, 'is-ai': resolving?.running || repoStore.conflictFinishing }">
+    <div v-if="isMerging || isFinishingConflict" class="merge-banner" :class="{ 'is-ready': mergeReady && !isFinishingConflict, 'is-ai': resolving?.running || isFinishingConflict }">
       <div class="mb-top">
         <span class="mb-text">
-          <span v-if="resolving?.running || repoStore.conflictFinishing" class="ai-spinner" aria-hidden="true"></span>
+          <span v-if="resolving?.running || isFinishingConflict" class="ai-spinner" aria-hidden="true"></span>
           {{ bannerText }}
         </span>
-        <div v-if="!repoStore.conflictFinishing" class="mb-actions">
+        <div v-if="!isFinishingConflict" class="mb-actions">
           <button v-if="conflictsCount > 0" class="btn btn-sm" @click="toggleConflictPanel">
             {{ showConflictDetail ? '收起冲突' : '查看冲突' }}
           </button>
@@ -436,7 +460,7 @@ async function restoreConflicts(): Promise<void> {
       </div>
 
       <!-- AI 模型状态与测活条（一键推送/销毁收尾途中隐藏，保持清爽专注的 loading 提示） -->
-      <div v-if="!repoStore.conflictFinishing" class="ai-model-bar">
+      <div v-if="!isFinishingConflict" class="ai-model-bar">
         <span
           class="ai-dot"
           :class="health?.testing ? 'testing' : health ? (health.ok ? 'ok' : 'err') : ''"
@@ -564,7 +588,7 @@ async function restoreConflicts(): Promise<void> {
     <!-- 受保护分支 MR 回退横幅 -->
     <div v-if="repoStore.mrFallbackBanner" class="merge-banner is-info">
       <div class="mb-top">
-        <span class="mb-text">⚡ {{ repoStore.mrFallbackBanner.text }}</span>
+        <span class="mb-text">⚡ {{ repoStore.mrFallbackBanner.text.replace(/^⚡\s*/, '') }}</span>
         <div class="mb-actions">
           <button
             v-if="repoStore.mrFallbackBanner.mrUrl"

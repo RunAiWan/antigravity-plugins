@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## git-panel v2.0.14 (2026-12-24)
+- MR与Jenkins构建状态解耦并新增后台构建条、修复Windows受保护分支invalid_token及解冲突横幅重复
+
 ## git-panel v2.0.13 (2026-12-24)
 - 按工作区持久化提交说明草稿与自动暂存勾选，切换Tab不再丢失
 

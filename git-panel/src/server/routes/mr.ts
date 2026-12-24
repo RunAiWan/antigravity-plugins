@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import type { SidecarApp } from 'sidecar_sdk';
 import { findMrScriptPath, resolveRepoRoot, runGit } from '../git/core.js';
 import { getRepoState } from '../git/state.js';
-import { closeGitLabMrsByUrls, mrCheckFetchInFlight, mrJobs, runSerializedRepoFetch, spawnMrJob, stopJenkinsBuild } from '../gitlab/index.js';
+import { closeGitLabMrsByUrls, dismissJenkinsBuild, getJenkinsBuildsForRepo, mrCheckFetchInFlight, mrJobs, parseJenkinsBuildsFromJob, runSerializedRepoFetch, spawnMrJob, stopJenkinsBuild } from '../gitlab/index.js';
 import { getConflictFinishEvents } from '../worktree/deps.js';
 import { repairSubmoduleOrigin } from '../worktree/deps.js';
 import { normalizeWsJobKey } from '../ai/index.js';
@@ -76,10 +76,14 @@ app.api('/api/create-mr/status', async (data) => {
   if (!job) return { ok: false, error: '未找到 MR 执行任务' };
   const urlMatches = [...new Set<string>((job.output.match(/https?:\/\/[^\s"'<>）)]+/g) || []))]
     .filter((u: string) => !/\.git(?:[?#]|$)/i.test(u) && !/\/merge_requests\/new(?:[?#]|$)/i.test(u));
-  const state = job.running ? null : await getRepoState(job.repoRoot).catch(() => null);
+  const state = (job.running && !job.mrPhaseDone) ? null : await getRepoState(job.repoRoot).catch(() => null);
   return {
     ok: true,
     running: job.running,
+    mrPhaseDone: Boolean(job.mrPhaseDone),
+    inJenkinsPhase: Boolean(job.inJenkinsPhase),
+    jenkinsTimedOut: Boolean(job.jenkinsTimedOut),
+    jenkinsBuilds: job.inJenkinsPhase ? parseJenkinsBuildsFromJob(job) : [],
     code: job.code,
     output: job.output,
     urls: urlMatches,
@@ -90,6 +94,24 @@ app.api('/api/create-mr/status', async (data) => {
     state,
   };
 }, 'GET');
+
+app.api('/api/create-mr/jenkins-builds', async (data) => {
+  try {
+    const repoRoot = await resolveRepoRoot(data.workspace);
+    const builds = getJenkinsBuildsForRepo(repoRoot);
+    return { ok: true, builds };
+  } catch (err) {
+    return { ok: false, error: err.message, builds: [] };
+  }
+}, 'GET');
+
+app.api('/api/create-mr/dismiss-jenkins', async (data) => {
+  const jobId = String(data.jobId || '').trim();
+  const env = String(data.env || '').trim();
+  if (!jobId || !env) return { ok: false, error: '缺少 jobId 或 env' };
+  const ok = dismissJenkinsBuild(jobId, env);
+  return { ok };
+}, 'POST');
 
 app.api('/api/create-mr/input', async (data) => {
   const job = mrJobs.get(String(data.jobId || ''));

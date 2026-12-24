@@ -147,6 +147,23 @@ export interface TaskSourceSummary {
 
 export type ConflictFinishPhase = 'committing' | 'pushing' | 'cleaning' | 'done' | 'mr_fallback' | 'aborted' | 'error';
 
+export type BgJenkinsState = 'queued' | 'building' | 'success' | 'aborted' | 'error' | 'timeout';
+
+export interface BgJenkinsBuild {
+  id: string;
+  jobId: string;
+  repoRoot: string;
+  env: string;
+  state: BgJenkinsState;
+  detail: string;
+  queueId?: string;
+  buildNumber?: string;
+  url?: string;
+  startedAt: number;
+  finishedAt?: number;
+  active: boolean;
+}
+
 export interface ConflictFinishEvent {
   id: string;
   targetEnv: string;

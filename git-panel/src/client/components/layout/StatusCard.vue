@@ -17,6 +17,7 @@ import {
 } from '@/stores/repo';
 import { showToast } from '@/stores/toast';
 import {
+  mrStore,
   markEnvsResolvedInMrPanel,
   markConflictFinishEventConsumed,
   notifyConflictFinishStart,
@@ -39,6 +40,13 @@ const currentBinding = computed(() => {
 
 const conflictTarget = computed(() => currentWorktree.value?.conflictTarget || null);
 const hasConflictMergeCommit = computed(() => (currentWorktree.value?.unpushedCount || 0) > 0);
+const isConflictEnvFinishing = computed(() => {
+  const env = conflictTarget.value?.targetEnv;
+  if (!env) return false;
+  if (repoStore.conflictFinishing || finishingConflict.value || destroyingConflict.value) return true;
+  const ev = mrStore.conflictFinishing[env];
+  return Boolean(ev && (ev.phase === 'committing' || ev.phase === 'pushing' || ev.phase === 'cleaning'));
+});
 const canFinishConflict = computed(() => {
   const r = repoStore.repo;
   return Boolean(conflictTarget.value && hasConflictMergeCommit.value && r && r.changes.conflicts === 0 && r.changes.total === 0);
@@ -94,8 +102,10 @@ async function handleFinishConflictWorktree(): Promise<void> {
   if (!r || !ct || finishingConflict.value) return;
 
   finishingConflict.value = true;
+  repoStore.conflictFinishing = true;
+  repoStore.conflictFinishMode = 'push';
   beginMutation();
-  notifyConflictFinishStart(ct.targetEnv, `正在推送并合入 origin/${ct.targetEnv}…`);
+  notifyConflictFinishStart(ct.targetEnv, `正在推送合并至 origin/${ct.targetEnv} 并销毁临时工作树…`);
   try {
     const res = await apiPost('/api/worktree/conflict-finish', {
       workspace: r.repoRoot,
@@ -136,6 +146,8 @@ async function handleFinishConflictWorktree(): Promise<void> {
     }
   } finally {
     notifyConflictFinishDone(ct.targetEnv);
+    repoStore.conflictFinishing = false;
+    repoStore.conflictFinishMode = '';
     endMutation();
     finishingConflict.value = false;
     clearPendingAction();
@@ -148,6 +160,8 @@ async function handleDestroyAbandonedConflictWorktree(): Promise<void> {
   if (!r || !ct || destroyingConflict.value) return;
 
   destroyingConflict.value = true;
+  repoStore.conflictFinishing = true;
+  repoStore.conflictFinishMode = 'abort';
   beginMutation();
   try {
     const res = await apiPost('/api/merge', { workspace: r.repoRoot, action: 'abort' });
@@ -173,6 +187,8 @@ async function handleDestroyAbandonedConflictWorktree(): Promise<void> {
       showToast(res.error || '销毁解冲突工作树失败', 'err');
     }
   } finally {
+    repoStore.conflictFinishing = false;
+    repoStore.conflictFinishMode = '';
     endMutation();
     destroyingConflict.value = false;
     clearPendingAction();
@@ -258,14 +274,13 @@ async function handleDestroyAbandonedConflictWorktree(): Promise<void> {
       :show-unbound="true"
     />
 
-    <!-- 冲突工作树完成按钮条（合并中或正在一键推送/销毁途中时隐藏，避免中间态闪出重复按钮） -->
-    <div v-if="conflictTarget && !repoStore.repo.isMerging && !repoStore.conflictFinishing" class="conflict-finish-bar" :class="{ 'is-empty': !hasConflictMergeCommit }">
+    <!-- 冲突工作树完成按钮条（合并中、正在推送销毁途中或上方已展示受保护分支 MR 回退横幅时隐藏，杜绝重复显示） -->
+    <div v-if="conflictTarget && !repoStore.repo.isMerging && !isConflictEnvFinishing && !repoStore.mrFallbackBanner" class="conflict-finish-bar" :class="{ 'is-empty': !hasConflictMergeCommit }">
       <span class="cf-desc">
-        目标分支：<strong>{{ conflictTarget.targetEnv }}</strong>
-        <template v-if="repoStore.repo.changes.conflicts > 0">（尚有 {{ repoStore.repo.changes.conflicts }} 个冲突未解）</template>
-        <template v-else-if="repoStore.repo.changes.total > 0">（存在未提交改动，可先提交后再推送并销毁）</template>
-        <template v-else-if="hasConflictMergeCommit">（已合并提交，可推送并销毁）</template>
-        <template v-else>（尚未产生合并提交，可直接销毁并回 MR 面板）</template>
+        <template v-if="repoStore.repo.changes.conflicts > 0">尚有 {{ repoStore.repo.changes.conflicts }} 个冲突未解</template>
+        <template v-else-if="repoStore.repo.changes.total > 0">存在未提交改动，请先提交后再推送并销毁</template>
+        <template v-else-if="hasConflictMergeCommit">已合并提交，可推送合入并销毁工作树</template>
+        <template v-else>尚未产生合并提交，可直接销毁并回 MR 面板</template>
       </span>
       <div class="cf-actions">
         <template v-if="hasConflictMergeCommit">

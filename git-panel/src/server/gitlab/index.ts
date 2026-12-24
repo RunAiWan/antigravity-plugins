@@ -1,4 +1,4 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
@@ -80,8 +80,59 @@ export function parseGitLabRemoteInfo(remoteUrl) {
   return { protocol, host, projectPath };
 }
 
+let cachedWinRegToken = { ts: 0, value: '' };
+
+function readWindowsRegistryGitLabToken(): string {
+  if (process.platform !== 'win32') return '';
+  const now = Date.now();
+  if (cachedWinRegToken.ts && now - cachedWinRegToken.ts < 60000) {
+    return cachedWinRegToken.value;
+  }
+  const keys = [
+    'HKCU\\Environment',
+    'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment',
+  ];
+  const varNames = ['GITLAB_TOKEN', 'GL_TOKEN', 'GITLAB_PRIVATE_TOKEN'];
+  let found = '';
+  for (const key of keys) {
+    for (const varName of varNames) {
+      try {
+        const out = execFileSync('reg.exe', ['query', key, '/v', varName], {
+          encoding: 'utf-8',
+          timeout: 2500,
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        });
+        const m = String(out || '').match(new RegExp(`\\b${varName}\\s+REG_(?:EXPAND_)?SZ\\s+(.+)$`, 'im'));
+        if (m && m[1]?.trim()) {
+          found = m[1].trim();
+          break;
+        }
+      } catch {}
+    }
+    if (found) break;
+  }
+  cachedWinRegToken = { ts: now, value: found };
+  return found;
+}
+
+function isUsableConfigToken(val: string): boolean {
+  const s = String(val || '').trim();
+  if (!s) return false;
+  if (/^(keyring|empty|none|null|\*+)$/i.test(s) || /^keyring:/i.test(s)) return false;
+  return true;
+}
+
+export interface GlabTokenCandidate {
+  token: string;
+  isOauth2?: boolean;
+  fromEnv?: boolean;
+}
+
 export function readGlabHostAuth(targetHost) {
-  const envToken = String(process.env.GITLAB_TOKEN || process.env.GL_TOKEN || process.env.GITLAB_PRIVATE_TOKEN || '').trim();
+  const procEnvToken = String(process.env.GITLAB_TOKEN || process.env.GL_TOKEN || process.env.GITLAB_PRIVATE_TOKEN || '').trim();
+  const winRegToken = !procEnvToken ? readWindowsRegistryGitLabToken() : '';
+  const envToken = procEnvToken || winRegToken;
   const home = homedir();
   const cfgCandidates = [
     process.env.GLAB_CONFIG_DIR ? join(process.env.GLAB_CONFIG_DIR, 'config.yml') : '',
@@ -101,9 +152,9 @@ export function readGlabHostAuth(targetHost) {
       let inHosts = false;
       let hostIndent = -1;
       let curHost = '';
-      let matched = null;
-      let firstEntry = null;
-      const entries = {};
+      let matched: any = null;
+      let firstEntry: any = null;
+      const entries: Record<string, any> = {};
       for (const line of lines) {
         if (/^hosts:\s*(?:#.*)?$/.test(line)) { inHosts = true; hostIndent = -1; continue; }
         if (!inHosts) continue;
@@ -116,7 +167,14 @@ export function readGlabHostAuth(targetHost) {
           const hm = line.trim().match(/^([^:\s][^]*?):\s*(?:#.*)?$/);
           if (hm) {
             curHost = hm[1].trim().replace(/^['"]|['"]$/g, '');
-            entries[curHost] = entries[curHost] || { host: curHost, token: '', apiProtocol: '', apiHost: '' };
+            entries[curHost] = entries[curHost] || {
+              host: curHost,
+              token: '',
+              apiProtocol: '',
+              apiHost: '',
+              isOauth2: false,
+              useKeyring: false,
+            };
             if (!firstEntry) firstEntry = entries[curHost];
           }
           continue;
@@ -126,9 +184,12 @@ export function readGlabHostAuth(targetHost) {
         if (!kv) continue;
         const k = kv[1];
         const v = kv[2].replace(/\s+#.*$/, '').trim().replace(/^['"]|['"]$/g, '');
-        if (k === 'token' && v) entries[curHost].token = v;
+        if (k === 'token' && isUsableConfigToken(v)) entries[curHost].token = v;
         else if (k === 'api_protocol' && v) entries[curHost].apiProtocol = v;
         else if (k === 'api_host' && v) entries[curHost].apiHost = v;
+        else if (k === 'is_oauth2' && /^true$/i.test(v)) entries[curHost].isOauth2 = true;
+        else if (k === 'oauth2_refresh_token' && v) entries[curHost].isOauth2 = true;
+        else if (k === 'use_keyring' && /^true$/i.test(v)) entries[curHost].useKeyring = true;
       }
       for (const [h, info] of Object.entries(entries)) {
         const lh = h.toLowerCase();
@@ -142,15 +203,36 @@ export function readGlabHostAuth(targetHost) {
         ? matched
         : (nonEmptyEntries.length === 1 ? nonEmptyEntries[0] : (Object.keys(entries).length === 1 ? firstEntry : null));
       if (picked && (picked.token || envToken)) {
+        const candidates: GlabTokenCandidate[] = [];
+        if (envToken) {
+          candidates.push({ token: envToken, isOauth2: false, fromEnv: true });
+        }
+        if (picked.token && picked.token !== envToken) {
+          candidates.push({ token: picked.token, isOauth2: Boolean(picked.isOauth2), fromEnv: false });
+        }
         return {
           token: envToken || picked.token,
+          isOauth2: envToken ? false : Boolean(picked.isOauth2),
+          useKeyring: Boolean(picked.useKeyring),
+          candidates,
+          winRegToken,
           apiProtocol: picked.apiProtocol || '',
           apiHost: picked.apiHost || picked.host || '',
         };
       }
     } catch {}
   }
-  if (envToken) return { token: envToken, apiProtocol: '', apiHost: '' };
+  if (envToken) {
+    return {
+      token: envToken,
+      isOauth2: false,
+      useKeyring: false,
+      candidates: [{ token: envToken, isOauth2: false, fromEnv: true }],
+      winRegToken,
+      apiProtocol: '',
+      apiHost: '',
+    };
+  }
   return null;
 }
 
@@ -188,15 +270,23 @@ export async function closeGitLabMrsByUrls(
         const proto = auth.apiProtocol || uObj.protocol.replace(':', '') || remote?.protocol || 'https';
         const host = auth.apiHost || uObj.host || remote?.host;
         const apiUrl = `${proto}://${host}/api/v4/projects/${encodeURIComponent(projectPath)}/merge_requests/${iid}`;
-        const resp = await fetch(apiUrl, {
+        const buildHeaders = (useBearer: boolean): Record<string, string> => ({
+          ...(useBearer ? { Authorization: `Bearer ${auth.token}` } : { 'PRIVATE-TOKEN': auth.token }),
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        });
+        let resp = await fetch(apiUrl, {
           method: 'PUT',
-          headers: {
-            'PRIVATE-TOKEN': auth.token,
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-          },
+          headers: buildHeaders(Boolean(auth.isOauth2)),
           body: JSON.stringify({ state_event: 'close' }),
         });
+        if (resp.status === 401) {
+          resp = await fetch(apiUrl, {
+            method: 'PUT',
+            headers: buildHeaders(!auth.isOauth2),
+            body: JSON.stringify({ state_event: 'close' }),
+          });
+        }
         if (resp.ok) {
           done = true;
         } else {
@@ -229,51 +319,86 @@ export async function tryAutoCreateAndMergeGitLabApi(wtPath, tempBranch, targetE
     const remote = parseGitLabRemoteInfo(remoteOut);
     if (!remote) return { created: false, merged: false, mrUrl: '', mrIid: '', error: '', noToken: true };
     const auth = readGlabHostAuth(remote.host);
-    if (!auth?.token) return { created: false, merged: false, mrUrl: '', mrIid: '', error: '', noToken: true };
+    const candidates: GlabTokenCandidate[] = auth?.candidates?.length
+      ? auth.candidates
+      : (auth?.token ? [{ token: auth.token, isOauth2: Boolean(auth.isOauth2) }] : []);
+    if (!candidates.length) return { created: false, merged: false, mrUrl: '', mrIid: '', error: '', noToken: true };
 
     const apiProto = auth.apiProtocol || remote.protocol || 'https';
     const apiHost = auth.apiHost || remote.host;
     const apiBase = `${apiProto}://${apiHost}/api/v4/projects/${encodeURIComponent(remote.projectPath)}`;
-    const headers = {
-      'PRIVATE-TOKEN': auth.token,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    };
 
-    const reqJson = async (url, init = {}) => {
+    // 展开所有候选鉴权头（优先按 isOauth2 选择 Bearer / PRIVATE-TOKEN，401/invalid_token 时自动切换并尝试下一候选）
+    const headerAttempts: Array<{ headers: Record<string, string>; fromEnv?: boolean }> = [];
+    for (const c of candidates) {
+      const primaryBearer = Boolean(c.isOauth2);
+      headerAttempts.push({
+        fromEnv: c.fromEnv,
+        headers: {
+          ...(primaryBearer ? { Authorization: `Bearer ${c.token}` } : { 'PRIVATE-TOKEN': c.token }),
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+      });
+      headerAttempts.push({
+        fromEnv: c.fromEnv,
+        headers: {
+          ...(!primaryBearer ? { Authorization: `Bearer ${c.token}` } : { 'PRIVATE-TOKEN': c.token }),
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+      });
+    }
+
+    let activeHeaders = headerAttempts[0].headers;
+    const reqJsonWithHeaders = async (url, reqHeaders: Record<string, string>, init: any = {}) => {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 20000);
       try {
-        const resp = await fetch(url, { ...init, headers, signal: ctrl.signal });
+        const resp = await fetch(url, { ...init, headers: reqHeaders, signal: ctrl.signal });
         const text = await resp.text();
-        let json = null;
+        let json: any = null;
         try { json = JSON.parse(text); } catch {}
         return { ok: resp.ok, status: resp.status, json, text };
       } finally {
         clearTimeout(timer);
       }
     };
+    const reqJson = (url, init: any = {}) => reqJsonWithHeaders(url, activeHeaders, init);
 
     let mrIid = '';
     let mrUrl = '';
-    const createRes = await reqJson(`${apiBase}/merge_requests`, {
-      method: 'POST',
-      body: JSON.stringify({
-        source_branch: tempBranch,
-        target_branch: targetEnv,
-        title,
-        remove_source_branch: true,
-      }),
-    });
+    let createRes: any = null;
+    let createErrStr = '';
+    let envTokenInvalid = false;
 
-    const createErrStr = Array.isArray(createRes.json?.message)
-      ? createRes.json.message.join('; ')
-      : String(createRes.json?.message || createRes.json?.error || '');
+    for (const attemptItem of headerAttempts) {
+      activeHeaders = attemptItem.headers;
+      createRes = await reqJson(`${apiBase}/merge_requests`, {
+        method: 'POST',
+        body: JSON.stringify({
+          source_branch: tempBranch,
+          target_branch: targetEnv,
+          title,
+          remove_source_branch: true,
+        }),
+      });
+      createErrStr = Array.isArray(createRes.json?.message)
+        ? createRes.json.message.join('; ')
+        : String(createRes.json?.message || createRes.json?.error || '');
 
-    if (createRes.ok && createRes.json?.iid) {
+      const isTokenErr = createRes.status === 401 || /invalid_token|token is expired|401 unauthorized/i.test(createErrStr);
+      if (isTokenErr) {
+        if (attemptItem.fromEnv) envTokenInvalid = true;
+        continue;
+      }
+      break;
+    }
+
+    if (createRes?.ok && createRes.json?.iid) {
       mrIid = String(createRes.json.iid);
       mrUrl = String(createRes.json.web_url || '');
-    } else if (createRes.status === 409 || /already exists/i.test(createErrStr)) {
+    } else if (createRes?.status === 409 || /already exists/i.test(createErrStr)) {
       const listRes = await reqJson(
         `${apiBase}/merge_requests?state=opened&source_branch=${encodeURIComponent(tempBranch)}&target_branch=${encodeURIComponent(targetEnv)}`
       );
@@ -284,14 +409,18 @@ export async function tryAutoCreateAndMergeGitLabApi(wtPath, tempBranch, targetE
     }
 
     if (!mrIid) {
-      const isForbidden = createRes.status === 401 || createRes.status === 403;
+      const isUnauthorized = createRes?.status === 401 || /invalid_token|token is expired|unauthorized/i.test(createErrStr);
+      const isForbidden = createRes?.status === 403 && !isUnauthorized;
       return {
         created: false,
         merged: false,
         mrUrl: '',
         mrIid: '',
+        isUnauthorized,
+        envTokenInvalid,
+        winRegToken: auth?.winRegToken || '',
         isForbidden,
-        error: createErrStr || `HTTP ${createRes.status}`,
+        error: createErrStr || `HTTP ${createRes?.status || 'ERR'}`,
       };
     }
 
@@ -327,7 +456,10 @@ export async function tryAutoCreateAndMergeGitLabApi(wtPath, tempBranch, targetE
         return { created: true, merged: true, mrUrl: mergeRes.json?.web_url || mrUrl, mrIid, error: '' };
       }
       lastMergeErr = String(mergeRes.json?.message || mergeRes.json?.error || `HTTP ${mergeRes.status}`);
-      if (mergeRes.status === 401 || mergeRes.status === 403) {
+      if (mergeRes.status === 401 || /invalid_token|token is expired/i.test(lastMergeErr)) {
+        return { created: true, merged: false, mrUrl, mrIid, isUnauthorized: true, envTokenInvalid, error: lastMergeErr };
+      }
+      if (mergeRes.status === 403) {
         return { created: true, merged: false, mrUrl, mrIid, isForbidden: true, error: `无权合并受保护分支（${lastMergeErr}）` };
       }
       const isChecking = [405, 406, 409, 422].includes(mergeRes.status)
@@ -346,9 +478,21 @@ export async function tryAutoCreateAndMergeGitLabApi(wtPath, tempBranch, targetE
   }
 }
 
-export async function runGlab(cwd, args, timeoutMs = 30000): Promise<{ ok: boolean; stdout: string; stderr: string; output: string }> {
+export async function runGlab(
+  cwd,
+  args,
+  timeoutMs = 30000,
+  opts: { stripEnvToken?: boolean; injectToken?: string } = {},
+): Promise<{ ok: boolean; stdout: string; stderr: string; output: string }> {
   const bin = findGlabBin();
-  const env = { ...process.env, PATH: buildExtraPath() };
+  const env: Record<string, string | undefined> = { ...process.env, PATH: buildExtraPath() };
+  if (opts.stripEnvToken) {
+    delete env.GITLAB_TOKEN;
+    delete env.GL_TOKEN;
+    delete env.GITLAB_PRIVATE_TOKEN;
+  } else if (opts.injectToken && !env.GITLAB_TOKEN && !env.GL_TOKEN) {
+    env.GITLAB_TOKEN = opts.injectToken;
+  }
   return new Promise<{ ok: boolean; stdout: string; stderr: string; output: string }>((resolve) => {
     const onDone = (err, stdout, stderr) => {
       resolve({
@@ -384,11 +528,15 @@ export async function tryAutoCreateAndMergeGlabMr(wtPath, tempBranch, targetEnv,
     mrIid: '',
     error: String(e?.message || ''),
   }));
-  if (apiRes.merged || apiRes.isConflict || apiRes.isForbidden) {
+  // 注意：401 / invalid_token（如 Windows glab OAuth2 刷新或系统凭据管理器 Keyring 存储）绝不能短路，必须降级走 glab CLI！
+  if (apiRes.merged || apiRes.isConflict || (apiRes.isForbidden && !apiRes.isUnauthorized)) {
     return apiRes;
   }
 
-  // 2. 无明文 token（如系统 keyring）或 API 不可达时，降级到 glab CLI（在主仓库目录执行，避开 detached HEAD 怪癖）
+  // 2. 无明文 token（如 Windows Keyring）、OAuth2 需自动刷新（invalid_token）或 API 不可达时，降级到 glab CLI
+  const glabOpts = apiRes.envTokenInvalid
+    ? { stripEnvToken: true }
+    : (apiRes.winRegToken ? { injectToken: apiRes.winRegToken } : {});
   const worktrees = await getWorktreesState(wtPath).catch(() => []);
   const glabCwd = (worktrees[0]?.path && existsSync(worktrees[0].path))
     ? worktrees[0].path
@@ -404,7 +552,7 @@ export async function tryAutoCreateAndMergeGlabMr(wtPath, tempBranch, targetEnv,
       '--title', title,
       '--yes',
     ];
-    const createRes = await runGlab(glabCwd, createArgs, 30000);
+    const createRes = await runGlab(glabCwd, createArgs, 30000, glabOpts);
     if (createRes.ok) {
       const urlMatch = createRes.output.match(/https?:\/\/[^\s]+/);
       const iidMatch = createRes.output.match(/\/merge_requests\/(\d+)/) || createRes.output.match(/!(\d+)/);
@@ -421,14 +569,14 @@ export async function tryAutoCreateAndMergeGlabMr(wtPath, tempBranch, targetEnv,
         merged: false,
         mrUrl,
         mrIid,
-        error: apiRes.error || createRes.output || 'glab 执行失败',
+        error: createRes.output || apiRes.error || 'glab 执行失败',
       };
     }
   }
 
   if (!mrIid) {
     const qUrl = `projects/:id/merge_requests?state=opened&source_branch=${encodeURIComponent(tempBranch)}&target_branch=${encodeURIComponent(targetEnv)}`;
-    const listRes = await runGlab(glabCwd, ['api', qUrl], 15000);
+    const listRes = await runGlab(glabCwd, ['api', qUrl], 15000, glabOpts);
     if (listRes.ok) {
       try {
         const arr = JSON.parse(listRes.stdout);
@@ -451,7 +599,7 @@ export async function tryAutoCreateAndMergeGlabMr(wtPath, tempBranch, targetEnv,
     await new Promise((r) => setTimeout(r, delay));
 
     if (attempt > 0 && mrIid) {
-      const detailRes = await runGlab(glabCwd, ['api', `projects/:id/merge_requests/${mrIid}`], 15000);
+      const detailRes = await runGlab(glabCwd, ['api', `projects/:id/merge_requests/${mrIid}`], 15000, glabOpts);
       if (detailRes.ok) {
         try {
           const info = JSON.parse(detailRes.stdout);
@@ -466,9 +614,9 @@ export async function tryAutoCreateAndMergeGlabMr(wtPath, tempBranch, targetEnv,
       }
     }
 
-    let mergeRes = await runGlab(glabCwd, ['mr', 'merge', mergeTarget, '--yes', '--auto-merge=false'], 30000);
+    let mergeRes = await runGlab(glabCwd, ['mr', 'merge', mergeTarget, '--yes', '--auto-merge=false'], 30000, glabOpts);
     if (!mergeRes.ok && /unknown flag|bad flag/i.test(mergeRes.output)) {
-      mergeRes = await runGlab(glabCwd, ['mr', 'merge', mergeTarget, '--yes'], 30000);
+      mergeRes = await runGlab(glabCwd, ['mr', 'merge', mergeTarget, '--yes'], 30000, glabOpts);
     }
     if (mergeRes.ok) {
       return { created: true, merged: true, mrUrl, mrIid, error: '' };
@@ -480,7 +628,7 @@ export async function tryAutoCreateAndMergeGlabMr(wtPath, tempBranch, targetEnv,
     }
   }
   if (mrIid) {
-    const finalRes = await runGlab(glabCwd, ['api', `projects/:id/merge_requests/${mrIid}`], 15000);
+    const finalRes = await runGlab(glabCwd, ['api', `projects/:id/merge_requests/${mrIid}`], 15000, glabOpts);
     if (finalRes.ok) {
       try {
         const info = JSON.parse(finalRes.stdout);
@@ -650,9 +798,275 @@ export function stripAnsi(s) {
   return String(s || '').replace(/\x1B\[[0-9;]*[a-zA-Z]/g, '');
 }
 
+function appendOutputWithCarriageReturn(prev: string, rawChunk: string): string {
+  const normalized = stripAnsi(rawChunk).replace(/\r\n/g, '\n');
+  if (!normalized.includes('\r')) {
+    return prev + normalized;
+  }
+  let out = prev;
+  const parts = normalized.split('\r');
+  out += parts[0];
+  for (let i = 1; i < parts.length; i += 1) {
+    const seg = parts[i];
+    if (seg === '' && i === parts.length - 1) continue;
+    const lastNl = out.lastIndexOf('\n');
+    const prefix = lastNl >= 0 ? out.slice(0, lastNl + 1) : '';
+    out = prefix + seg;
+  }
+  return out;
+}
+
+interface ResolvedJenkinsMeta {
+  host: string;
+  username: string;
+  token: string;
+  jobName: string;
+  viewName: string;
+  webUrl: string;
+}
+
+function resolveJenkinsMeta(
+  repoRoot: string,
+  scriptPath: string | undefined,
+  env: string,
+): { ok: boolean; meta?: ResolvedJenkinsMeta; error?: string; partial?: Partial<ResolvedJenkinsMeta> } {
+  const cleanEnv = String(env || '').trim();
+  const scriptRoot = scriptPath ? resolve(dirname(scriptPath), '..') : '';
+  const mainRepoRoot = repoRoot ? inferMainRepoFromWorktreePath(repoRoot) : '';
+  const cfgCandidates = [...new Set([
+    scriptRoot ? join(scriptRoot, '.jenkins.local.json') : '',
+    repoRoot ? join(repoRoot, '.jenkins.local.json') : '',
+    mainRepoRoot ? join(mainRepoRoot, '.jenkins.local.json') : '',
+  ].filter(Boolean))];
+
+  let cfg: { host?: string; username?: string; token?: string; apiToken?: string; jobMap?: Record<string, string> } | null = null;
+  for (const p of cfgCandidates) {
+    if (!existsSync(p)) continue;
+    try {
+      const raw = readFileSync(p, 'utf-8').replace(/^\uFEFF/, '');
+      const parsed = JSON.parse(raw);
+      if (parsed && (parsed.token || parsed.apiToken)) {
+        cfg = parsed;
+        break;
+      }
+    } catch {}
+  }
+
+  let scriptContent = '';
+  if (scriptPath && existsSync(scriptPath)) {
+    try { scriptContent = readFileSync(scriptPath, 'utf-8').replace(/^\uFEFF/, ''); } catch {}
+  }
+
+  let host = String(cfg?.host || '').trim().replace(/\/+$/, '');
+  if (!host && scriptContent) {
+    const hm = scriptContent.match(/JENKINS_DEFAULT_HOST\s*=\s*['"]([^'"]+)['"]/);
+    if (hm) host = hm[1].trim().replace(/\/+$/, '');
+  }
+
+  const escEnv = cleanEnv.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  let jobName = '';
+  let viewName = '';
+  let webUrl = '';
+  const customJob = cfg?.jobMap?.[cleanEnv];
+  if (customJob) {
+    const jm = String(customJob).match(/\/job\/([^/]+)/);
+    jobName = jm ? jm[1] : String(customJob).replace(/^\/+|\/+$/g, '');
+  }
+  if (scriptContent && cleanEnv) {
+    const specMatch = scriptContent.match(new RegExp(`\\b${escEnv}\\s*:\\s*\\{[\\s\\S]{0,450}?\\bname\\s*:\\s*['"]([^'"]+)['"]`));
+    if (!jobName && specMatch) jobName = specMatch[1].trim();
+    const viewMatch = scriptContent.match(new RegExp(`\\b${escEnv}\\s*:\\s*\\{[\\s\\S]{0,450}?\\bview\\s*:\\s*['"]([^'"]+)['"]`));
+    if (viewMatch) viewName = viewMatch[1].trim();
+    const webMatch = scriptContent.match(new RegExp(`\\b${escEnv}\\s*:\\s*\\{[\\s\\S]{0,450}?\\bwebUrl\\s*:\\s*['"]([^'"]+)['"]`));
+    if (webMatch) webUrl = webMatch[1].trim();
+  }
+  if (!webUrl && host && jobName) {
+    webUrl = viewName
+      ? `${host}/view/${encodeURIComponent(viewName)}/job/${encodeURIComponent(jobName)}/`
+      : `${host}/job/${encodeURIComponent(jobName)}/`;
+  }
+
+  if (!cfg) {
+    return { ok: false, error: '未找到本地 Jenkins 凭据 (.jenkins.local.json)', partial: { host, jobName, viewName, webUrl } };
+  }
+  if (!host) {
+    return { ok: false, error: '未配置 Jenkins 服务地址 (host)', partial: { host, jobName, viewName, webUrl } };
+  }
+  const username = String(cfg.username || '').replace(/[\r\n]+/g, '').trim();
+  const token = String(cfg.token || cfg.apiToken || '').replace(/[\r\n]+/g, '').trim();
+  if (!username || !token) {
+    return { ok: false, error: 'Jenkins 凭据缺少 username 或 token', partial: { host, jobName, viewName, webUrl } };
+  }
+  return { ok: true, meta: { host, username, token, jobName, viewName, webUrl } };
+}
+
+export function resolveJenkinsWebUrl(
+  repoRoot: string,
+  scriptPath: string | undefined,
+  env: string,
+  buildNumber?: string,
+): string {
+  const res = resolveJenkinsMeta(repoRoot, scriptPath, env);
+  const info = res.ok ? res.meta : res.partial;
+  if (!info) return '';
+  const num = String(buildNumber || '').trim();
+  if (num && info.webUrl) {
+    return `${info.webUrl.replace(/\/+$/, '')}/${encodeURIComponent(num)}/`;
+  }
+  if (num && info.host && info.jobName) {
+    return info.viewName
+      ? `${info.host}/view/${encodeURIComponent(info.viewName)}/job/${encodeURIComponent(info.jobName)}/${encodeURIComponent(num)}/`
+      : `${info.host}/job/${encodeURIComponent(info.jobName)}/${encodeURIComponent(num)}/`;
+  }
+  return info.webUrl || '';
+}
+
+export function parseJenkinsBuildsFromJob(job: any) {
+  const text = String(job?.output || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const states = new Map<string, {
+    state: 'queued' | 'building' | 'success' | 'aborted' | 'error' | 'timeout';
+    detail: string;
+    queueId?: string;
+    buildNumber?: string;
+    url?: string;
+  }>();
+
+  const triggerStartRe = /正在触发\s*\[([^\]]+)\](?:\s*\([^)]*\))?\s*构建\.\.\./g;
+  let m: RegExpExecArray | null;
+  while ((m = triggerStartRe.exec(text)) !== null) {
+    const env = (m[1] || '').trim();
+    if (env && !states.has(env)) {
+      states.set(env, { state: 'queued', detail: '正在触发构建…' });
+    }
+  }
+  const queuedRe = /正在触发\s*\[([^\]]+)\](?:\s*\([^)]*\))?\s*构建\.\.\.\s*✅\s*已进入构建队列(?:\s*\(#(\d+)\))?[^\n]*/g;
+  while ((m = queuedRe.exec(text)) !== null) {
+    const env = (m[1] || '').trim();
+    const queueId = (m[2] || '').trim() || undefined;
+    if (env) {
+      states.set(env, {
+        state: 'queued',
+        detail: queueId ? `已进入构建队列 (#${queueId})` : '已进入构建队列',
+        queueId,
+      });
+    }
+  }
+  const triggerErrRe = /正在触发\s*\[([^\]]+)\](?:\s*\([^)]*\))?\s*构建\.\.\.\s*❌\s*触发失败([^\n]*)/g;
+  while ((m = triggerErrRe.exec(text)) !== null) {
+    const env = (m[1] || '').trim();
+    if (env) {
+      states.set(env, { state: 'error', detail: `触发失败${(m[2] || '').trim()}` });
+    }
+  }
+  const statusRe = /\[([^\]\n:]+):\s*(排队中|正在构建|构建成功|构建失败|排队已取消|触发失败)([^\]\n]*)\]/g;
+  while ((m = statusRe.exec(text)) !== null) {
+    const env = (m[1] || '').trim();
+    const kw = (m[2] || '').trim();
+    const tail = (m[3] || '').trim();
+    if (!env) continue;
+    let state: 'queued' | 'building' | 'success' | 'aborted' | 'error' | 'timeout' = 'building';
+    let detail = `${kw}${tail ? ` ${tail}` : ''}`;
+    if (kw === '排队中') {
+      state = 'queued';
+    } else if (kw === '正在构建') {
+      state = 'building';
+    } else if (kw === '构建成功') {
+      state = 'success';
+    } else if (kw === '排队已取消') {
+      state = 'aborted';
+      detail = '排队已取消';
+    } else if (kw === '构建失败' && /\bABORTED\b/i.test(tail)) {
+      state = 'aborted';
+      const cleanTail = tail.replace(/ABORTED\s*,?\s*/i, '').trim();
+      detail = `构建已终止${cleanTail ? ` ${cleanTail}` : ''}`;
+    } else {
+      state = 'error';
+    }
+    const prev = states.get(env);
+    const numMatch = tail.match(/#(\d+)/);
+    const buildNumber = numMatch ? numMatch[1] : prev?.buildNumber;
+    states.set(env, {
+      state,
+      detail,
+      queueId: prev?.queueId,
+      buildNumber,
+    });
+  }
+
+  const dismissed: Set<string> = job?.dismissedJenkinsEnvs instanceof Set ? job.dismissedJenkinsEnvs : new Set();
+  const list = [];
+  for (const [env, info] of states.entries()) {
+    if (dismissed.has(env)) continue;
+    let finalState = info.state;
+    let finalDetail = info.detail;
+    const isOngoing = info.state === 'queued' || info.state === 'building';
+    if (isOngoing && !job.running) {
+      if (job.jenkinsTimedOut) {
+        finalState = 'timeout';
+        finalDetail = info.buildNumber
+          ? `监控超时 (#${info.buildNumber})，请前往 Jenkins 查看进度`
+          : '监控超时，请前往 Jenkins 查看进度';
+      } else if (/已跳过终端实时监控/.test(text)) {
+        finalState = 'timeout';
+        finalDetail = info.buildNumber
+          ? `已转后台 (#${info.buildNumber})，请前往 Jenkins 查看进度`
+          : '已转后台，请前往 Jenkins 查看进度';
+      }
+    }
+    const url = resolveJenkinsWebUrl(job.repoRoot, job.scriptPath, env, info.buildNumber);
+    list.push({
+      id: `${job.id}:${env}`,
+      jobId: job.id,
+      repoRoot: job.repoRoot,
+      env,
+      state: finalState,
+      detail: finalDetail,
+      queueId: info.queueId,
+      buildNumber: info.buildNumber,
+      url: url || undefined,
+      startedAt: Number(job.jenkinsStartedAt || job.startedAt || Date.now()),
+      finishedAt: job.running ? undefined : Number(job.finishedAt || Date.now()),
+      active: Boolean(job.running && (finalState === 'queued' || finalState === 'building')),
+    });
+  }
+  return list;
+}
+
+export function getJenkinsBuildsForRepo(repoRoot: string) {
+  const norm = resolve(String(repoRoot || '')).toLowerCase();
+  const mainNorm = resolve(inferMainRepoFromWorktreePath(repoRoot) || repoRoot).toLowerCase();
+  const result = [];
+  for (const job of mrJobs.values()) {
+    if (!job.inJenkinsPhase) continue;
+    const jNorm = resolve(String(job.repoRoot || '')).toLowerCase();
+    const jMain = resolve(inferMainRepoFromWorktreePath(job.repoRoot) || job.repoRoot).toLowerCase();
+    if (jNorm !== norm && jMain !== mainNorm) continue;
+    result.push(...parseJenkinsBuildsFromJob(job));
+  }
+  // 最新的排在前面
+  result.sort((a, b) => Number(b.active) - Number(a.active) || b.startedAt - a.startedAt);
+  return result;
+}
+
+export function dismissJenkinsBuild(jobId: string, env: string): boolean {
+  const job = mrJobs.get(String(jobId || ''));
+  if (!job) return false;
+  if (!(job.dismissedJenkinsEnvs instanceof Set)) {
+    job.dismissedJenkinsEnvs = new Set();
+  }
+  if (env) {
+    job.dismissedJenkinsEnvs.add(String(env).trim());
+    return true;
+  }
+  return false;
+}
+
 export const mrJobs = new Map();
 
 export let nextMrJobId = 1;
+
+const MR_PHASE_TIMEOUT_MS = 180000;
+const JENKINS_WATCH_TIMEOUT_MS = 300000; // 5 分钟，超时后提示前往 Jenkins 页面查看进度，不报错
 
 export function spawnMrJob({ repoRoot, scriptPath, pkg, sourceBranch, targets, autoMerge, toMaster, jenkins, title }) {
   const scriptArgs = [
@@ -678,15 +1092,22 @@ export function spawnMrJob({ repoRoot, scriptPath, pkg, sourceBranch, targets, a
     repoRoot,
     scriptPath,
     running: true,
-    code: null,
+    code: null as number | null,
     output: '',
     waitingConflictChoice: false,
     waitingJenkinsChoice: false,
-    jenkinsChoices: [],
+    jenkinsChoices: [] as Array<{ index: string; env: string }>,
     pendingPrompt: '',
-    promptTimer: null,
-    child: null,
-    timer: null,
+    promptTimer: null as any,
+    child: null as any,
+    timer: null as any,
+    inJenkinsPhase: false,
+    mrPhaseDone: false,
+    jenkinsTimedOut: false,
+    startedAt: Date.now(),
+    jenkinsStartedAt: 0,
+    finishedAt: 0,
+    dismissedJenkinsEnvs: new Set<string>(),
   };
 
   const child = spawn(process.execPath, args, {
@@ -711,13 +1132,39 @@ export function spawnMrJob({ repoRoot, scriptPath, pkg, sourceBranch, targets, a
     job.waitingJenkinsChoice = false;
     job.jenkinsChoices = [];
   };
+
+  const enterJenkinsPhaseIfNeeded = () => {
+    if (job.inJenkinsPhase) return;
+    if (/正在触发\s*\[[^\]]+\](?:\s*\([^)]*\))?\s*构建\.\.\.|Jenkins 实时构建监控/.test(job.output)) {
+      job.inJenkinsPhase = true;
+      job.mrPhaseDone = true;
+      job.jenkinsStartedAt = Date.now();
+      clearTimeout(job.timer);
+      job.timer = setTimeout(() => {
+        if (!job.running) return;
+        job.jenkinsTimedOut = true;
+        const builds = parseJenkinsBuildsFromJob(job);
+        const ongoing = builds.filter((b) => b.state === 'queued' || b.state === 'building' || b.state === 'timeout');
+        const linkLines = ongoing
+          .filter((b) => b.url)
+          .map((b) => `   • ${b.env}${b.buildNumber ? ` #${b.buildNumber}` : ''}: ${b.url}`);
+        job.output += `\n⏳ Jenkins 构建监控已超过 ${Math.round(JENKINS_WATCH_TIMEOUT_MS / 60000)} 分钟，Jenkins 仍在服务器后台继续构建，请前往 Jenkins 页面查看进度${linkLines.length ? `：\n${linkLines.join('\n')}` : ''}\n`;
+        killChildTree(child);
+        job.running = false;
+        job.code = 0;
+        job.finishedAt = Date.now();
+        clearPromptState();
+      }, JENKINS_WATCH_TIMEOUT_MS);
+    }
+  };
+
   const append = (chunk) => {
-    const clean = stripAnsi(chunk.toString('utf-8')).replace(/\r/g, '');
-    job.output += clean;
+    job.output = appendOutputWithCarriageReturn(job.output, chunk.toString('utf-8'));
     if (job.output.length > 200000) {
       job.output = job.output.slice(-180000);
     }
     clearPromptState();
+    enterJenkinsPhaseIfNeeded();
     const tail = job.output.slice(-300);
     if (!answeredPrompts.has('title') && /请输入 MR 标题[^\n]*:\s*$/.test(tail)) {
       answeredPrompts.add('title');
@@ -764,12 +1211,16 @@ export function spawnMrJob({ repoRoot, scriptPath, pkg, sourceBranch, targets, a
     job.output += `\n❌ 启动失败: ${err.message}\n`;
     job.running = false;
     job.code = -1;
+    job.finishedAt = Date.now();
     clearPromptState();
     clearTimeout(job.timer);
   });
   child.on('close', (code) => {
-    job.running = false;
-    job.code = code ?? 0;
+    if (!job.jenkinsTimedOut) {
+      job.running = false;
+      job.code = code ?? 0;
+      job.finishedAt = Date.now();
+    }
     clearPromptState();
     clearTimeout(job.timer);
   });
@@ -780,13 +1231,18 @@ export function spawnMrJob({ repoRoot, scriptPath, pkg, sourceBranch, targets, a
     killChildTree(child);
     job.running = false;
     job.code = -1;
-  }, 180000);
+    job.finishedAt = Date.now();
+  }, MR_PHASE_TIMEOUT_MS);
 
   mrJobs.set(jobId, job);
-  // Keep at most last 10 jobs in memory
-  if (mrJobs.size > 10) {
-    const firstKey = mrJobs.keys().next().value;
-    mrJobs.delete(firstKey);
+  // Keep at most last 20 jobs in memory, never evicting active jobs
+  if (mrJobs.size > 20) {
+    for (const [k, v] of mrJobs.entries()) {
+      if (!v.running) {
+        mrJobs.delete(k);
+        if (mrJobs.size <= 20) break;
+      }
+    }
   }
   return job;
 }
@@ -807,65 +1263,11 @@ export async function stopJenkinsBuild({
   const cleanEnv = String(env || '').trim();
   if (!cleanEnv) return { ok: false, error: '未指定环境名称' };
 
-  const scriptRoot = scriptPath ? resolve(dirname(scriptPath), '..') : '';
-  const mainRepoRoot = repoRoot ? inferMainRepoFromWorktreePath(repoRoot) : '';
-  const cfgCandidates = [...new Set([
-    scriptRoot ? join(scriptRoot, '.jenkins.local.json') : '',
-    repoRoot ? join(repoRoot, '.jenkins.local.json') : '',
-    mainRepoRoot ? join(mainRepoRoot, '.jenkins.local.json') : '',
-  ].filter(Boolean))];
-
-  let cfg: { host?: string; username?: string; token?: string; apiToken?: string; jobMap?: Record<string, string> } | null = null;
-  for (const p of cfgCandidates) {
-    if (!existsSync(p)) continue;
-    try {
-      // 兼容 Windows PowerShell / 记事本保存的 UTF-8 BOM 文件
-      const raw = readFileSync(p, 'utf-8').replace(/^\uFEFF/, '');
-      const parsed = JSON.parse(raw);
-      if (parsed && (parsed.token || parsed.apiToken)) {
-        cfg = parsed;
-        break;
-      }
-    } catch {}
+  const metaRes = resolveJenkinsMeta(repoRoot, scriptPath, cleanEnv);
+  if (!metaRes.ok || !metaRes.meta) {
+    return { ok: false, error: metaRes.error || '未能解析 Jenkins 配置' };
   }
-  if (!cfg) {
-    return { ok: false, error: '未找到本地 Jenkins 凭据 (.jenkins.local.json)' };
-  }
-
-  let scriptContent = '';
-  if (scriptPath && existsSync(scriptPath)) {
-    try { scriptContent = readFileSync(scriptPath, 'utf-8').replace(/^\uFEFF/, ''); } catch {}
-  }
-
-  let host = String(cfg.host || '').trim().replace(/\/+$/, '');
-  if (!host && scriptContent) {
-    const hm = scriptContent.match(/JENKINS_DEFAULT_HOST\s*=\s*['"]([^'"]+)['"]/);
-    if (hm) host = hm[1].trim().replace(/\/+$/, '');
-  }
-  if (!host) {
-    return { ok: false, error: '未配置 Jenkins 服务地址 (host)' };
-  }
-
-  const username = String(cfg.username || '').replace(/[\r\n]+/g, '').trim();
-  const token = String(cfg.token || cfg.apiToken || '').replace(/[\r\n]+/g, '').trim();
-  if (!username || !token) {
-    return { ok: false, error: 'Jenkins 凭据缺少 username 或 token' };
-  }
-
-  const escEnv = cleanEnv.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  let jobName = '';
-  let viewName = '';
-  const customJob = cfg.jobMap?.[cleanEnv];
-  if (customJob) {
-    const jm = String(customJob).match(/\/job\/([^/]+)/);
-    jobName = jm ? jm[1] : String(customJob).replace(/^\/+|\/+$/g, '');
-  }
-  if (scriptContent) {
-    const specMatch = scriptContent.match(new RegExp(`\\b${escEnv}\\s*:\\s*\\{[\\s\\S]{0,450}?\\bname\\s*:\\s*['"]([^'"]+)['"]`));
-    if (!jobName && specMatch) jobName = specMatch[1].trim();
-    const viewMatch = scriptContent.match(new RegExp(`\\b${escEnv}\\s*:\\s*\\{[\\s\\S]{0,450}?\\bview\\s*:\\s*['"]([^'"]+)['"]`));
-    if (viewMatch) viewName = viewMatch[1].trim();
-  }
+  const { host, username, token, jobName, viewName } = metaRes.meta;
 
   const authHeader = `Basic ${Buffer.from(`${username}:${token}`).toString('base64')}`;
   const baseHeaders: Record<string, string> = { Authorization: authHeader };

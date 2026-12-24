@@ -13,6 +13,8 @@ import {
   checkMrConflictStatus,
   closeSubConflictMrs,
   stopJenkinsEnv,
+  syncBgJenkinsBuilds,
+  dismissBgJenkinsBuild,
   renderMrPillText,
   renderMrInlineTokens,
   formatMrLogHtml,
@@ -110,6 +112,16 @@ const skipBtnText = computed(() => {
 });
 
 const formattedLogHtml = computed(() => formatMrLogHtml(mrStore.rawOutput || '（暂无日志）'));
+
+watch(
+  () => repoStore.showMrPanel,
+  (visible) => {
+    if (visible) {
+      syncBgJenkinsBuilds().catch(() => {});
+    }
+  },
+  { immediate: true },
+);
 
 watch(
   () => mrStore.waitingPrompt,
@@ -279,6 +291,65 @@ function sendJenkinsChoice(): void {
         >
           {{ mrStore.running ? '执行中…' : '开始建 MR' }}
         </button>
+      </div>
+    </div>
+
+    <!-- Jenkins 独立后台构建栏：与 MR 表单解耦，构建中也可随时继续合并代码 -->
+    <div v-if="mrStore.bgJenkinsBuilds.length" class="mr-bg-jenkins-bar">
+      <div class="mr-bg-jenkins-head">
+        <span class="mr-bg-jenkins-title">
+          🚀 Jenkins 后台构建
+          <span v-if="mrStore.bgJenkinsBuilds.some((b) => b.active)" class="mr-bg-jenkins-hint">· 构建中可继续合并代码</span>
+        </span>
+      </div>
+      <div class="mr-bg-jenkins-list">
+        <div
+          v-for="b in mrStore.bgJenkinsBuilds"
+          :key="b.id"
+          class="mr-bg-jenkins-row"
+          :class="`is-${b.state}`"
+        >
+          <span v-if="b.active" class="mr-link-spin" aria-hidden="true" />
+          <span v-else class="mr-bg-jenkins-dot" :class="`is-${b.state}`" aria-hidden="true" />
+          <span class="mr-env-pill">{{ b.env }}</span>
+          <span class="mr-bg-jenkins-detail" :title="b.detail">{{ b.detail }}</span>
+          <span class="mr-bg-jenkins-actions">
+            <a
+              v-if="b.url"
+              class="mr-bg-jenkins-link"
+              :href="b.url"
+              :title="`打开 Jenkins 查看 ${b.env} 构建进度`"
+              @click.prevent="openExternalUrl(b.url!)"
+            >
+              {{ b.state === 'timeout' ? '去 Jenkins 查看 ↗' : (b.buildNumber ? `#${b.buildNumber} ↗` : 'Jenkins ↗') }}
+            </a>
+            <button
+              v-if="b.active"
+              type="button"
+              class="mr-link-stop"
+              :class="{ 'is-stopping': mrStore.stoppingJenkinsEnvs.includes(b.id) }"
+              :disabled="mrStore.stoppingJenkinsEnvs.includes(b.id)"
+              :title="`终止 ${b.env} Jenkins 构建${b.buildNumber ? ` (#${b.buildNumber})` : ''}`"
+              :aria-label="`终止 ${b.env} 构建`"
+              @click="stopJenkinsEnv(b)"
+            >
+              <span v-if="mrStore.stoppingJenkinsEnvs.includes(b.id)" class="mr-link-stop-spin" aria-hidden="true" />
+              <svg v-else viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <path d="M3 3l6 6M9 3l-6 6" />
+              </svg>
+            </button>
+            <button
+              v-else
+              type="button"
+              class="mr-bg-jenkins-dismiss"
+              title="收起此构建记录"
+              aria-label="收起"
+              @click="dismissBgJenkinsBuild(b.jobId, b.env)"
+            >
+              ×
+            </button>
+          </span>
+        </div>
       </div>
     </div>
 
@@ -598,6 +669,15 @@ function sendJenkinsChoice(): void {
               <span v-if="step.jenkinsItems?.length" class="mr-jenkins-items">
                 <span v-for="ji in step.jenkinsItems" :key="ji.env" class="mr-jenkins-chip" :class="`is-${ji.state}`">
                   <span class="mr-jenkins-chip-text">{{ ji.env }}: {{ ji.detail }}</span>
+                  <a
+                    v-if="ji.url"
+                    class="mr-jenkins-chip-link"
+                    :href="ji.url"
+                    :title="`打开 Jenkins 查看 ${ji.env} 构建进度`"
+                    @click.prevent="openExternalUrl(ji.url!)"
+                  >
+                    {{ ji.state === 'timeout' ? '去页面查看 ↗' : '查看 ↗' }}
+                  </a>
                   <button
                     v-if="ji.active"
                     type="button"
@@ -756,6 +836,113 @@ function sendJenkinsChoice(): void {
   display: flex;
   flex-direction: column;
   gap: 5px;
+}
+.mr-bg-jenkins-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--gb-primary) 30%, transparent);
+  background: color-mix(in srgb, var(--gb-primary) 8%, transparent);
+  font-size: 11.5px;
+}
+.mr-bg-jenkins-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.mr-bg-jenkins-title {
+  font-weight: 600;
+  color: var(--gb-fg);
+  font-size: 11.5px;
+}
+.mr-bg-jenkins-hint {
+  font-weight: 400;
+  font-size: 11px;
+  color: color-mix(in srgb, var(--gb-green) 72%, var(--gb-fg));
+}
+.mr-bg-jenkins-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mr-bg-jenkins-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--gb-fg) 4%, transparent);
+}
+.mr-bg-jenkins-row.is-timeout,
+.mr-bg-jenkins-row.is-aborted {
+  background: rgba(240, 160, 32, 0.1);
+}
+.mr-bg-jenkins-row.is-success {
+  background: rgba(24, 160, 88, 0.1);
+}
+.mr-bg-jenkins-row.is-error {
+  background: rgba(208, 48, 80, 0.1);
+}
+.mr-bg-jenkins-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--gb-primary);
+}
+.mr-bg-jenkins-dot.is-success { background: #18a058; }
+.mr-bg-jenkins-dot.is-error { background: #d03050; }
+.mr-bg-jenkins-dot.is-timeout,
+.mr-bg-jenkins-dot.is-aborted { background: #f0a020; }
+.mr-bg-jenkins-detail {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: color-mix(in srgb, var(--gb-fg) 88%, transparent);
+}
+.mr-bg-jenkins-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.mr-bg-jenkins-link,
+.mr-jenkins-chip-link {
+  color: color-mix(in srgb, var(--gb-primary) 86%, var(--gb-fg));
+  text-decoration: none;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--gb-primary) 14%, transparent);
+}
+.mr-bg-jenkins-link:hover,
+.mr-jenkins-chip-link:hover {
+  text-decoration: underline;
+  background: color-mix(in srgb, var(--gb-primary) 24%, transparent);
+}
+.mr-bg-jenkins-dismiss {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: color-mix(in srgb, var(--gb-fg) 58%, transparent);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.mr-bg-jenkins-dismiss:hover {
+  background: color-mix(in srgb, var(--gb-fg) 12%, transparent);
+  color: var(--gb-fg);
 }
 .mr-links {
   display: flex;

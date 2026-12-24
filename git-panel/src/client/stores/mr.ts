@@ -1,5 +1,5 @@
 import { reactive } from 'vue';
-import type { ConflictFinishEvent } from '@shared/types';
+import type { BgJenkinsBuild, BgJenkinsState, ConflictFinishEvent } from '@shared/types';
 import { apiGet, apiPost } from '@/api/client';
 import { repoStore, loadState, openWorktreeSession } from '@/stores/repo';
 import { showToast } from '@/stores/toast';
@@ -9,11 +9,13 @@ export type MrStepStatus = 'pending' | 'active' | 'done' | 'error' | 'warn';
 
 export interface JenkinsStepItem {
   env: string;
-  state: 'queued' | 'building' | 'success' | 'aborted' | 'error';
+  jobId?: string;
+  state: BgJenkinsState;
   detail: string;
   active: boolean;
   queueId?: string;
   buildNumber?: string;
+  url?: string;
 }
 
 export interface ParsedMrStep {
@@ -40,10 +42,12 @@ export interface MrLinkCapsule {
   url: string;
   iid?: string;
   status: 'ok' | 'err' | 'warn' | 'default';
-  jenkinsState?: 'queued' | 'building' | 'success' | 'aborted' | 'error';
+  jenkinsState?: BgJenkinsState;
   jenkinsDetail?: string;
   jenkinsQueueId?: string;
   jenkinsBuildNumber?: string;
+  jenkinsJobId?: string;
+  jenkinsUrl?: string;
 }
 
 export interface MrSummaryCard {
@@ -86,21 +90,32 @@ export const mrStore = reactive({
   jenkinsChoices: [] as Array<{ index: string; env: string }>,
   selectedJenkinsIndexes: [] as string[],
   stoppingJenkinsEnvs: [] as string[],
+  bgJenkinsBuilds: [] as BgJenkinsBuild[],
+  lastMrJobId: '',
   promptInput: '',
   showRawLog: false,
   lastStatusCheckAt: 0,
 });
 
 let mrPollTimer: number | null = null;
+let bgJenkinsPollTimer: number | null = null;
 let promptCurrentSig = '';
 let promptSuppressedSig = '';
 // 合并完成 toast 只弹一次（在合并终态出现时即时弹出，不等 Jenkins 监控结束）
 let mergeDoneToastShown = false;
+const notifiedBgBuildStates = new Map<string, string>();
 
 function clearMrPoll(): void {
   if (mrPollTimer !== null) {
     window.clearInterval(mrPollTimer);
     mrPollTimer = null;
+  }
+}
+
+function clearBgJenkinsPoll(): void {
+  if (bgJenkinsPollTimer !== null) {
+    window.clearInterval(bgJenkinsPollTimer);
+    bgJenkinsPollTimer = null;
   }
 }
 
@@ -226,16 +241,19 @@ function extractClosedConflictEnvs(rawOutput: string): Set<string> {
 }
 
 interface JenkinsEnvState {
-  state: 'queued' | 'building' | 'success' | 'aborted' | 'error';
+  state: BgJenkinsState;
   detail: string;
   queueId?: string;
   buildNumber?: string;
+  url?: string;
+  jobId?: string;
+  active?: boolean;
 }
 
-function extractJenkinsEnvStates(rawOutput: string): Map<string, JenkinsEnvState> {
+function extractJenkinsEnvStates(rawOutput: string, serverBuilds: BgJenkinsBuild[] = []): Map<string, JenkinsEnvState> {
   const text = normalizeMrLogText(rawOutput);
   const states = new Map<string, JenkinsEnvState>();
-  const triggerStartRe = /正在触发\s*\[([^\]]+)\]\s*构建\.\.\./g;
+  const triggerStartRe = /正在触发\s*\[([^\]]+)\](?:\s*\([^)]*\))?\s*构建\.\.\./g;
   let m: RegExpExecArray | null;
   while ((m = triggerStartRe.exec(text)) !== null) {
     const env = (m[1] || '').trim();
@@ -243,13 +261,13 @@ function extractJenkinsEnvStates(rawOutput: string): Map<string, JenkinsEnvState
       states.set(env, { state: 'queued', detail: '正在触发构建…' });
     }
   }
-  const queuedRe = /正在触发\s*\[([^\]]+)\]\s*构建\.\.\.\s*✅\s*已进入构建队列(?:\s*\(#(\d+)\))?[^\n]*/g;
+  const queuedRe = /正在触发\s*\[([^\]]+)\](?:\s*\([^)]*\))?\s*构建\.\.\.\s*✅\s*已进入构建队列(?:\s*\(#(\d+)\))?[^\n]*/g;
   while ((m = queuedRe.exec(text)) !== null) {
     const env = (m[1] || '').trim();
     const queueId = (m[2] || '').trim() || undefined;
     if (env) states.set(env, { state: 'queued', detail: queueId ? `已进入构建队列 (#${queueId})` : '已进入构建队列', queueId });
   }
-  const triggerErrRe = /正在触发\s*\[([^\]]+)\]\s*构建\.\.\.\s*❌\s*触发失败([^\n]*)/g;
+  const triggerErrRe = /正在触发\s*\[([^\]]+)\](?:\s*\([^)]*\))?\s*构建\.\.\.\s*❌\s*触发失败([^\n]*)/g;
   while ((m = triggerErrRe.exec(text)) !== null) {
     const env = (m[1] || '').trim();
     if (env) states.set(env, { state: 'error', detail: `触发失败${(m[2] || '').trim()}` });
@@ -288,6 +306,19 @@ function extractJenkinsEnvStates(rawOutput: string): Map<string, JenkinsEnvState
       buildNumber,
     });
   }
+  // 服务端解析的结构化 Jenkins 状态优先级更高（自带 url、timeout、active 与 jobId）
+  for (const b of serverBuilds) {
+    if (!b?.env) continue;
+    states.set(b.env, {
+      state: b.state,
+      detail: b.detail,
+      queueId: b.queueId,
+      buildNumber: b.buildNumber,
+      url: b.url,
+      jobId: b.jobId,
+      active: b.active,
+    });
+  }
   return states;
 }
 
@@ -295,14 +326,14 @@ function extractMrSummary(rawOutput: string, forceShowScope = false): MrSummaryC
   const text = normalizeMrLogText(rawOutput);
   const closedEnvs = [...extractClosedConflictEnvs(text)].filter((e) => !e.includes(':'));
   const closedSet = new Set(closedEnvs);
-  const idx = text.search(/全仓库执行结果汇总/);
+  const idx = text.search(/全仓库执行结果汇总|执行结果汇总/);
   const scope = idx >= 0 ? text.slice(idx) : '';
   const lines = scope.split('\n').map((l) => l.trim()).filter(Boolean);
   const items: MrSummaryCard[] = [];
   let curIsSub: boolean | undefined;
   let pkgHeaderCount = 0;
   for (const line of lines) {
-    if (/^[=\-─]{6,}$/.test(line) || /全仓库执行结果汇总/.test(line)) continue;
+    if (/^[=\-─]{6,}$/.test(line) || /全仓库执行结果汇总|执行结果汇总/.test(line)) continue;
     if (/^(📦|🎉|✅|❌|⚠️|⚡|🔗|👑)/.test(line)) {
       const pkgHdr = line.match(/^📦\s*【([^】]+)】/);
       if (pkgHdr) {
@@ -342,12 +373,12 @@ function extractMrSummary(rawOutput: string, forceShowScope = false): MrSummaryC
   return items;
 }
 
-function parseMrOutputToView(raw: string, running: boolean, serverUrls: string[] = []): void {
+function parseMrOutputToView(raw: string, running: boolean, serverUrls: string[] = [], serverJenkinsBuilds: BgJenkinsBuild[] = []): void {
   const text = normalizeMrLogText(raw);
   const closedConflictEnvs = extractClosedConflictEnvs(text);
   const { autoMerge, toMaster, jenkins, selectedTargets } = mrStore;
 
-  const summaryPos = text.search(/全仓库执行结果汇总/);
+  const summaryPos = text.search(/全仓库执行结果汇总|执行结果汇总/);
   const mainText = summaryPos >= 0 ? text.slice(0, summaryPos) : text;
   const repoRe = /开始处理仓库:\s*([^\n]+)/g;
   const repoMatches = [...mainText.matchAll(repoRe)];
@@ -527,24 +558,28 @@ function parseMrOutputToView(raw: string, running: boolean, serverUrls: string[]
     groups.push({ repoName: sec.repoName, steps });
   }
 
-  const jenkinsStates = extractJenkinsEnvStates(text);
-  if ((jenkins || /Jenkins/.test(text)) && groups.length) {
+  const jenkinsStates = extractJenkinsEnvStates(text, serverJenkinsBuilds);
+  if ((jenkins || /Jenkins/.test(text) || serverJenkinsBuilds.length > 0) && groups.length) {
     const jEntries = [...jenkinsStates.entries()];
     const jValues = jEntries.map(([, v]) => v);
-    const hasActiveJenkins = running && jValues.some((s) => s.state === 'queued' || s.state === 'building');
+    const hasActiveJenkins = jValues.some((s) => (typeof s.active === 'boolean' ? s.active : running) && (s.state === 'queued' || s.state === 'building'));
     const hasErrorJenkins = jValues.some((s) => s.state === 'error');
+    const hasTimeoutJenkins = jValues.some((s) => s.state === 'timeout');
     const hasAbortedJenkins = jValues.some((s) => s.state === 'aborted');
     const allAbortedJenkins = jValues.length > 0 && jValues.every((s) => s.state === 'aborted');
     const allDoneJenkins = jValues.length > 0 && jValues.every((s) => s.state === 'success' || s.state === 'aborted' || s.state === 'error');
     const skippedJenkins = /已跳过终端实时监控|已跳过 Jenkins 构建|已跳过本次构建/.test(text);
     let jStatus: MrStepStatus = 'pending';
     let jLabel = '触发 Jenkins 构建';
-    if (skippedJenkins && !hasActiveJenkins) {
+    if (skippedJenkins && !hasActiveJenkins && !hasTimeoutJenkins) {
       jStatus = 'done';
       jLabel = /已跳过终端实时监控/.test(text) ? 'Jenkins 已跳过监控（后台继续构建）' : 'Jenkins 构建已跳过';
     } else if (hasActiveJenkins) {
       jStatus = 'active';
-      jLabel = jValues.some((s) => s.state === 'building') ? '正在执行 Jenkins 构建' : 'Jenkins 构建排队中';
+      jLabel = jValues.some((s) => s.state === 'building') ? 'Jenkins 后台构建中（可继续合并代码）' : 'Jenkins 构建排队中（可继续合并代码）';
+    } else if (hasTimeoutJenkins) {
+      jStatus = 'warn';
+      jLabel = 'Jenkins 仍在后台构建，请前往页面查看进度';
     } else if (hasErrorJenkins) {
       jStatus = 'error';
       jLabel = 'Jenkins 构建失败';
@@ -566,11 +601,13 @@ function parseMrOutputToView(raw: string, running: boolean, serverUrls: string[]
     }
     const jenkinsItems: JenkinsStepItem[] = jEntries.map(([env, info]) => ({
       env,
+      jobId: info.jobId || mrStore.activeJobId || mrStore.lastMrJobId || undefined,
       state: info.state,
       detail: info.detail,
-      active: Boolean(running && (info.state === 'queued' || info.state === 'building')),
+      active: Boolean((typeof info.active === 'boolean' ? info.active : running) && (info.state === 'queued' || info.state === 'building')),
       queueId: info.queueId,
       buildNumber: info.buildNumber,
+      url: info.url,
     }));
     const jSub = jEntries.map(([env, info]) => `${env}: ${info.detail}`).join(' · ');
     groups[groups.length - 1].steps.push({
@@ -608,7 +645,7 @@ function parseMrOutputToView(raw: string, running: boolean, serverUrls: string[]
       ? 'ok'
       : (meta?.status === 'error' ? 'err' : (meta?.status === 'warn' ? 'warn' : 'default'));
     const jInfo = meta?.env ? jenkinsStates.get(meta.env) : undefined;
-    const isLiveJenkins = Boolean(jInfo && (jInfo.state === 'queued' || jInfo.state === 'building') && running);
+    const isLiveJenkins = Boolean(jInfo && (jInfo.state === 'queued' || jInfo.state === 'building') && (typeof jInfo.active === 'boolean' ? jInfo.active : running));
     return {
       env: meta?.env || `MR ${idx + 1}`,
       rawEnv: meta?.env,
@@ -617,12 +654,14 @@ function parseMrOutputToView(raw: string, running: boolean, serverUrls: string[]
       url: u,
       iid: meta?.iid,
       status: st,
-      jenkinsState: jInfo && (isLiveJenkins || jInfo.state === 'success' || jInfo.state === 'aborted' || jInfo.state === 'error')
+      jenkinsState: jInfo && (isLiveJenkins || jInfo.state === 'success' || jInfo.state === 'aborted' || jInfo.state === 'error' || jInfo.state === 'timeout')
         ? jInfo.state
         : undefined,
       jenkinsDetail: jInfo?.detail,
       jenkinsQueueId: jInfo?.queueId,
       jenkinsBuildNumber: jInfo?.buildNumber,
+      jenkinsJobId: jInfo?.jobId || mrStore.activeJobId || mrStore.lastMrJobId || undefined,
+      jenkinsUrl: jInfo?.url,
     };
   });
   // 多仓库模式下按「主仓库全部在前 → 子包全部在后」排序，保留组内原有环境顺序
@@ -632,7 +671,7 @@ function parseMrOutputToView(raw: string, running: boolean, serverUrls: string[]
 
   // 进度提示：合并结果汇总一旦出现（终态已出），不再回退显示「开始向…」，避免 Jenkins 监控阶段卡在旧提示
   const batchMatch = text.match(/开始向\s+\d+\s+个目标分支处理 MR\.{0,3}/);
-  const mergeSettled = /全仓库执行结果汇总|已包含全部变更无需重复合并|本次成功合并/.test(text);
+  const mergeSettled = /全仓库执行结果汇总|执行结果汇总|已包含全部变更无需重复合并|本次成功合并/.test(text);
   const progressHint = mergeSettled
     ? '✅ 代码合并已完成'
     : (batchMatch
@@ -730,6 +769,9 @@ export async function closeSubConflictMrs(targetEnv?: string): Promise<void> {
 }
 
 export async function stopJenkinsEnv(target: {
+  id?: string;
+  jobId?: string;
+  jenkinsJobId?: string;
   env?: string;
   rawEnv?: string;
   jenkinsQueueId?: string;
@@ -738,26 +780,89 @@ export async function stopJenkinsEnv(target: {
   buildNumber?: string;
 }): Promise<void> {
   const env = String(target.rawEnv || target.env || '').trim();
-  if (!env || !mrStore.activeJobId) return;
-  if (mrStore.stoppingJenkinsEnvs.includes(env)) return;
-  mrStore.stoppingJenkinsEnvs = [...mrStore.stoppingJenkinsEnvs, env];
+  const jobId = String(target.jobId || target.jenkinsJobId || mrStore.activeJobId || mrStore.lastMrJobId || '').trim();
+  if (!env || !jobId) return;
+  const key = target.id || `${jobId}:${env}`;
+  if (mrStore.stoppingJenkinsEnvs.includes(key) || mrStore.stoppingJenkinsEnvs.includes(env)) return;
+  mrStore.stoppingJenkinsEnvs = [...mrStore.stoppingJenkinsEnvs, key, env];
   try {
     const res = await apiPost<{ ok: boolean; error?: string; target?: string }>('/api/create-mr/stop-jenkins', {
-      jobId: mrStore.activeJobId,
+      jobId,
       env,
       queueId: target.queueId || target.jenkinsQueueId || '',
       buildNumber: target.buildNumber || target.jenkinsBuildNumber || '',
     });
     if (res.ok) {
       showToast(`已请求终止 [${env}] 构建${res.target ? ` (${res.target})` : ''}`, 'ok');
+      syncBgJenkinsBuilds().catch(() => {});
     } else {
       showToast(res.error || `终止 [${env}] 构建失败`, 'err', 4500);
     }
   } catch (err: any) {
     showToast(err?.message || `终止 [${env}] 构建失败`, 'err', 4500);
   } finally {
-    mrStore.stoppingJenkinsEnvs = mrStore.stoppingJenkinsEnvs.filter((e) => e !== env);
+    mrStore.stoppingJenkinsEnvs = mrStore.stoppingJenkinsEnvs.filter((e) => e !== key && e !== env);
   }
+}
+
+export async function dismissBgJenkinsBuild(jobId: string, env: string): Promise<void> {
+  mrStore.bgJenkinsBuilds = mrStore.bgJenkinsBuilds.filter((b) => !(b.jobId === jobId && b.env === env));
+  try {
+    await apiPost('/api/create-mr/dismiss-jenkins', { jobId, env });
+  } catch {}
+}
+
+function ensureBgJenkinsPoll(): void {
+  if (bgJenkinsPollTimer !== null) return;
+  bgJenkinsPollTimer = window.setInterval(() => {
+    syncBgJenkinsBuilds().catch(() => {});
+  }, 1500);
+}
+
+export async function syncBgJenkinsBuilds(): Promise<void> {
+  const ws = repoStore.activeWorkspace || repoStore.repo?.repoRoot;
+  if (!ws) return;
+  try {
+    const res = await apiGet<{ ok: boolean; builds?: BgJenkinsBuild[] }>(
+      `/api/create-mr/jenkins-builds?workspace=${encodeURIComponent(ws)}`,
+    );
+    if (!res.ok) return;
+    const builds = Array.isArray(res.builds) ? res.builds : [];
+    mrStore.bgJenkinsBuilds = builds;
+
+    // 终态通知（每个构建 ID 只提示一次）
+    for (const b of builds) {
+      if (b.active) continue;
+      const prevNotified = notifiedBgBuildStates.get(b.id);
+      if (prevNotified === b.state) continue;
+      notifiedBgBuildStates.set(b.id, b.state);
+      const fresh = !b.finishedAt || (Date.now() - b.finishedAt < 15000);
+      if (!fresh) continue;
+      if (b.state === 'success') {
+        showToast(`✅ [${b.env}] Jenkins 构建成功${b.buildNumber ? ` (#${b.buildNumber})` : ''}`, 'ok', 4500);
+      } else if (b.state === 'error') {
+        showToast(`❌ [${b.env}] Jenkins 构建失败${b.buildNumber ? ` (#${b.buildNumber})` : ''}`, 'err', 5000);
+      } else if (b.state === 'aborted') {
+        showToast(`⚠️ [${b.env}] Jenkins 构建已终止`, 'warn', 4000);
+      } else if (b.state === 'timeout') {
+        showToast(`⏳ [${b.env}] Jenkins 构建耗时较长，仍在后台运行，可点击前往 Jenkins 查看进度`, 'warn', 6000);
+      }
+    }
+
+    // 同步回填当前展示的 MR 卡片里的 Jenkins 步骤（如果它关联的是 lastMrJobId）
+    if (!mrStore.running && mrStore.lastMrJobId && mrStore.groups.length) {
+      const matched = builds.filter((b) => b.jobId === mrStore.lastMrJobId);
+      if (matched.length && mrStore.rawOutput) {
+        parseMrOutputToView(mrStore.rawOutput, false, mrStore.links.map((l) => l.url), matched);
+      }
+    }
+
+    if (builds.some((b) => b.active)) {
+      ensureBgJenkinsPoll();
+    } else {
+      clearBgJenkinsPoll();
+    }
+  } catch {}
 }
 
 export async function startMrJob(): Promise<void> {
@@ -789,6 +894,7 @@ export async function startMrJob(): Promise<void> {
       throw new Error(res.error || '启动 MR 脚本失败');
     }
     mrStore.activeJobId = String(res.jobId);
+    mrStore.lastMrJobId = String(res.jobId);
     await pollMrStatus();
     if (mrStore.running && mrStore.activeJobId) {
       mrPollTimer = window.setInterval(() => { pollMrStatus().catch(() => {}); }, 450);
@@ -815,6 +921,8 @@ export async function pollMrStatus(): Promise<void> {
     if (!res.ok) return;
 
     const jobRunning = Boolean(res.running);
+    const mrPhaseDone = Boolean(res.mrPhaseDone);
+    const jenkinsBuilds: BgJenkinsBuild[] = Array.isArray(res.jenkinsBuilds) ? res.jenkinsBuilds : [];
     const urls = Array.isArray(res.urls) ? res.urls : [];
     const output = typeof res.output === 'string' ? res.output : mrStore.rawOutput;
     mrStore.rawOutput = output;
@@ -835,12 +943,25 @@ export async function pollMrStatus(): Promise<void> {
       ? (isJenkins ? '🚀 请选择需要触发 Jenkins 构建的分支：' : rawPromptText)
       : '';
 
-    parseMrOutputToView(output, jobRunning, urls);
+    parseMrOutputToView(output, jobRunning && !mrPhaseDone, urls, jenkinsBuilds);
 
     // 合并终态一出（汇总已打印）立即提示完成，不等待 Jenkins 构建/监控结束
-    if (!mergeDoneToastShown && /全仓库执行结果汇总|已包含全部变更无需重复合并|本次成功合并/.test(output)) {
+    if (!mergeDoneToastShown && /全仓库执行结果汇总|执行结果汇总|已包含全部变更无需重复合并|本次成功合并/.test(output)) {
       mergeDoneToastShown = true;
       showToast('代码合并已完成', 'ok');
+    }
+
+    // 进入 Jenkins 后台构建阶段后，立即解锁 MR 表单，并将构建监控交给独立的后台构建条
+    if (mrPhaseDone && jobRunning) {
+      clearMrPoll();
+      mrStore.running = false;
+      mrStore.activeJobId = '';
+      mrStore.waitingPrompt = '';
+      mrStore.waitingConflictChoice = false;
+      mrStore.waitingJenkinsChoice = false;
+      syncBgJenkinsBuilds().catch(() => {});
+      await loadState(true);
+      return;
     }
 
     if (!jobRunning) {
@@ -850,6 +971,9 @@ export async function pollMrStatus(): Promise<void> {
       mrStore.waitingPrompt = '';
       mrStore.waitingConflictChoice = false;
       mrStore.waitingJenkinsChoice = false;
+      if (res.inJenkinsPhase) {
+        syncBgJenkinsBuilds().catch(() => {});
+      }
       await loadState(true);
       if (res.code !== 0) {
         showToast('MR 流程执行结束（存在未合并项，请查看上方流程日志）', 'err');

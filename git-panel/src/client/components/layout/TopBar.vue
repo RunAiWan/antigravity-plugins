@@ -9,9 +9,11 @@ import {
   checkPluginUpdate,
   applyPluginUpdate,
   currentWorktree,
+  beginMutation,
+  endMutation,
 } from '@/stores/repo';
 import { showToast } from '@/stores/toast';
-import { mrStore, resetMrResult, markEnvsResolvedInMrPanel, checkMrConflictStatus } from '@/stores/mr';
+import { mrStore, resetMrResult, markEnvsResolvedInMrPanel, checkMrConflictStatus, syncBgJenkinsBuilds, notifyConflictFinishStart, notifyConflictFinishDone } from '@/stores/mr';
 import { samePath, normalizeWsPath } from '@/utils/path';
 
 const fetching = ref(false);
@@ -119,6 +121,13 @@ async function handlePull(): Promise<void> {
 async function handlePush(): Promise<void> {
   if (pushing.value || !repoStore.repo) return;
   pushing.value = true;
+  const conflictEnv = currentWorktree.value?.conflictTarget?.targetEnv || '';
+  beginMutation();
+  if (conflictEnv) {
+    repoStore.conflictFinishing = true;
+    repoStore.conflictFinishMode = 'push';
+    notifyConflictFinishStart(conflictEnv, `正在推送合并至 ${conflictEnv} 并销毁临时工作树…`);
+  }
   try {
     const res = await apiPost('/api/push', { workspace: repoStore.repo.repoRoot });
     if (res.ok) {
@@ -144,6 +153,12 @@ async function handlePush(): Promise<void> {
       showToast(res.error || '推送失败', 'err', 4500);
     }
   } finally {
+    if (conflictEnv) {
+      notifyConflictFinishDone(conflictEnv);
+      repoStore.conflictFinishing = false;
+      repoStore.conflictFinishMode = '';
+    }
+    endMutation();
     pushing.value = false;
   }
 }
@@ -157,6 +172,7 @@ function toggleMrPanel(): void {
     if (!mrStore.running && !mrStore.activeJobId) {
       resetMrResult(true);
     }
+    syncBgJenkinsBuilds().catch(() => {});
   } else if (!mrStore.running && !mrStore.activeJobId) {
     resetMrResult(true);
   }
@@ -196,10 +212,10 @@ function toggleMrPanel(): void {
           v-if="repoStore.repo?.hasMrScript"
           class="btn btn-sm btn-purple"
           :class="{ 'is-active': repoStore.showMrPanel }"
-          data-tip="调用项目 npm run mr 快捷建 MR 并合并"
+          :data-tip="mrStore.bgJenkinsBuilds.some((b) => b.active) ? 'Jenkins 正在后台构建，点击查看或继续建 MR' : '调用项目 npm run mr 快捷建 MR 并合并'"
           @click="toggleMrPanel"
         >
-          建 MR
+          {{ mrStore.bgJenkinsBuilds.some((b) => b.active) ? '建 MR ●' : '建 MR' }}
         </button>
         <button
           class="btn btn-sm"
