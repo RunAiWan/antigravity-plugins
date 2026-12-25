@@ -126,7 +126,7 @@ async function handlePush(): Promise<void> {
   if (conflictEnv) {
     repoStore.conflictFinishing = true;
     repoStore.conflictFinishMode = 'push';
-    notifyConflictFinishStart(conflictEnv, `正在推送合并至 ${conflictEnv} 并销毁临时工作树…`);
+    notifyConflictFinishStart(conflictEnv, `正在推送并合入 origin/${conflictEnv}，完成后自动销毁临时工作树并切回 MR 面板…`);
   }
   try {
     const res = await apiPost('/api/push', { workspace: repoStore.repo.repoRoot });

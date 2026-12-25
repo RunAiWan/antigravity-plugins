@@ -100,7 +100,7 @@ app.api('/api/commit', async (data) => {
     activeConflictFinishes.add(conflictLockKey);
     setConflictFinishEvent(repoRoot, preTargetEnv, {
       phase: 'committing',
-      detail: '正在暂存并完成合并提交…',
+      detail: `正在暂存并完成 ${preTargetEnv} 合并提交，随后推送并销毁临时工作树…`,
     }, true);
   }
 
@@ -148,7 +148,7 @@ app.api('/api/commit', async (data) => {
           try {
             setConflictFinishEvent(repoRoot, targetEnv, {
               phase: 'pushing',
-              detail: `正在推送并合入 origin/${targetEnv}…`,
+              detail: `正在推送并合入 origin/${targetEnv}，完成后自动销毁临时工作树并切回 MR 面板…`,
             });
             const pushRes = await pushConflictWorktreeWithMrFallback(repoRoot, targetEnv);
             if (pushRes.usedMrFallback && !pushRes.mrMerged) {
@@ -176,7 +176,7 @@ app.api('/api/commit', async (data) => {
               if (isCleanForCleanup) {
                 setConflictFinishEvent(repoRoot, targetEnv, {
                   phase: 'cleaning',
-                  detail: `已合入 origin/${targetEnv}，正在销毁临时工作树…`,
+                  detail: `已合入 origin/${targetEnv}，正在销毁临时工作树并切回 MR 面板…`,
                   mrUrl: pushRes.mrUrl || '',
                   mrCreated: Boolean(pushRes.mrCreated),
                   tempBranch: pushRes.tempBranch || '',

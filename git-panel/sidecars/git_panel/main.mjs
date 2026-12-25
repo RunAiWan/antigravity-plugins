@@ -9001,7 +9001,7 @@ function registerChangesRoutes(app2) {
       activeConflictFinishes.add(conflictLockKey);
       setConflictFinishEvent(repoRoot, preTargetEnv, {
         phase: "committing",
-        detail: "正在暂存并完成合并提交…"
+        detail: `正在暂存并完成 ${preTargetEnv} 合并提交，随后推送并销毁临时工作树…`
       }, true);
     }
     try {
@@ -9048,7 +9048,7 @@ function registerChangesRoutes(app2) {
             try {
               setConflictFinishEvent(repoRoot, targetEnv, {
                 phase: "pushing",
-                detail: `正在推送并合入 origin/${targetEnv}…`
+                detail: `正在推送并合入 origin/${targetEnv}，完成后自动销毁临时工作树并切回 MR 面板…`
               });
               const pushRes = await pushConflictWorktreeWithMrFallback(repoRoot, targetEnv);
               if (pushRes.usedMrFallback && !pushRes.mrMerged) {
@@ -9076,7 +9076,7 @@ function registerChangesRoutes(app2) {
                 if (isCleanForCleanup) {
                   setConflictFinishEvent(repoRoot, targetEnv, {
                     phase: "cleaning",
-                    detail: `已合入 origin/${targetEnv}，正在销毁临时工作树…`,
+                    detail: `已合入 origin/${targetEnv}，正在销毁临时工作树并切回 MR 面板…`,
                     mrUrl: pushRes.mrUrl || "",
                     mrCreated: Boolean(pushRes.mrCreated),
                     tempBranch: pushRes.tempBranch || ""
@@ -10198,7 +10198,7 @@ function registerWorktreeRoutes(app2) {
       if (gd && existsSync14(join12(gd, "MERGE_HEAD"))) {
         setConflictFinishEvent(wtPath, targetEnv, {
           phase: "committing",
-          detail: "正在暂存并完成合并提交…"
+          detail: `正在暂存并完成 ${targetEnv} 合并提交，随后推送并销毁临时工作树…`
         }, true);
         const { stdout: unmergedOut } = await runGit(wtPath, ["diff", "--name-only", "--diff-filter=U"]).catch(() => ({ stdout: "" }));
         const unmergedList = unmergedOut.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
@@ -10218,7 +10218,7 @@ function registerWorktreeRoutes(app2) {
       } else {
         setConflictFinishEvent(wtPath, targetEnv, {
           phase: "pushing",
-          detail: `正在推送并合入 origin/${targetEnv}…`
+          detail: `正在推送并合入 origin/${targetEnv}，完成后自动销毁临时工作树并切回 MR 面板…`
         }, true);
       }
       const stRes = await runGit(wtPath, ["status", "--porcelain=v1"]).catch(() => ({ stdout: "" }));
@@ -10234,13 +10234,13 @@ function registerWorktreeRoutes(app2) {
       }
       setConflictFinishEvent(wtPath, targetEnv, {
         phase: "pushing",
-        detail: `正在推送并合入 origin/${targetEnv}…`
+        detail: `正在推送并合入 origin/${targetEnv}，完成后自动销毁临时工作树并切回 MR 面板…`
       });
       const pushRes = await pushConflictWorktreeWithMrFallback(wtPath, targetEnv);
       const isMrFallbackOnly = Boolean(pushRes.usedMrFallback && !pushRes.mrMerged);
       setConflictFinishEvent(wtPath, targetEnv, {
         phase: "cleaning",
-        detail: isMrFallbackOnly ? `已推送至临时分支 ${pushRes.tempBranch}，正在销毁临时工作树…` : `已合入 origin/${targetEnv}，正在销毁临时工作树…`,
+        detail: isMrFallbackOnly ? `已推送至临时分支 ${pushRes.tempBranch}，正在销毁临时工作树并切回主仓…` : `已合入 origin/${targetEnv}，正在销毁临时工作树并切回 MR 面板…`,
         mrUrl: pushRes.mrUrl || "",
         mrCreated: Boolean(pushRes.mrCreated),
         tempBranch: pushRes.tempBranch || ""

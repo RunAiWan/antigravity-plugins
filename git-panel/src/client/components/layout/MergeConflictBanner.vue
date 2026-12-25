@@ -247,7 +247,7 @@ async function finishMerge(pushAfter: boolean): Promise<void> {
   if (pushAfter && targetEnv) {
     repoStore.conflictFinishing = true;
     repoStore.conflictFinishMode = 'push';
-    notifyConflictFinishStart(targetEnv, `正在暂存并合并提交至 ${targetEnv}…`);
+    notifyConflictFinishStart(targetEnv, `正在暂存并完成 ${targetEnv} 合并提交，随后推送并销毁临时工作树…`);
   }
   try {
     const msg = r.mergeMessage || `Merge branch into ${conflictTargetEnv.value || r.currentBranch}`;

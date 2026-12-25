@@ -105,7 +105,7 @@ async function handleFinishConflictWorktree(): Promise<void> {
   repoStore.conflictFinishing = true;
   repoStore.conflictFinishMode = 'push';
   beginMutation();
-  notifyConflictFinishStart(ct.targetEnv, `正在推送合并至 origin/${ct.targetEnv} 并销毁临时工作树…`);
+  notifyConflictFinishStart(ct.targetEnv, `正在推送并合入 origin/${ct.targetEnv}，完成后自动销毁临时工作树并切回 MR 面板…`);
   try {
     const res = await apiPost('/api/worktree/conflict-finish', {
       workspace: r.repoRoot,

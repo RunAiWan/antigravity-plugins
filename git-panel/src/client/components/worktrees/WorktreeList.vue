@@ -211,7 +211,9 @@ async function finishConflict(wt: WorktreeItem): Promise<void> {
   busyPath.value = wt.path;
   notifyConflictFinishStart(
     wt.conflictTarget.targetEnv,
-    wt.isMerging ? `正在暂存并合并推至 ${wt.conflictTarget.targetEnv}…` : `正在推送并合入 origin/${wt.conflictTarget.targetEnv}…`,
+    wt.isMerging
+      ? `正在暂存并完成 ${wt.conflictTarget.targetEnv} 合并提交，随后推送并销毁临时工作树…`
+      : `正在推送并合入 origin/${wt.conflictTarget.targetEnv}，完成后自动销毁临时工作树并切回 MR 面板…`,
   );
   try {
     const res = await apiPost('/api/worktree/conflict-finish', {

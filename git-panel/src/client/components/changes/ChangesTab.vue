@@ -261,7 +261,7 @@ async function handleCommit(pushAfter = false): Promise<void> {
     if (conflictEnv) {
       repoStore.conflictFinishing = true;
       repoStore.conflictFinishMode = 'push';
-      notifyConflictFinishStart(conflictEnv, `正在推送合并至 ${conflictEnv} 并销毁临时工作树…`);
+      notifyConflictFinishStart(conflictEnv, `正在推送并合入 origin/${conflictEnv}，完成后自动销毁临时工作树并切回 MR 面板…`);
     }
     try {
       const res = await apiPost('/api/push', { workspace: ws });
@@ -294,7 +294,7 @@ async function handleCommit(pushAfter = false): Promise<void> {
   if (pushAfter && conflictEnv) {
     repoStore.conflictFinishing = true;
     repoStore.conflictFinishMode = 'push';
-    notifyConflictFinishStart(conflictEnv, `正在合并推送至 ${conflictEnv} 并销毁临时工作树…`);
+    notifyConflictFinishStart(conflictEnv, `正在暂存并完成 ${conflictEnv} 合并提交，随后推送并销毁临时工作树…`);
   }
   try {
     const res = await apiPost('/api/commit', {
