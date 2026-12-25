@@ -1003,6 +1003,8 @@
 
     const $btnStop = document.getElementById('btnStop');
     document.getElementById('btnNewTab').addEventListener('click', createNewTab);
+    // 防止点击“终止”按钮抢走终端焦点（避免后续按回车误触发按钮点击）
+    $btnStop.addEventListener('mousedown', (e) => e.preventDefault());
     $btnStop.addEventListener('click', async () => {
       const tab = state.tabs.get(state.activeId);
       if (!tab) return;
@@ -1012,16 +1014,23 @@
       }
       const now = Date.now();
       const force = Boolean(tab.stopping || (tab.lastStopAt && now - tab.lastStopAt < 1200));
+      const seq = (tab.stopSeq || 0) + 1;
+      tab.stopSeq = seq;
       tab.stopping = true;
       tab.lastStopAt = now;
       $btnStop.textContent = force ? '强杀中…' : '终止中…';
       try {
         const res = await apiPost('/api/term/interrupt', { id: tab.id, force }).catch(() => ({ ok: false }));
+        if (tab.stopSeq !== seq || res?.superseded) return;
         if (res.ok) {
           if (res.hadChildren) {
             if (tab.urls?.length) {
               tab.urls = [];
               renderTabs();
+            }
+            if (res.forced && !tab.disposed) {
+              // 强杀后兜底恢复可见光标（防止被杀进程此前隐藏了光标）
+              try { tab.term.write('\x1b[?25h'); } catch {}
             }
             showToast(res.forced ? '已快速终止运行中的进程' : '已终止运行中的进程');
           } else {
@@ -1031,10 +1040,15 @@
           showToast(res.error || '终止失败');
         }
       } finally {
-        tab.stopping = false;
-        $btnStop.textContent = '终止';
+        if (tab.stopSeq === seq) {
+          tab.stopping = false;
+          $btnStop.textContent = '终止';
+        }
       }
-      tab.term.focus();
+      try { $btnStop.blur(); } catch {}
+      requestAnimationFrame(() => {
+        if (!tab.disposed && state.activeId === tab.id) tab.term.focus();
+      });
     });
     const $extTermSelect = document.getElementById('extTermSelect');
     const EXT_TERM_KEY = 'agy_ext_terminal_v1';

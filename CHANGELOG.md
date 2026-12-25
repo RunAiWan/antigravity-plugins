@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## ghostty-terminal v2.0.15 (2026-12-25)
+- 修复终止进程后提示符消失及焦点丢失导致无法继续输入的问题
+
 ## git-panel v2.0.26 (2026-12-25)
 - 支持Monorepo子目录node_modules自动识别与克隆、精简提示文案去重、加固Windows UTF-8防乱码与缓存防卡顿
 

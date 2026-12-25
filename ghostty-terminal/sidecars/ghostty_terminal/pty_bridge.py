@@ -27,9 +27,14 @@ def set_winsize(fd, rows, cols):
         pass
 
 
+_EMIT_LOCK = threading.Lock()
+
+
 def emit(obj):
-    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
-    sys.stdout.flush()
+    line = json.dumps(obj, ensure_ascii=False) + "\n"
+    with _EMIT_LOCK:
+        sys.stdout.write(line)
+        sys.stdout.flush()
 
 
 class BufferedEmitter:
@@ -124,14 +129,13 @@ if os.name == "nt":
 
     _WIN_SKIP_EXES = frozenset(("conhost.exe", "openconsole.exe"))
 
-    def win_list_descendants(root_pid):
-        """Enumerate all descendant PIDs of root_pid (bottom-up) via Toolhelp32 (~1ms, zero black window)."""
-        if not root_pid or root_pid <= 0:
-            return []
+    def win_snapshot_children():
+        """Return children_map {ppid: [(pid, exe), ...]} and live_pids via Toolhelp32 (~1ms)."""
         snap = _WIN_KERNEL32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
         if not snap or snap == _INVALID_HANDLE_VALUE:
-            return []
+            return {}, set()
         children_map = {}
+        live_pids = set()
         try:
             entry = _PROCESSENTRY32W()
             entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
@@ -140,15 +144,51 @@ if os.name == "nt":
                 pid = int(entry.th32ProcessID)
                 ppid = int(entry.th32ParentProcessID)
                 exe = str(entry.szExeFile or "").lower()
-                if pid > 0 and pid != ppid:
-                    children_map.setdefault(ppid, []).append((pid, exe))
+                if pid > 0:
+                    live_pids.add(pid)
+                    if pid != ppid:
+                        children_map.setdefault(ppid, []).append((pid, exe))
                 ok = _WIN_KERNEL32.Process32NextW(snap, ctypes.byref(entry))
         finally:
             _WIN_KERNEL32.CloseHandle(snap)
+        return children_map, live_pids
 
+    def win_list_descendants(root_pid):
+        """Enumerate all descendant PIDs of root_pid (bottom-up) via Toolhelp32 (~1ms, zero black window)."""
+        if not root_pid or root_pid <= 0:
+            return []
+        children_map, _ = win_snapshot_children()
         order = []
         visited = {int(root_pid)}
         queue = [int(root_pid)]
+        idx = 0
+        while idx < len(queue):
+            cur = queue[idx]
+            idx += 1
+            for child_pid, exe in children_map.get(cur, ()):
+                if child_pid in visited:
+                    continue
+                visited.add(child_pid)
+                if exe in _WIN_SKIP_EXES:
+                    continue
+                order.append(child_pid)
+                queue.append(child_pid)
+        order.reverse()
+        return order
+
+    def win_list_remaining(target_roots):
+        """Enumerate live PIDs in target_roots plus their descendants (never new prompt children of shell)."""
+        if not target_roots:
+            return []
+        children_map, live_pids = win_snapshot_children()
+        order = []
+        visited = set()
+        queue = []
+        for pid in target_roots:
+            if pid in live_pids and pid not in visited:
+                visited.add(pid)
+                order.append(pid)
+                queue.append(pid)
         idx = 0
         while idx < len(queue):
             cur = queue[idx]
@@ -199,6 +239,9 @@ if os.name == "nt":
             state_box["gen"] += 1
             my_gen = state_box["gen"]
 
+        def emit_superseded():
+            emit({"type": "interrupted", "reqId": req_id, "superseded": True, "hadChildren": False, "forced": bool(force), "killed": 0})
+
         def worker():
             try:
                 desc = win_list_descendants(shell_pid)
@@ -207,39 +250,49 @@ if os.name == "nt":
                     emit({"type": "interrupted", "reqId": req_id, "hadChildren": False, "forced": False, "killed": 0})
                     return
 
+                target_roots = set(desc)
+                initial_count = len(desc)
+
                 if not force:
                     send_ctrl_c_fn()
-                    for _ in range(6):
-                        time.sleep(0.05)
+                    deadline = time.monotonic() + 0.30
+                    while time.monotonic() < deadline:
+                        time.sleep(0.04)
                         if state_box["gen"] != my_gen:
+                            emit_superseded()
                             return
-                        if not win_list_descendants(shell_pid):
-                            emit({"type": "interrupted", "reqId": req_id, "hadChildren": True, "forced": False, "killed": len(desc)})
+                        rem = win_list_remaining(target_roots)
+                        if not rem:
+                            emit({"type": "interrupted", "reqId": req_id, "hadChildren": True, "forced": False, "killed": initial_count})
                             return
+                        target_roots.update(rem)
 
                 if state_box["gen"] != my_gen:
+                    emit_superseded()
                     return
-                remaining = win_list_descendants(shell_pid)
+                remaining = win_list_remaining(target_roots)
+                target_roots.update(remaining)
                 killed = win_kill_pids(remaining)
-                # Brief sweep for any worker child spawned mid-termination
-                for _ in range(3):
-                    time.sleep(0.05)
+                # Brief sweep ONLY for descendants of target_roots (never newly spawned prompt children of shell)
+                sweep_deadline = time.monotonic() + 0.15
+                while time.monotonic() < sweep_deadline:
+                    time.sleep(0.04)
                     if state_box["gen"] != my_gen:
+                        emit_superseded()
                         return
-                    leftover = win_list_descendants(shell_pid)
+                    leftover = win_list_remaining(target_roots)
                     if not leftover:
                         break
+                    target_roots.update(leftover)
                     killed += win_kill_pids(leftover)
-                emit({"type": "interrupted", "reqId": req_id, "hadChildren": True, "forced": True, "killed": max(killed, len(desc))})
+                emit({"type": "interrupted", "reqId": req_id, "hadChildren": True, "forced": True, "killed": max(killed, initial_count)})
             except Exception:
                 emit({"type": "interrupted", "reqId": req_id, "hadChildren": False, "forced": bool(force), "killed": 0})
 
         threading.Thread(target=worker, daemon=True).start()
 else:
-    def unix_list_descendants(root_pid):
-        """Return (descendants_bottom_up, pgid_map) for root_pid via a single fast ps call."""
-        if not root_pid or root_pid <= 0:
-            return [], {}
+    def unix_snapshot_procs():
+        """Return (children_map, pgid_map, live_pids) via a single fast ps call."""
         try:
             out = subprocess.check_output(
                 ["ps", "-eo", "pid=,ppid=,pgid="],
@@ -247,9 +300,10 @@ else:
                 timeout=1.5,
             ).decode("utf-8", errors="ignore")
         except Exception:
-            return [], {}
+            return {}, {}, set()
         children_map = {}
         pgid_map = {}
+        live_pids = set()
         for line in out.splitlines():
             parts = line.split()
             if len(parts) < 3:
@@ -260,10 +314,17 @@ else:
                 pgid = int(parts[2])
             except ValueError:
                 continue
+            live_pids.add(pid)
             pgid_map[pid] = pgid
             if pid != ppid:
                 children_map.setdefault(ppid, []).append(pid)
+        return children_map, pgid_map, live_pids
 
+    def unix_list_descendants(root_pid):
+        """Return (descendants_bottom_up, pgid_map) for root_pid via a single fast ps call."""
+        if not root_pid or root_pid <= 0:
+            return [], {}
+        children_map, pgid_map, _ = unix_snapshot_procs()
         order = []
         visited = {int(root_pid)}
         queue = [int(root_pid)]
@@ -289,19 +350,66 @@ else:
             pass
         return None
 
-    def unix_signal_targets(fg_pgid, shell_pgid, pids, pgid_map, sig):
-        pgids = set()
-        if fg_pgid and fg_pgid != shell_pgid:
-            pgids.add(fg_pgid)
-        for pid in pids:
+    def unix_is_tty_isig(master_fd):
+        try:
+            attrs = termios.tcgetattr(master_fd)
+            return bool(attrs[3] & termios.ISIG)
+        except Exception:
+            return False
+
+    def unix_collect_job_targets(target_roots, target_pgids, shell_pid, shell_pgid):
+        """Collect remaining live PIDs & non-shell PGIDs belonging strictly to the interrupted job.
+        Never matches new shell prompt/precmd subprocesses (e.g. starship, git, zoxide) running in shell_pgid.
+        """
+        children_map, pgid_map, live_pids = unix_snapshot_procs()
+        order = []
+        visited = {int(shell_pid)}
+        queue = []
+
+        # Seed from live processes in target_pgids (catches processes reparented to PID 1)
+        for pid, pg in pgid_map.items():
+            if pid in visited:
+                continue
+            if pg in target_pgids and pg != shell_pgid:
+                visited.add(pid)
+                order.append(pid)
+                queue.append(pid)
+
+        # Seed from live PIDs previously identified as part of this job (catches setsid/setpgid children)
+        for pid in target_roots:
+            if pid in visited or pid not in live_pids:
+                continue
+            visited.add(pid)
+            order.append(pid)
+            queue.append(pid)
+
+        # Walk descendants of all matched job processes
+        idx = 0
+        while idx < len(queue):
+            cur = queue[idx]
+            idx += 1
+            for child_pid in children_map.get(cur, ()):
+                if child_pid in visited:
+                    continue
+                visited.add(child_pid)
+                order.append(child_pid)
+                queue.append(child_pid)
+
+        order.reverse()
+        active_pgids = set()
+        for pid in order:
             pg = pgid_map.get(pid)
             if pg and pg != shell_pgid:
-                pgids.add(pg)
+                active_pgids.add(pg)
+        return order, active_pgids
+
+    def unix_signal_job(pgids, pids, shell_pgid, sig):
         for pg in pgids:
-            try:
-                os.killpg(pg, sig)
-            except Exception:
-                pass
+            if pg and pg != shell_pgid:
+                try:
+                    os.killpg(pg, sig)
+                except Exception:
+                    pass
         for pid in pids:
             try:
                 os.kill(pid, sig)
@@ -313,15 +421,20 @@ else:
             state_box["gen"] += 1
             my_gen = state_box["gen"]
 
+        def emit_superseded():
+            emit({"type": "interrupted", "reqId": req_id, "superseded": True, "hadChildren": False, "forced": bool(force), "killed": 0})
+
         def worker():
             try:
                 try:
                     shell_pgid = os.getpgid(shell_pid)
                 except Exception:
                     shell_pgid = shell_pid
+
+                # Identify the active foreground job; when shell owns the TTY (fg_pgid is None),
+                # never kill shell_pgid children (like starship/precmd) — just send Ctrl+C.
                 fg_pgid = unix_get_fg_pgid(master_fd, shell_pgid)
-                desc, pgid_map = unix_list_descendants(shell_pid)
-                if not desc and not fg_pgid:
+                if not fg_pgid:
                     try:
                         os.write(master_fd, b"\x03")
                     except Exception:
@@ -329,54 +442,98 @@ else:
                     emit({"type": "interrupted", "reqId": req_id, "hadChildren": False, "forced": False, "killed": 0})
                     return
 
-                initial_count = max(len(desc), 1)
+                target_pgids = {fg_pgid}
+                target_roots = set()
+                remaining, active_pgids = unix_collect_job_targets(target_roots, target_pgids, shell_pid, shell_pgid)
+                target_roots.update(remaining)
+                target_pgids.update(active_pgids)
+                initial_count = max(len(remaining), 1)
+
                 if not force:
+                    isig_on = unix_is_tty_isig(master_fd)
                     try:
                         os.write(master_fd, b"\x03")
                     except Exception:
                         pass
-                    unix_signal_targets(fg_pgid, shell_pgid, desc, pgid_map, signal.SIGINT)
-                    for _ in range(6):
-                        time.sleep(0.05)
+                    # If TTY ISIG is on, writing \x03 already delivered SIGINT to fg_pgid;
+                    # signal any extra detached pgids/pids (or all if TTY was in raw/-isig mode).
+                    if isig_on:
+                        extra_pgids = {pg for pg in active_pgids if pg != fg_pgid}
+                        if extra_pgids:
+                            unix_signal_job(extra_pgids, [], shell_pgid, signal.SIGINT)
+                    else:
+                        unix_signal_job(active_pgids | {fg_pgid}, remaining, shell_pgid, signal.SIGINT)
+
+                    deadline = time.monotonic() + 0.30
+                    while time.monotonic() < deadline:
+                        time.sleep(0.04)
                         if state_box["gen"] != my_gen:
+                            emit_superseded()
                             return
-                        cur_desc, _ = unix_list_descendants(shell_pid)
+                        remaining, active_pgids = unix_collect_job_targets(target_roots, target_pgids, shell_pid, shell_pgid)
                         cur_fg = unix_get_fg_pgid(master_fd, shell_pgid)
-                        if not cur_desc and not cur_fg:
+                        if not remaining and cur_fg not in target_pgids:
                             emit({"type": "interrupted", "reqId": req_id, "hadChildren": True, "forced": False, "killed": initial_count})
                             return
+                        target_roots.update(remaining)
+                        target_pgids.update(active_pgids)
 
-                    # Escalate to SIGTERM after 300ms
+                    # Escalate to SIGTERM after ~300ms (scoped strictly to the interrupted job)
                     if state_box["gen"] != my_gen:
+                        emit_superseded()
                         return
-                    desc, pgid_map = unix_list_descendants(shell_pid)
-                    fg_pgid = unix_get_fg_pgid(master_fd, shell_pgid)
-                    unix_signal_targets(fg_pgid, shell_pgid, desc, pgid_map, signal.SIGTERM)
-                    for _ in range(7):
-                        time.sleep(0.05)
+                    remaining, active_pgids = unix_collect_job_targets(target_roots, target_pgids, shell_pid, shell_pgid)
+                    cur_fg = unix_get_fg_pgid(master_fd, shell_pgid)
+                    if not remaining and cur_fg not in target_pgids:
+                        emit({"type": "interrupted", "reqId": req_id, "hadChildren": True, "forced": False, "killed": initial_count})
+                        return
+                    target_roots.update(remaining)
+                    target_pgids.update(active_pgids)
+                    unix_signal_job(active_pgids | ({cur_fg} if cur_fg in target_pgids else set()), remaining, shell_pgid, signal.SIGTERM)
+
+                    deadline = time.monotonic() + 0.35
+                    while time.monotonic() < deadline:
+                        time.sleep(0.04)
                         if state_box["gen"] != my_gen:
+                            emit_superseded()
                             return
-                        cur_desc, _ = unix_list_descendants(shell_pid)
+                        remaining, active_pgids = unix_collect_job_targets(target_roots, target_pgids, shell_pid, shell_pgid)
                         cur_fg = unix_get_fg_pgid(master_fd, shell_pgid)
-                        if not cur_desc and not cur_fg:
+                        if not remaining and cur_fg not in target_pgids:
                             emit({"type": "interrupted", "reqId": req_id, "hadChildren": True, "forced": True, "killed": initial_count})
                             return
+                        target_roots.update(remaining)
+                        target_pgids.update(active_pgids)
 
-                # Final escalation: SIGKILL (at ~650ms, or 0ms when force=True)
+                # Final escalation: SIGKILL (at ~650ms, or 0ms when force=True), scoped strictly to target job
                 if state_box["gen"] != my_gen:
+                    emit_superseded()
                     return
-                desc, pgid_map = unix_list_descendants(shell_pid)
-                fg_pgid = unix_get_fg_pgid(master_fd, shell_pgid)
-                unix_signal_targets(fg_pgid, shell_pgid, desc, pgid_map, signal.SIGKILL)
-                for _ in range(3):
-                    time.sleep(0.05)
-                    if state_box["gen"] != my_gen:
-                        return
-                    leftover, l_pgid_map = unix_list_descendants(shell_pid)
-                    l_fg = unix_get_fg_pgid(master_fd, shell_pgid)
-                    if not leftover and not l_fg:
-                        break
-                    unix_signal_targets(l_fg, shell_pgid, leftover, l_pgid_map, signal.SIGKILL)
+                remaining, active_pgids = unix_collect_job_targets(target_roots, target_pgids, shell_pid, shell_pgid)
+                cur_fg = unix_get_fg_pgid(master_fd, shell_pgid)
+                if remaining or cur_fg in target_pgids:
+                    target_roots.update(remaining)
+                    target_pgids.update(active_pgids)
+                    unix_signal_job(active_pgids | ({cur_fg} if cur_fg in target_pgids else set()), remaining, shell_pgid, signal.SIGKILL)
+
+                    sweep_deadline = time.monotonic() + 0.15
+                    while time.monotonic() < sweep_deadline:
+                        time.sleep(0.04)
+                        if state_box["gen"] != my_gen:
+                            emit_superseded()
+                            return
+                        leftover, l_pgids = unix_collect_job_targets(target_roots, target_pgids, shell_pid, shell_pgid)
+                        l_fg = unix_get_fg_pgid(master_fd, shell_pgid)
+                        if not leftover and l_fg not in target_pgids:
+                            break
+                        target_roots.update(leftover)
+                        target_pgids.update(l_pgids)
+                        unix_signal_job(l_pgids | ({l_fg} if l_fg in target_pgids else set()), leftover, shell_pgid, signal.SIGKILL)
+
+                try:
+                    termios.tcflow(master_fd, termios.TCOON)
+                except Exception:
+                    pass
                 emit({"type": "interrupted", "reqId": req_id, "hadChildren": True, "forced": True, "killed": initial_count})
             except Exception:
                 emit({"type": "interrupted", "reqId": req_id, "hadChildren": False, "forced": bool(force), "killed": 0})
@@ -856,7 +1013,11 @@ def main():
             try:
                 sh_pgid = os.getpgid(proc.pid)
                 desc, pgid_map = unix_list_descendants(proc.pid)
-                unix_signal_targets(unix_get_fg_pgid(master_fd, sh_pgid), sh_pgid, desc, pgid_map, signal.SIGTERM)
+                pgids = {pg for pg in (pgid_map.get(p) for p in desc) if pg and pg != sh_pgid}
+                fg = unix_get_fg_pgid(master_fd, sh_pgid)
+                if fg:
+                    pgids.add(fg)
+                unix_signal_job(pgids, desc, sh_pgid, signal.SIGTERM)
                 os.killpg(sh_pgid, signal.SIGTERM)
             except Exception:
                 pass
@@ -904,13 +1065,15 @@ def main():
                 sh_pgid = proc.pid
             try:
                 desc, pgid_map = unix_list_descendants(proc.pid)
-                unix_signal_targets(None, sh_pgid, desc, pgid_map, signal.SIGTERM)
+                pgids = {pg for pg in (pgid_map.get(p) for p in desc) if pg and pg != sh_pgid}
+                unix_signal_job(pgids, desc, sh_pgid, signal.SIGTERM)
                 proc.terminate()
                 code = proc.wait(timeout=0.3)
             except Exception:
                 try:
                     desc, pgid_map = unix_list_descendants(proc.pid)
-                    unix_signal_targets(None, sh_pgid, desc, pgid_map, signal.SIGKILL)
+                    pgids = {pg for pg in (pgid_map.get(p) for p in desc) if pg and pg != sh_pgid}
+                    unix_signal_job(pgids, desc, sh_pgid, signal.SIGKILL)
                     os.killpg(sh_pgid, signal.SIGKILL)
                 except Exception:
                     pass

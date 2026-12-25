@@ -547,12 +547,13 @@ app.api('/api/term/interrupt', async (data) => {
   const session = sessions.get(String(data.id || ''));
   if (!session) return { ok: false, error: '会话不存在' };
   const force = Boolean(data.force);
-  const res = await requestFromPty(session, { type: 'interrupt', force }, 1800);
+  const res = await requestFromPty(session, { type: 'interrupt', force }, 2500);
   if (!res) {
     return { ok: !session.exited, hadChildren: false, forced: force, killed: 0 };
   }
   return {
     ok: true,
+    superseded: Boolean(res.superseded),
     hadChildren: Boolean(res.hadChildren),
     forced: Boolean(res.forced),
     killed: Number(res.killed || 0),
