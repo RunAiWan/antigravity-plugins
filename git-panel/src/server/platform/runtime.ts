@@ -1,4 +1,4 @@
-import { execFile, execFileSync, spawn } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join, resolve, toNamespacedPath } from 'node:path';
 import { homedir } from 'node:os';
@@ -84,7 +84,7 @@ function expandWindowsEnvVars(rawPath: string): string {
 export function readWindowsRegistryPath(): string[] {
   if (process.platform !== 'win32') return [];
   const now = Date.now();
-  if (cachedWinRegPath.ts && now - cachedWinRegPath.ts < 60000) {
+  if (cachedWinRegPath.ts && now - cachedWinRegPath.ts < 300000) {
     return cachedWinRegPath.value ? cachedWinRegPath.value.split(';').filter(Boolean) : [];
   }
   const keys = [
@@ -94,12 +94,15 @@ export function readWindowsRegistryPath(): string[] {
   const parts: string[] = [];
   for (const key of keys) {
     try {
-      const out = execFileSync('reg.exe', ['query', key, '/v', 'Path'], {
+      // Windows 中文系统下强制 chcp 65001 输出 UTF-8，避免含中文用户名的路径乱码
+      const res = spawnSync('cmd.exe', ['/d', '/s', '/c', `"chcp 65001 >nul && reg.exe query "${key}" /v Path"`], {
         encoding: 'utf-8',
-        timeout: 2500,
+        timeout: 1500,
         windowsHide: true,
+        windowsVerbatimArguments: true,
         stdio: ['ignore', 'pipe', 'ignore'],
       });
+      const out = res.status === 0 ? String(res.stdout || '') : '';
       const m = String(out || '').match(/\bPath\s+REG_(?:EXPAND_)?SZ\s+([^\r\n]+)/i);
       if (m && m[1]?.trim()) {
         for (const seg of expandWindowsEnvVars(m[1].trim()).split(';')) {

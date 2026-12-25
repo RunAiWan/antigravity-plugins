@@ -85,7 +85,7 @@ let cachedWinRegToken = { ts: 0, value: '' };
 function readWindowsRegistryGitLabToken(): string {
   if (process.platform !== 'win32') return '';
   const now = Date.now();
-  if (cachedWinRegToken.ts && now - cachedWinRegToken.ts < 60000) {
+  if (cachedWinRegToken.ts && now - cachedWinRegToken.ts < 300000) {
     return cachedWinRegToken.value;
   }
   const keys = [
@@ -95,21 +95,22 @@ function readWindowsRegistryGitLabToken(): string {
   const varNames = ['GITLAB_TOKEN', 'GL_TOKEN', 'GITLAB_PRIVATE_TOKEN'];
   let found = '';
   for (const key of keys) {
-    for (const varName of varNames) {
-      try {
-        const out = execFileSync('reg.exe', ['query', key, '/v', varName], {
-          encoding: 'utf-8',
-          timeout: 2500,
-          windowsHide: true,
-          stdio: ['ignore', 'pipe', 'ignore'],
-        });
-        const m = String(out || '').match(new RegExp(`\\b${varName}\\s+REG_(?:EXPAND_)?SZ\\s+(.+)$`, 'im'));
+    try {
+      // 单次查询整个 Environment 键（最多 2 次而非 6 次），避免未配置时同步阻塞卡顿
+      const out = execFileSync('reg.exe', ['query', key], {
+        encoding: 'utf-8',
+        timeout: 1500,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      for (const varName of varNames) {
+        const m = String(out || '').match(new RegExp(`^\\s*${varName}\\s+REG_(?:EXPAND_)?SZ\\s+([^\\r\\n]+)$`, 'im'));
         if (m && m[1]?.trim()) {
           found = m[1].trim();
           break;
         }
-      } catch {}
-    }
+      }
+    } catch {}
     if (found) break;
   }
   cachedWinRegToken = { ts: now, value: found };
@@ -548,12 +549,12 @@ export async function runGlab(
       });
     };
     if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin)) {
-      // .cmd/.bat 必须经过 cmd.exe，且显式逐个加引号防止带空格参数（如 --title）被拆散
+      // .cmd/.bat 必须经过 cmd.exe，先 chcp 65001 防中文标题/报错乱码，再逐个加引号防止带空格参数被拆散
       const quoteWinArg = (s) => `"${String(s).replace(/"/g, '\\"')}"`;
       const cmdLine = [quoteWinArg(bin), ...args.map(quoteWinArg)].join(' ');
       execFile(
         'cmd.exe',
-        ['/d', '/s', '/c', `"${cmdLine}"`],
+        ['/d', '/s', '/c', `"chcp 65001 >nul && ${cmdLine}"`],
         { cwd, timeout: timeoutMs, windowsVerbatimArguments: true, windowsHide: true, env },
         onDone
       );

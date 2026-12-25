@@ -236,10 +236,10 @@ async function handleGenerateMsg(): Promise<void> {
       commitInputRef.value?.focus();
       const srcText = res.source === 'staged' ? '暂存区' : '工作区';
       if (res.engine === 'ai') {
-        showToast(`已生成提交说明 [AI · ${res.model || aiStore.selectedShortName || '默认'} · ${srcText}]`, 'ok');
+        showToast(`已生成提交说明（${res.model || aiStore.selectedShortName || 'AI'}）`, 'ok');
       } else {
-        const warn = res.aiError ? `（AI 降级原因：${res.aiError}）` : '';
-        showToast(`已生成提交说明 [本地规则 · ${srcText}]${warn}`, res.aiError ? 'warn' : 'ok', 4200);
+        const warn = res.aiError ? `：${res.aiError}` : '';
+        showToast(`已按本地规则生成（${srcText}）${warn}`, res.aiError ? 'warn' : 'ok', 4200);
       }
     } else {
       showToast(res.error || '生成提交说明失败', 'err');

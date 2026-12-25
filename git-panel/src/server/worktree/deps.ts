@@ -39,6 +39,156 @@ export function resolveAutoWorktreePath(mainRepoRoot, rawSlug) {
   return candidate;
 }
 
+const NODE_MODULES_SCAN_SKIP = new Set([
+  '.git',
+  'node_modules',
+  'dist',
+  'build',
+  'target',
+  'out',
+  '.next',
+  '.nuxt',
+  '.cache',
+  '.idea',
+  '.vscode',
+  'vendor',
+  'logs',
+  '__pycache__',
+  '.venv',
+  'venv',
+]);
+
+const discoveredNmDirsCache = new Map<string, { ts: number; dirs: string[] }>();
+
+function toPosixRel(relPath: string): string {
+  return String(relPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+}
+
+/**
+ * 自动发现仓库内已安装的 node_modules 所在相对目录（支持根目录、子模块及最多 2 层子目录如 frontend/web）
+ * 返回值示例：['']（根目录）、['frontend/web']（Monorepo 子目录）、['', 'sub-pkg'] 等
+ */
+export function discoverNodeModulesRelDirs(
+  rootDir: string,
+  modsName = '',
+  { bypassCache = false, maxDepth = 2 }: { bypassCache?: boolean; maxDepth?: number } = {},
+): string[] {
+  if (!rootDir || !existsSync(rootDir)) return [];
+  const cacheKey = `${wtPathKey(rootDir)}|${toPosixRel(modsName)}|${maxDepth}`;
+  const now = Date.now();
+  const cached = discoveredNmDirsCache.get(cacheKey);
+  const cacheTtlMs = process.platform === 'win32' ? 30000 : 5000;
+  if (!bypassCache && cached && now - cached.ts < cacheTtlMs) {
+    return cached.dirs.slice();
+  }
+
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const addIfExists = (relDir: string) => {
+    const clean = toPosixRel(relDir);
+    const key = process.platform === 'win32' ? clean.toLowerCase() : clean;
+    if (seen.has(key)) return;
+    const nmAbs = clean ? join(rootDir, clean, 'node_modules') : join(rootDir, 'node_modules');
+    if (pathEntryExists(nmAbs) && existsSync(nmAbs)) {
+      seen.add(key);
+      found.push(clean);
+    }
+  };
+
+  addIfExists('');
+  if (modsName) addIfExists(modsName);
+
+  const scanDir = (relBase: string, depth: number) => {
+    if (depth > maxDepth) return;
+    const absBase = relBase ? join(rootDir, relBase) : rootDir;
+    let entries: any[] = [];
+    try {
+      entries = readdirSync(absBase, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      const name = String(ent.name || '');
+      if (!name || name.startsWith('.') || NODE_MODULES_SCAN_SKIP.has(name)) continue;
+      if (!ent.isDirectory()) continue;
+      const childRel = relBase ? `${relBase}/${name}` : name;
+      addIfExists(childRel);
+      if (depth < maxDepth) {
+        scanDir(childRel, depth + 1);
+      }
+    }
+  };
+  scanDir('', 1);
+
+  discoveredNmDirsCache.set(cacheKey, { ts: now, dirs: found.slice() });
+  return found;
+}
+
+export function resolveNodeModulesPath(rootDir: string, relDir: string): string {
+  const clean = toPosixRel(relDir);
+  return clean ? join(rootDir, clean, 'node_modules') : join(rootDir, 'node_modules');
+}
+
+export function inspectWorktreeNodeModules(wtPath: string, mainRepoRoot: string, modsName = '') {
+  const expectedDirs = discoverNodeModulesRelDirs(mainRepoRoot, modsName);
+  // 仅统计当前工作树分支上确实存在对应父目录的依赖目标
+  const applicableDirs = expectedDirs.filter((relDir) => {
+    if (!relDir) return true;
+    return existsSync(join(wtPath, relDir));
+  });
+
+  // 主仓库无任何 node_modules 时，兜底检查工作树自身是否独立装了依赖
+  const targetDirs = applicableDirs.length ? applicableDirs : discoverNodeModulesRelDirs(wtPath, modsName);
+  if (!targetDirs.length) {
+    return {
+      hasDepsTargets: false,
+      depsDirs: [] as string[],
+      hasNodeModules: false,
+      isNodeModulesSymlink: false,
+      nodeModulesMode: '',
+    };
+  }
+
+  let presentCount = 0;
+  let anySymlink = false;
+  let mode = '';
+  for (const relDir of targetDirs) {
+    const nmPath = resolveNodeModulesPath(wtPath, relDir);
+    try {
+      const st = lstatSync(fsPath(nmPath));
+      const isSym = st.isSymbolicLink();
+      const ok = existsSync(nmPath);
+      if (!ok) continue;
+      presentCount += 1;
+      if (isSym) {
+        anySymlink = true;
+        mode = 'symlink';
+      } else {
+        const metaPath = join(nmPath, '.gb-deps-meta.json');
+        let curMode = 'independent';
+        if (existsSync(metaPath)) {
+          try {
+            const meta = JSON.parse(readFileSync(metaPath, 'utf-8'));
+            curMode = meta?.mode === 'cow' || meta?.mode === 'hardlink' ? meta.mode : 'cloned';
+          } catch {
+            curMode = 'cloned';
+          }
+        }
+        if (!mode || mode === 'independent') mode = curMode;
+      }
+    } catch {}
+  }
+
+  const allPresent = presentCount === targetDirs.length && presentCount > 0;
+  return {
+    hasDepsTargets: true,
+    depsDirs: targetDirs.filter(Boolean),
+    hasNodeModules: allPresent,
+    isNodeModulesSymlink: allPresent && anySymlink,
+    nodeModulesMode: allPresent ? (anySymlink ? 'symlink' : mode) : '',
+  };
+}
+
 // 将 node_modules 及本地同步项（无尾部斜杠）写入主仓库 .git/info/exclude，避免 symlink/本地文件被 Git 识别为未跟踪文件
 export function ensureExcludeNodeModules(mainRepoRoot, modsName = '', extraEntries = []) {
   try {
@@ -47,7 +197,10 @@ export function ensureExcludeNodeModules(mainRepoRoot, modsName = '', extraEntri
     const existing = existsSync(excludeFile) ? readFileSync(excludeFile, 'utf-8') : '';
     const lines = existing.split(/\r?\n/).map((l) => l.trim());
     const entries = ['node_modules', ...extraEntries];
-    if (modsName) entries.push(`${modsName}/node_modules`);
+    if (modsName) entries.push(`${toPosixRel(modsName)}/node_modules`);
+    for (const relDir of discoverNodeModulesRelDirs(mainRepoRoot, modsName)) {
+      if (relDir) entries.push(`${relDir}/node_modules`);
+    }
     const missing = [...new Set(entries)].filter((e) => e && !lines.includes(e));
     if (!missing.length) return;
     const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
@@ -537,47 +690,46 @@ export async function linkSharedNodeModules(mainRepoRoot, wtPath, modsName = '',
   let mode = '';
   let upgraded = false;
   let error = '';
-  const mainModules = join(mainRepoRoot, 'node_modules');
-  const wtModules = join(wtPath, 'node_modules');
-  const rootRes = await cloneSingleNodeModules(mainModules, wtModules, options);
-  if (rootRes.ok) {
-    count += 1;
-    mode = rootRes.mode;
-    if (rootRes.upgraded) upgraded = true;
-  } else if (rootRes.error) {
-    error = rootRes.error;
+  const relDirs = discoverNodeModulesRelDirs(mainRepoRoot, modsName, { bypassCache: true });
+  if (!relDirs.length) {
+    return { count: 0, mode: '', upgraded: false, error: '主仓库未检测到 node_modules' };
   }
-  if (modsName) {
-    const mainSubModules = join(mainRepoRoot, modsName, 'node_modules');
-    const wtSubDir = join(wtPath, modsName);
-    const wtSubModules = join(wtSubDir, 'node_modules');
-    if (existsSync(mainSubModules) && existsSync(wtSubDir)) {
-      const subRes = await cloneSingleNodeModules(mainSubModules, wtSubModules, options);
-      if (subRes.ok) {
-        count += 1;
-        if (!mode) mode = subRes.mode;
-        if (subRes.upgraded) upgraded = true;
-      } else if (!error && subRes.error) {
-        error = subRes.error;
+  for (const relDir of relDirs) {
+    const mainModules = resolveNodeModulesPath(mainRepoRoot, relDir);
+    const wtBaseDir = relDir ? join(wtPath, relDir) : wtPath;
+    const wtModules = resolveNodeModulesPath(wtPath, relDir);
+    if (!existsSync(mainModules) || !existsSync(wtBaseDir)) continue;
+    const res = await cloneSingleNodeModules(mainModules, wtModules, options);
+    if (res.ok) {
+      count += 1;
+      if (!mode) mode = res.mode;
+      if (res.upgraded) upgraded = true;
+      // 将旧软链升级为实体克隆目录时，顺带清理对应目录下可能残留的旧构建缓存
+      if (res.upgraded && relDir && existsSync(join(wtBaseDir, '.cache'))) {
+        await removeDirFast(join(wtBaseDir, '.cache'));
       }
-    }
-    // 将旧软链升级为实体克隆目录时，顺带清理子包下可能残留的旧构建缓存
-    if (upgraded && existsSync(join(wtSubDir, '.cache'))) {
-      await removeDirFast(join(wtSubDir, '.cache'));
+    } else if (!error && res.error) {
+      error = res.error;
     }
   }
-  if (count > 0 || pathEntryExists(wtModules)) {
+  if (count > 0 || relDirs.some((d) => pathEntryExists(resolveNodeModulesPath(wtPath, d)))) {
     ensureExcludeNodeModules(mainRepoRoot, modsName);
   }
   return { count, mode, upgraded, error };
 }
 
-export function unlinkOnlySymlinksInWorktree(wtPath, modsName = '') {
+export function unlinkOnlySymlinksInWorktree(wtPath, modsName = '', mainRepoRoot = '') {
+  const relDirs = new Set<string>(['']);
+  if (modsName) relDirs.add(toPosixRel(modsName));
+  if (mainRepoRoot) {
+    for (const d of discoverNodeModulesRelDirs(mainRepoRoot, modsName)) relDirs.add(d);
+  }
+  for (const d of discoverNodeModulesRelDirs(wtPath, modsName, { bypassCache: true })) relDirs.add(d);
+
   const candidates = [
-    join(wtPath, 'node_modules'),
+    ...Array.from(relDirs).map((d) => resolveNodeModulesPath(wtPath, d)),
     ...LOCAL_SYMLINK_DIRS.map((d) => join(wtPath, d)),
   ];
-  if (modsName) candidates.push(join(wtPath, modsName, 'node_modules'));
   for (const target of candidates) {
     try {
       const st = lstatSync(fsPath(target));
@@ -618,7 +770,7 @@ export async function removeWorktreeFast(mainRepoRoot, wtPath, modsName = '', su
     return { partialDirLocked: false };
   }
   // 1. 先摘掉所有指向主仓库的软链/Junction（双保险，防后台删除触碰主仓库）
-  unlinkOnlySymlinksInWorktree(wtPath, modsName);
+  unlinkOnlySymlinksInWorktree(wtPath, modsName, mainRepoRoot);
   // 2. 极速路径：rename 移出目录（~1ms）+ git worktree prune --expire now（~50ms）+ 后台静默清理（15s -> 0.15s，兼容 macOS/Windows/Linux）
   const trashPath = join(dirname(wtPath), `.gb-trash-wt-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
   try {

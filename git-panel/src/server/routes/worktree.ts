@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 
 import { basename, dirname, join } from 'node:path';
 import type { SidecarApp } from 'sidecar_sdk';
 import { NO_HOOKS_ARGS, detectMrModsName, fastForwardLocalBranch, fetchRemoteBranch, fileHasConflictMarkers, getSubmodulePaths, getWorktreesBasic, inferMainRepoFromWorktreePath, readHeadAndGitDir, resolveRepoRoot, runGit, stageAllExcludingSubmodules, worktreeOtherCache } from '../git/core.js';
-import { activeConflictFinishes, activeDepsClones, activeWorktreeCreates, cleanupConflictWorktreeAfterMerge, cloneSingleNodeModules, detectMainBaseRef, ensureExcludeNodeModules, evictDirInBackground, initWorktreeSubmodules, linkSharedNodeModules, pathEntryExists, pruneStaleWorktreeRegistration, readWorktreeConflictMeta, removeWorktreeFast, renameWithRetry, resolveAutoWorktreePath, resolveWorktreeGitDir, sanitizeSlug, setConflictFinishEvent, stageCloneNodeModules, syncLocalEnvAndAiConfigs, writeWorktreeConflictMeta, wtPathKey } from '../worktree/deps.js';
+import { activeConflictFinishes, activeDepsClones, activeWorktreeCreates, cleanupConflictWorktreeAfterMerge, cloneSingleNodeModules, detectMainBaseRef, discoverNodeModulesRelDirs, ensureExcludeNodeModules, evictDirInBackground, initWorktreeSubmodules, linkSharedNodeModules, pathEntryExists, pruneStaleWorktreeRegistration, readWorktreeConflictMeta, removeWorktreeFast, renameWithRetry, resolveAutoWorktreePath, resolveNodeModulesPath, resolveWorktreeGitDir, sanitizeSlug, setConflictFinishEvent, stageCloneNodeModules, syncLocalEnvAndAiConfigs, writeWorktreeConflictMeta, wtPathKey } from '../worktree/deps.js';
 import { PROTECTED_REMOTE_BRANCHES, formatPushError, pushConflictWorktreeWithMrFallback } from '../gitlab/index.js';
 import { resolveZentaoPromptForBranch, saveBranchZentaoBinding } from '../zentao/index.js';
 import { deleteWorkspaceProjectAndConversations, ensureConversationForWorkspace, invalidateWorkspaceSessionCache, pruneOrphanWorktreeProjects } from '../worktree/session.js';
@@ -50,14 +50,18 @@ app.api('/api/worktree/create', async (data) => {
     const wtParentDir = dirname(wtPath);
     mkdirSync(wtParentDir, { recursive: true });
 
-    // macOS/Linux 提前并行启动 CoW 零拷贝克隆；Windows NTFS 硬链并发 I/O 会严重拖慢 git checkout/submodule，延后到 git 操作完成后再启动
-    const mainModules = join(mainRepoRoot, 'node_modules');
-    const targetWtModules = join(wtPath, 'node_modules');
+    // macOS/Linux 提前并行启动主依赖目录的 CoW 零拷贝克隆（兼容根目录与 frontend/web 等子目录）；
+    // Windows NTFS 硬链并发 I/O 会严重拖慢 git checkout/submodule，延后到 git 操作完成后再启动
+    const preModsName = detectMrModsName(mainRepoRoot, []);
+    const depRelDirs = linkDeps ? discoverNodeModulesRelDirs(mainRepoRoot, preModsName, { bypassCache: true }) : [];
+    const primaryDepRelDir = depRelDirs[0] ?? null;
+    const primaryMainModules = primaryDepRelDir !== null ? resolveNodeModulesPath(mainRepoRoot, primaryDepRelDir) : '';
+    const primaryWtModules = primaryDepRelDir !== null ? resolveNodeModulesPath(wtPath, primaryDepRelDir) : '';
     let parallelCloneJob = null;
-    if (linkDeps && process.platform !== 'win32' && existsSync(mainModules)) {
+    if (linkDeps && process.platform !== 'win32' && primaryMainModules && existsSync(primaryMainModules)) {
       parallelCloneJob = {
         cancelled: false,
-        promise: stageCloneNodeModules(mainModules, wtParentDir, targetWtModules),
+        promise: stageCloneNodeModules(primaryMainModules, wtParentDir, primaryWtModules),
       };
     }
     const abortParallelClone = () => {
@@ -178,31 +182,52 @@ app.api('/api/worktree/create', async (data) => {
 
     let depsRes = { count: 0, mode: '', cloningInBackground: false };
     if (linkDeps) {
-      const modsName = detectMrModsName(mainRepoRoot, []);
+      const modsName = preModsName;
       ensureExcludeNodeModules(mainRepoRoot, modsName);
-      const wtModules = join(wtPath, 'node_modules');
       const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+      const remainingRelDirs = depRelDirs.slice(1);
 
-      const applyStagedRoot = async (staged) => {
-        if (!staged || parallelCloneJob?.cancelled || !existsSync(wtPath)) {
+      const applyStagedPrimary = async (staged) => {
+        if (!staged || parallelCloneJob?.cancelled || !existsSync(wtPath) || primaryDepRelDir === null) {
           if (staged?.tmpDst) evictDirInBackground(staged.tmpDst, wtParentDir);
           return { ok: false, mode: '' };
         }
-        if (staged.ok && staged.tmpDst && !pathEntryExists(wtModules)) {
+        const wtBaseDir = primaryDepRelDir ? join(wtPath, primaryDepRelDir) : wtPath;
+        if (!existsSync(wtBaseDir)) {
+          if (staged?.tmpDst) evictDirInBackground(staged.tmpDst, wtParentDir);
+          return { ok: false, mode: '' };
+        }
+        if (staged.ok && staged.tmpDst && !pathEntryExists(primaryWtModules)) {
           try {
-            await renameWithRetry(staged.tmpDst, wtModules);
+            await renameWithRetry(staged.tmpDst, primaryWtModules);
             return { ok: true, mode: staged.mode };
           } catch {
             evictDirInBackground(staged.tmpDst, wtParentDir);
           }
         }
-        if (!pathEntryExists(wtModules) && existsSync(mainModules)) {
+        if (!pathEntryExists(primaryWtModules) && primaryMainModules && existsSync(primaryMainModules)) {
           try {
-            symlinkSync(mainModules, wtModules, linkType);
+            symlinkSync(primaryMainModules, primaryWtModules, linkType);
             return { ok: true, mode: 'symlink' };
           } catch {}
         }
         return { ok: false, mode: '' };
+      };
+
+      const cloneRemainingDeps = async (jobRef = null) => {
+        for (const relDir of remainingRelDirs) {
+          if (jobRef?.cancelled) break;
+          const srcNm = resolveNodeModulesPath(mainRepoRoot, relDir);
+          const dstBase = relDir ? join(wtPath, relDir) : wtPath;
+          const dstNm = resolveNodeModulesPath(wtPath, relDir);
+          if (existsSync(srcNm) && existsSync(dstBase)) {
+            const subRes = await cloneSingleNodeModules(srcNm, dstNm);
+            if (subRes.ok) {
+              depsRes.count += 1;
+              if (!depsRes.mode) depsRes.mode = subRes.mode;
+            }
+          }
+        }
       };
 
       if (process.platform === 'win32') {
@@ -211,10 +236,10 @@ app.api('/api/worktree/create', async (data) => {
         depsRes.count = winRes.count;
         depsRes.mode = winRes.mode;
       } else {
-        if (!parallelCloneJob && existsSync(mainModules)) {
+        if (!parallelCloneJob && primaryMainModules && existsSync(primaryMainModules)) {
           parallelCloneJob = {
             cancelled: false,
-            promise: stageCloneNodeModules(mainModules, wtParentDir, targetWtModules),
+            promise: stageCloneNodeModules(primaryMainModules, wtParentDir, primaryWtModules),
           };
         }
         if (parallelCloneJob) {
@@ -223,7 +248,7 @@ app.api('/api/worktree/create', async (data) => {
             new Promise((r) => setTimeout(() => r({ done: false }), 1500)),
           ]);
           if (raceRes.done) {
-            const applied = await applyStagedRoot(raceRes.staged);
+            const applied = await applyStagedPrimary(raceRes.staged);
             if (applied.ok) {
               depsRes.count += 1;
               depsRes.mode = applied.mode;
@@ -235,10 +260,8 @@ app.api('/api/worktree/create', async (data) => {
             depsRes.cloningInBackground = true;
             jobRef.promise
               .then(async (staged) => {
-                await applyStagedRoot(staged);
-                if (modsName && !jobRef.cancelled && existsSync(join(mainRepoRoot, modsName, 'node_modules'))) {
-                  await cloneSingleNodeModules(join(mainRepoRoot, modsName, 'node_modules'), join(wtPath, modsName, 'node_modules'));
-                }
+                await applyStagedPrimary(staged);
+                await cloneRemainingDeps(jobRef);
               })
               .catch(() => {})
               .finally(() => {
@@ -246,12 +269,8 @@ app.api('/api/worktree/create', async (data) => {
               });
           }
         }
-        if (!depsRes.cloningInBackground && modsName && existsSync(join(mainRepoRoot, modsName, 'node_modules')) && existsSync(join(wtPath, modsName))) {
-          const subRes = await cloneSingleNodeModules(join(mainRepoRoot, modsName, 'node_modules'), join(wtPath, modsName, 'node_modules'));
-          if (subRes.ok) {
-            depsRes.count += 1;
-            if (!depsRes.mode) depsRes.mode = subRes.mode;
-          }
+        if (!depsRes.cloningInBackground && remainingRelDirs.length) {
+          await cloneRemainingDeps();
         }
       }
     }
@@ -261,9 +280,9 @@ app.api('/api/worktree/create', async (data) => {
     if (stashedCarry) {
       try {
         await runGit(wtPath, ['stash', 'pop']);
-        carryTip = '，已带入原工作区未提交改动';
+        carryTip = ' · 已带入改动';
       } catch {
-        carryTip = '（改动在 Stash 中恢复有冲突，请在新工作树检查）';
+        carryTip = '（改动恢复有冲突，请检查）';
       }
     }
 
@@ -277,7 +296,7 @@ app.api('/api/worktree/create', async (data) => {
         item: data.zentaoItem,
       }).catch(() => null);
       if (boundItem) {
-        ztBoundTip = `，已绑定 ${boundItem.displayId || `#${boundItem.id}`}`;
+        ztBoundTip = ` · 绑定 ${boundItem.displayId || `#${boundItem.id}`}`;
       }
     }
 
@@ -296,19 +315,17 @@ app.api('/api/worktree/create', async (data) => {
 
     clearCreatingFlag();
     const state = await getRepoState(repoRoot, '', { reuseOtherCache: true });
+    const wtName = basename(wtPath);
+    const labelTip = label && label !== wtName ? ` (${label})` : '';
     const depsTip = depsRes.cloningInBackground
-      ? '（正在后台零拷贝/硬链克隆 node_modules）'
+      ? ' · 后台克隆依赖'
       : depsRes.count > 0
-        ? (depsRes.mode === 'cow'
-          ? '（已零拷贝克隆 node_modules）'
-          : depsRes.mode === 'hardlink'
-            ? '（已硬链克隆 node_modules）'
-            : '（已软链共享 node_modules）')
+        ? (depsRes.mode === 'symlink' ? ' · 已共享依赖' : ' · 已克隆依赖')
         : '';
-    const ztPromptTip = sessionInfo?.zentaoPrompted ? '，已触发任务计划整理…' : '';
+    const ztPromptTip = sessionInfo?.zentaoPrompted ? ' · 已触发计划' : '';
     return {
       ok: true,
-      message: `已创建工作树 ${basename(wtPath)} [${label}]${ztBoundTip}${depsTip}${autoDetachedTip}${carryTip}${ztPromptTip}`,
+      message: `已创建工作树 ${wtName}${labelTip}${ztBoundTip}${depsTip}${autoDetachedTip}${carryTip}${ztPromptTip}`,
       worktreePath: wtPath,
       projectId: sessionInfo?.projectId || '',
       conversationId: sessionInfo?.conversationId || '',
@@ -385,7 +402,8 @@ app.api('/api/worktree/remove', async (data) => {
     let lockedTip = '';
     const modsName = detectMrModsName(mainRepoRoot, []);
     if (existsSync(wtPath)) {
-      if (pathEntryExists(join(wtPath, 'node_modules'))) {
+      const rmDepDirs = discoverNodeModulesRelDirs(mainRepoRoot, modsName);
+      if ((rmDepDirs.length ? rmDepDirs : ['']).some((d) => pathEntryExists(resolveNodeModulesPath(wtPath, d)))) {
         ensureExcludeNodeModules(mainRepoRoot, modsName);
       }
       const subPaths = await getSubmodulePaths(mainRepoRoot);
@@ -411,14 +429,17 @@ app.api('/api/worktree/remove', async (data) => {
       // 仅在确认允许移除后再极速移出目录 + prune + 后台清理（避免被 dirty 拦截时误删）
       const rmRes = await removeWorktreeFast(mainRepoRoot, wtPath, modsName, subPaths, force);
       if (rmRes?.partialDirLocked) {
-        lockedTip = '（目录正被终端/进程占用，关闭占用终端后可清理空目录）';
+        lockedTip = '（目录被占用，关终端后可清理）';
       }
     } else {
       await pruneStaleWorktreeRegistration(mainRepoRoot, wtPath);
     }
     worktreeOtherCache.delete(wtPathKey(wtPath));
 
-    let branchMsg = '';
+    const wtName = basename(wtPath);
+    let deletedLocal = false;
+    let deletedRemote = false;
+    let extraNote = '';
     if ((deleteBranch || deleteRemote) && effectiveBranch && !PROTECTED_REMOTE_BRANCHES.has(effectiveBranch)) {
       const hasLocalBranch = await runGit(mainRepoRoot, ['show-ref', '--verify', '--quiet', `refs/heads/${effectiveBranch}`])
         .then(() => true)
@@ -426,29 +447,43 @@ app.api('/api/worktree/remove', async (data) => {
       if (hasLocalBranch) {
         try {
           await runGit(mainRepoRoot, ['branch', (force || isMergedToMainOrHead) ? '-D' : '-d', effectiveBranch]);
-          branchMsg = `并删除本地分支 ${effectiveBranch}`;
+          deletedLocal = true;
         } catch (bErr) {
           if (!force && /not fully merged/i.test(bErr.message || '')) {
-            branchMsg = `（注意：本地分支 ${effectiveBranch} 尚未合入主干，已安全保留）`;
+            extraNote += '（本地分支未合入，已保留）';
           } else {
-            branchMsg = `（删除本地分支 ${effectiveBranch} 失败：${bErr.message || '未知错误'}）`;
+            extraNote += `（删本地分支失败：${bErr.message || '未知错误'}）`;
           }
         }
       }
       if (deleteRemote) {
         try {
           await runGit(mainRepoRoot, ['push', 'origin', '--delete', effectiveBranch], 30000);
-          branchMsg = branchMsg.includes('并删除本地分支')
-            ? `并删除本地及远端分支 ${effectiveBranch}`
-            : `${branchMsg}，并已删除远端分支 origin/${effectiveBranch}`;
+          deletedRemote = true;
         } catch (remoteErr) {
           if (/remote ref does not exist/i.test(remoteErr.message || '')) {
-            branchMsg = `${branchMsg}（远端无同名分支）`;
+            extraNote += '（远端无此分支）';
           } else {
-            branchMsg = `${branchMsg}（删除远端分支失败：${remoteErr.message}）`;
+            extraNote += `（删远端分支失败：${remoteErr.message}）`;
           }
         }
       }
+    }
+
+    const sameBranchName = effectiveBranch && effectiveBranch.toLowerCase() === wtName.toLowerCase();
+    let removeMsg = `已移除工作树 ${wtName}`;
+    if (deletedLocal && deletedRemote) {
+      removeMsg = sameBranchName
+        ? `已移除工作树及本地/远端分支 ${wtName}`
+        : `已移除工作树 ${wtName}，并删本地/远端分支 ${effectiveBranch}`;
+    } else if (deletedLocal) {
+      removeMsg = sameBranchName
+        ? `已移除工作树及本地分支 ${wtName}`
+        : `已移除工作树 ${wtName}，并删本地分支 ${effectiveBranch}`;
+    } else if (deletedRemote) {
+      removeMsg = sameBranchName
+        ? `已移除工作树及远端分支 ${wtName}`
+        : `已移除工作树 ${wtName}，并删远端分支 ${effectiveBranch}`;
     }
 
     const sessionCleanup = await deleteWorkspaceProjectAndConversations(wtPath, mainRepoRoot).catch((err) => {
@@ -464,7 +499,7 @@ app.api('/api/worktree/remove', async (data) => {
     const state = await getRepoState(nextWs, '', { reuseOtherCache: true });
     return {
       ok: true,
-      message: `已移除工作树 ${basename(wtPath)}${branchMsg}${lockedTip}`,
+      message: `${removeMsg}${extraNote}${lockedTip}`,
       switchedTo: nextWs,
       mainRepoRoot,
       deletedConversationIds: sessionCleanup.deletedConversationIds,
@@ -482,9 +517,9 @@ app.api('/api/worktree/prune', async (data) => {
     const orphanRes = await pruneOrphanWorktreeProjects().catch(() => ({ removedProjects: 0, removedConversations: 0 }));
     const state = await getRepoState(repoRoot);
     const orphanTip = orphanRes.removedProjects > 0
-      ? `，并清除了 ${orphanRes.removedProjects} 个失效的残留项目`
+      ? `（含 ${orphanRes.removedProjects} 个残留项目）`
       : '';
-    return { ok: true, message: `已清理失效的工作树记录${orphanTip}`, state };
+    return { ok: true, message: `已清理失效工作树${orphanTip}`, state };
   } catch (err) {
     return { ok: false, error: err.message };
   }
@@ -511,7 +546,7 @@ app.api('/api/worktree/clean-merged', async (data) => {
 
     if (!candidates.length) {
       const state = await getRepoState(repoRoot);
-      return { ok: true, message: '当前没有可安全清理的已合入工作树', cleanedCount: 0, deletedConversationIds: [], state };
+      return { ok: true, message: '没有可清理的已合入工作树', cleanedCount: 0, deletedConversationIds: [], state };
     }
 
     let cleanedCount = 0;
@@ -559,7 +594,7 @@ app.api('/api/worktree/clean-merged', async (data) => {
       switchedTo: nextWs,
       mainRepoRoot,
       deletedConversationIds,
-      message: cleanedCount > 0 ? `已安全清理 ${cleanedCount} 个已合入主干的工作树` : '未清理任何工作树（存在未提交改动）',
+      message: cleanedCount > 0 ? `已清理 ${cleanedCount} 个已合入工作树` : '未清理（存在未提交改动）',
       state,
     };
   } catch (err) {
@@ -577,7 +612,7 @@ app.api('/api/worktree/link-deps', async (data) => {
     const modsName = detectMrModsName(mainRepoRoot, []);
     const wtKey = wtPathKey(wtPath);
     if (activeDepsClones.has(wtKey)) {
-      return { ok: true, cloningInBackground: true, message: '该工作树正在后台克隆依赖，请稍候' };
+      return { ok: true, cloningInBackground: true, message: '正在后台克隆依赖，请稍候' };
     }
 
     const jobRef = { cancelled: false };
@@ -598,7 +633,7 @@ app.api('/api/worktree/link-deps', async (data) => {
       return {
         ok: true,
         cloningInBackground: true,
-        message: '正在后台零拷贝/硬链克隆 node_modules，完成后自动更新状态',
+        message: '正在后台克隆依赖…',
         state,
       };
     }
@@ -608,18 +643,14 @@ app.api('/api/worktree/link-deps', async (data) => {
       return { ok: false, error: depsRes.error };
     }
     const state = await getRepoState(repoRoot);
-    let msg = '未执行克隆（主仓库无依赖或目标已是实体目录）';
+    let msg = '无需克隆（无依赖或已是实体目录）';
     if (depsRes.count > 0) {
       if (depsRes.mode === 'cow') {
-        msg = depsRes.upgraded
-          ? '已将软链升级为零拷贝克隆（0 额外空间，已清理旧缓存）'
-          : '已零拷贝克隆主仓库 node_modules（0 额外空间，兼容 Webpack/Vite HMR）';
+        msg = depsRes.upgraded ? '已升级为零拷贝依赖' : '已零拷贝克隆依赖';
       } else if (depsRes.mode === 'hardlink') {
-        msg = depsRes.upgraded
-          ? '已将软链升级为硬链克隆（0 额外空间，已清理旧缓存）'
-          : '已硬链克隆主仓库 node_modules（0 额外空间，兼容 Webpack/Vite HMR）';
+        msg = depsRes.upgraded ? '已升级为硬链依赖' : '已硬链克隆依赖';
       } else {
-        msg = '已软链共享主仓库 node_modules 依赖';
+        msg = '已共享主仓库依赖';
       }
     }
     return {
@@ -746,13 +777,16 @@ app.api('/api/worktree/conflict-resolve', async (data) => {
     const wtParentDir = dirname(wtPath);
     mkdirSync(wtParentDir, { recursive: true });
 
-    const mainModules = join(mainRepoRoot, 'node_modules');
-    const targetWtModules = join(wtPath, 'node_modules');
+    const preModsName = detectMrModsName(mainRepoRoot, []);
+    const depRelDirs = discoverNodeModulesRelDirs(mainRepoRoot, preModsName, { bypassCache: true });
+    const primaryDepRelDir = depRelDirs[0] ?? null;
+    const primaryMainModules = primaryDepRelDir !== null ? resolveNodeModulesPath(mainRepoRoot, primaryDepRelDir) : '';
+    const primaryWtModules = primaryDepRelDir !== null ? resolveNodeModulesPath(wtPath, primaryDepRelDir) : '';
     let parallelCloneJob = null;
-    if (process.platform !== 'win32' && existsSync(mainModules)) {
+    if (process.platform !== 'win32' && primaryMainModules && existsSync(primaryMainModules)) {
       parallelCloneJob = {
         cancelled: false,
-        promise: stageCloneNodeModules(mainModules, wtParentDir, targetWtModules),
+        promise: stageCloneNodeModules(primaryMainModules, wtParentDir, primaryWtModules),
       };
     }
     const abortParallelClone = () => {
@@ -783,31 +817,48 @@ app.api('/api/worktree/conflict-resolve', async (data) => {
       }
     }
     await initWorktreeSubmodules(mainRepoRoot, wtPath).catch(() => {});
-    const modsName = detectMrModsName(mainRepoRoot, []);
+    const modsName = preModsName;
     ensureExcludeNodeModules(mainRepoRoot, modsName);
     if (process.platform === 'win32') {
       await linkSharedNodeModules(mainRepoRoot, wtPath, modsName, { preferSymlink: true });
     } else {
-      const applyStagedRoot = async (staged) => {
-        if (!staged || parallelCloneJob?.cancelled || !existsSync(wtPath)) {
+      const remainingRelDirs = depRelDirs.slice(1);
+      const applyStagedPrimary = async (staged) => {
+        if (!staged || parallelCloneJob?.cancelled || !existsSync(wtPath) || primaryDepRelDir === null) {
           if (staged?.tmpDst) evictDirInBackground(staged.tmpDst, wtParentDir);
           return { ok: false, mode: '' };
         }
-        if (staged.ok && staged.tmpDst && !pathEntryExists(targetWtModules)) {
+        const wtBaseDir = primaryDepRelDir ? join(wtPath, primaryDepRelDir) : wtPath;
+        if (!existsSync(wtBaseDir)) {
+          if (staged?.tmpDst) evictDirInBackground(staged.tmpDst, wtParentDir);
+          return { ok: false, mode: '' };
+        }
+        if (staged.ok && staged.tmpDst && !pathEntryExists(primaryWtModules)) {
           try {
-            await renameWithRetry(staged.tmpDst, targetWtModules);
+            await renameWithRetry(staged.tmpDst, primaryWtModules);
             return { ok: true, mode: staged.mode };
           } catch {
             evictDirInBackground(staged.tmpDst, wtParentDir);
           }
         }
-        if (!pathEntryExists(targetWtModules) && existsSync(mainModules)) {
+        if (!pathEntryExists(primaryWtModules) && primaryMainModules && existsSync(primaryMainModules)) {
           try {
-            symlinkSync(mainModules, targetWtModules, 'dir');
+            symlinkSync(primaryMainModules, primaryWtModules, 'dir');
             return { ok: true, mode: 'symlink' };
           } catch {}
         }
         return { ok: false, mode: '' };
+      };
+      const cloneRemainingDeps = async (jobRef = null) => {
+        for (const relDir of remainingRelDirs) {
+          if (jobRef?.cancelled) break;
+          const srcNm = resolveNodeModulesPath(mainRepoRoot, relDir);
+          const dstBase = relDir ? join(wtPath, relDir) : wtPath;
+          const dstNm = resolveNodeModulesPath(wtPath, relDir);
+          if (existsSync(srcNm) && existsSync(dstBase)) {
+            await cloneSingleNodeModules(srcNm, dstNm);
+          }
+        }
       };
 
       let cloningInBackground = false;
@@ -817,7 +868,7 @@ app.api('/api/worktree/conflict-resolve', async (data) => {
           new Promise((r) => setTimeout(() => r({ done: false }), 1500)),
         ]);
         if (raceRes.done) {
-          await applyStagedRoot(raceRes.staged);
+          await applyStagedPrimary(raceRes.staged);
         } else {
           const jobRef = parallelCloneJob;
           const key = wtPathKey(wtPath);
@@ -825,10 +876,8 @@ app.api('/api/worktree/conflict-resolve', async (data) => {
           cloningInBackground = true;
           jobRef.promise
             .then(async (staged) => {
-              await applyStagedRoot(staged);
-              if (modsName && !jobRef.cancelled && existsSync(join(mainRepoRoot, modsName, 'node_modules'))) {
-                await cloneSingleNodeModules(join(mainRepoRoot, modsName, 'node_modules'), join(wtPath, modsName, 'node_modules'));
-              }
+              await applyStagedPrimary(staged);
+              await cloneRemainingDeps(jobRef);
             })
             .catch(() => {})
             .finally(() => {
@@ -836,8 +885,8 @@ app.api('/api/worktree/conflict-resolve', async (data) => {
             });
         }
       }
-      if (!cloningInBackground && modsName && existsSync(join(mainRepoRoot, modsName, 'node_modules')) && existsSync(join(wtPath, modsName))) {
-        await cloneSingleNodeModules(join(mainRepoRoot, modsName, 'node_modules'), join(wtPath, modsName, 'node_modules'));
+      if (!cloningInBackground && remainingRelDirs.length) {
+        await cloneRemainingDeps();
       }
     }
     syncLocalEnvAndAiConfigs(mainRepoRoot, wtPath);
@@ -977,12 +1026,12 @@ app.api('/api/worktree/conflict-finish', async (data) => {
     });
     const buildFinalMsg = (hasCleaned) => (
       pushRes.alreadyMerged
-        ? `检测到当前提交已合入 origin/${targetEnv}${hasCleaned ? '，已自动销毁临时解冲突工作树' : ''}`
+        ? `提交已在 origin/${targetEnv} 中${hasCleaned ? '，已销毁工作树' : ''}`
         : pushRes.usedMrFallback
           ? (pushRes.mrMerged
-              ? `${targetEnv} 为受保护分支，已${pushRes.syncedRemote ? '自动同步远端新提交并' : ''}通过临时分支 ${pushRes.tempBranch} 自动建 MR 合入 ${targetEnv}${hasCleaned ? ' 并销毁工作树' : ''}`
-              : `${targetEnv} 为受保护分支，已${pushRes.syncedRemote ? '自动同步远端新提交并' : ''}推送至临时分支 ${pushRes.tempBranch}${hasCleaned ? ' 并销毁工作树' : ''}，请点击上方按钮在 GitLab 完成 MR（目标分支 ${targetEnv}）`)
-          : `${pushRes.syncedRemote ? '已自动同步远端最新提交并' : '已'}推送至 origin/${targetEnv}${hasCleaned ? ' 并销毁临时解冲突工作树' : ''}`
+              ? `已自动建 MR 合入 ${targetEnv}${hasCleaned ? ' 并销毁工作树' : ''}`
+              : `已推送至 ${pushRes.tempBranch}${hasCleaned ? ' 并销毁工作树' : ''}，请在 GitLab 完成 MR → ${targetEnv}`)
+          : `已合入 origin/${targetEnv}${hasCleaned ? ' 并销毁工作树' : ''}`
     );
     const cleaned = await cleanupConflictWorktreeAfterMerge(wtPath, {
       tempBranch: pushRes.tempBranch || '',

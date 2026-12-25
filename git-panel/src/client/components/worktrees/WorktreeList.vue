@@ -596,17 +596,24 @@ onUnmounted(() => {
         <span v-if="!wt.isMain && wt.isMergedToMain && !wt.changesCount && !wt.unpushedCount" class="badge badge-green">
           ✅ 已合入主干
         </span>
-        <template v-if="!wt.isMain && wt.exists">
+        <template v-if="!wt.isMain && wt.exists && wt.hasDepsTargets !== false">
           <span v-if="wt.depsCloning" class="badge badge-blue">⏳ 克隆依赖中...</span>
-          <span v-else-if="!wt.hasNodeModules" class="badge badge-amber">未装依赖</span>
+          <span
+            v-else-if="!wt.hasNodeModules"
+            class="badge badge-amber"
+            :data-tip="wt.depsDirs?.length ? `待同步依赖目录：${wt.depsDirs.join(', ')}` : '可在「更多」中一键克隆主仓库 node_modules'"
+          >
+            未装依赖
+          </span>
           <span
             v-else-if="wt.isNodeModulesSymlink || wt.nodeModulesMode === 'symlink'"
             class="badge"
             :class="{ 'badge-amber': !isWinPlatform(repoStore.repo?.platform) }"
-            :title="
-              isWinPlatform(repoStore.repo?.platform)
+            :data-tip="
+              (isWinPlatform(repoStore.repo?.platform)
                 ? 'Windows Junction 毫秒级共享依赖（在悬浮终端及插件打开的终端中已自动注入 Webpack 5 快照与缓存隔离）；如需脱离插件终端使用，可在「更多」中转硬链克隆'
-                : '旧软链共享模式可能导致 Webpack 5 热更新/懒编译卡死，建议在「更多」中转硬链克隆修复'
+                : '旧软链共享模式可能导致 Webpack 5 热更新/懒编译卡死，建议在「更多」中转硬链克隆修复')
+              + (wt.depsDirs?.length ? `（${wt.depsDirs.join(', ')}）` : '')
             "
           >
             {{ isWinPlatform(repoStore.repo?.platform) ? '⚡ 秒建依赖' : '⚠️ 软链依赖' }}
@@ -614,18 +621,18 @@ onUnmounted(() => {
           <span
             v-else-if="wt.nodeModulesMode === 'cow'"
             class="badge"
-            title="APFS/ReFS 零拷贝克隆（0 额外磁盘空间，与主仓库完全隔离，兼容 Webpack/Vite HMR）"
+            :data-tip="`APFS/ReFS 零拷贝克隆（0 额外磁盘空间，与主仓库完全隔离，兼容 Webpack/Vite HMR）${wt.depsDirs?.length ? `（${wt.depsDirs.join(', ')}）` : ''}`"
           >
             ⚡ 零拷贝依赖
           </span>
           <span
             v-else-if="wt.nodeModulesMode === 'hardlink'"
             class="badge"
-            title="实体目录 + 硬链接克隆（0 额外磁盘空间，兼容 Webpack/Vite HMR）"
+            :data-tip="`实体目录 + 硬链接克隆（0 额外磁盘空间，兼容 Webpack/Vite HMR）${wt.depsDirs?.length ? `（${wt.depsDirs.join(', ')}）` : ''}`"
           >
             ⚡ 硬链克隆
           </span>
-          <span v-else class="badge" title="独立实体 node_modules 目录">📦 独立依赖</span>
+          <span v-else class="badge" :data-tip="`独立实体 node_modules 目录${wt.depsDirs?.length ? `（${wt.depsDirs.join(', ')}）` : ''}`">📦 独立依赖</span>
         </template>
       </div>
     </div>
@@ -691,7 +698,7 @@ onUnmounted(() => {
         </template>
 
         <button
-          v-if="!activeMoreWt.isMain && activeMoreWt.exists && !activeMoreWt.hasNodeModules && !activeMoreWt.depsCloning"
+          v-if="!activeMoreWt.isMain && activeMoreWt.exists && activeMoreWt.hasDepsTargets !== false && !activeMoreWt.hasNodeModules && !activeMoreWt.depsCloning"
           type="button"
           class="ctx-item primary"
           :class="{ 'is-loading': menuLoadingKey === 'link-deps' }"

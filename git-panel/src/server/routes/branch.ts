@@ -164,7 +164,7 @@ app.api('/api/fetch', async (data) => {
     }
     await runGit(repoRoot, ['fetch', '--prune'], 60000);
     const state = await getRepoState(repoRoot);
-    return { ok: true, message: '已完成 git fetch --prune', state };
+    return { ok: true, message: '已 Fetch 远端更新', state };
   } catch (err) {
     return { ok: false, error: err.message };
   }
@@ -184,13 +184,13 @@ app.api('/api/pull', async (data) => {
           return { ok: false, error: '当前解冲突工作树存在未提交改动，请先完成合并提交或暂存后再同步远端', state };
         }
         if (syncRes.alreadyMerged) {
-          return { ok: true, message: `当前提交已包含在 origin/${targetEnv} 中，可直接推送并销毁`, state };
+          return { ok: true, message: `提交已在 origin/${targetEnv} 中，可直接推送并销毁`, state };
         }
         return {
           ok: true,
           message: syncRes.mergedRemote
-            ? `已拉取并合入 origin/${targetEnv} 最新提交，现在可以直接推送`
-            : `当前已是 origin/${targetEnv} 最新基线，无需拉取`,
+            ? `已同步 origin/${targetEnv} 最新提交`
+            : `已是 origin/${targetEnv} 最新基线`,
           state,
         };
       }
@@ -231,8 +231,8 @@ app.api('/api/push', async (data) => {
       await runGit(repoRoot, args, 60000);
       const state = await getRepoState(repoRoot);
       const message = needsPublish
-        ? `已发布分支并推送到远端 (origin/${targetBranch})`
-        : `已推送 ${targetBranch} 到远端`;
+        ? `已发布并推送 ${targetBranch}`
+        : `已推送 ${targetBranch}`;
       return { ok: true, message, state };
     }
 
@@ -262,12 +262,12 @@ app.api('/api/push', async (data) => {
             ? await cleanupConflictWorktreeAfterMerge(repoRoot, { tempBranch: pushRes.tempBranch || '', deleteRemoteTemp: true })
             : null;
           const state = cleaned ? cleaned.state : await getRepoState(repoRoot);
-          const cleanTip = cleaned ? '并销毁工作树及临时分支' : (isCleanForCleanup ? '' : '（工作区存在未提交改动，已保留工作树）');
+          const cleanTip = cleaned ? ' 并销毁工作树' : (isCleanForCleanup ? '' : '（有未提交改动，已保留工作树）');
           const msg = pushRes.alreadyMerged
-            ? `检测到当前提交已合入 origin/${targetEnv}${cleaned ? '，已自动销毁临时解冲突工作树及临时分支' : ''}`
+            ? `提交已在 origin/${targetEnv} 中${cleaned ? '，已销毁工作树' : ''}`
             : pushRes.usedMrFallback
-              ? `${targetEnv} 为受保护分支，已${pushRes.syncedRemote ? '自动同步远端新提交并' : ''}通过临时分支 ${pushRes.tempBranch} 自动建 MR 合入 ${targetEnv}${cleanTip}`
-              : `${pushRes.syncedRemote ? '已自动同步远端最新提交并' : '已'}推送到 origin/${targetEnv}${cleanTip}`;
+              ? `已自动建 MR 合入 ${targetEnv}${cleanTip}`
+              : `已合入 origin/${targetEnv}${cleanTip}`;
           return {
             ok: true,
             usedMrFallback: Boolean(pushRes.usedMrFallback),

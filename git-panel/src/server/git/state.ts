@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { SILENT_POLL_CACHE_TTL_MS, detectMrModsName, findMrScriptPath, getSubmodulesState, parseGitStatusOutput, parseRepoSnapshotParts, parseWorktreePorcelain, readAllRefsOnce, readHeadAndGitDir, refineConflictStatus, resolveRepoRoot, runGit, worktreeOtherCache } from './core.js';
-import { activeDepsClones, activeWorktreeCreates, detectMainBaseRef, ensureExcludeNodeModules, getConflictFinishEvents, pathEntryExists, readWorktreeConflictMeta, resolveWorktreeGitDir, wtPathKey } from '../worktree/deps.js';
+import { activeDepsClones, activeWorktreeCreates, detectMainBaseRef, discoverNodeModulesRelDirs, ensureExcludeNodeModules, getConflictFinishEvents, inspectWorktreeNodeModules, pathEntryExists, readWorktreeConflictMeta, resolveNodeModulesPath, resolveWorktreeGitDir, wtPathKey } from '../worktree/deps.js';
 import { fsPath, samePath } from '../platform/runtime.js';
 import { PROTECTED_REMOTE_BRANCHES } from '../gitlab/index.js';
 import { schedulePrewarmWorktreeSessions } from '../worktree/session.js';
@@ -14,12 +14,16 @@ export async function getWorktreesState(repoRoot, opts: any = {}) {
   if (!rawList.length) return [];
 
   const mainRoot = rawList[0].path;
+  const modsName = detectMrModsName(mainRoot, []);
+  const mainDepRelDirs = discoverNodeModulesRelDirs(mainRoot, modsName);
   const hasSubWtNodeModules = rawList.some((wt, idx) => {
     if (idx === 0 || !existsSync(wt.path)) return false;
-    return pathEntryExists(join(wt.path, 'node_modules'));
+    return (mainDepRelDirs.length ? mainDepRelDirs : ['']).some((relDir) =>
+      pathEntryExists(resolveNodeModulesPath(wt.path, relDir)),
+    );
   });
   if (hasSubWtNodeModules) {
-    ensureExcludeNodeModules(mainRoot);
+    ensureExcludeNodeModules(mainRoot, modsName);
   }
 
   const mainBase = opts.mainBase?.ref ? opts.mainBase : await detectMainBaseRef(mainRoot);
@@ -142,30 +146,7 @@ export async function getWorktreesState(repoRoot, opts: any = {}) {
           });
         }
       }
-      const nmPath = join(wt.path, 'node_modules');
-      let hasNodeModules = false;
-      let isNodeModulesSymlink = false;
-      let nodeModulesMode = '';
-      try {
-        const st = lstatSync(fsPath(nmPath));
-        isNodeModulesSymlink = st.isSymbolicLink();
-        hasNodeModules = existsSync(nmPath);
-        if (isNodeModulesSymlink) {
-          nodeModulesMode = 'symlink';
-        } else if (hasNodeModules) {
-          const metaPath = join(nmPath, '.gb-deps-meta.json');
-          if (existsSync(metaPath)) {
-            try {
-              const meta = JSON.parse(readFileSync(metaPath, 'utf-8'));
-              nodeModulesMode = meta?.mode === 'cow' || meta?.mode === 'hardlink' ? meta.mode : 'cloned';
-            } catch {
-              nodeModulesMode = 'cloned';
-            }
-          } else {
-            nodeModulesMode = 'independent';
-          }
-        }
-      } catch {}
+      const nmInfo = inspectWorktreeNodeModules(wt.path, mainRoot, modsName);
       return {
         ...wt,
         name: basename(wt.path),
@@ -174,9 +155,11 @@ export async function getWorktreesState(repoRoot, opts: any = {}) {
         shortHash,
         relTime,
         subject,
-        hasNodeModules,
-        isNodeModulesSymlink,
-        nodeModulesMode,
+        hasNodeModules: nmInfo.hasNodeModules,
+        hasDepsTargets: nmInfo.hasDepsTargets,
+        depsDirs: nmInfo.depsDirs,
+        isNodeModulesSymlink: nmInfo.isNodeModulesSymlink,
+        nodeModulesMode: nmInfo.nodeModulesMode,
         depsCloning: activeDepsClones.has(wtKey),
         unpushedCount,
         isMergedToMain,

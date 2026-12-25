@@ -42,7 +42,7 @@ app.api('/api/discard', async (data) => {
       const normFile = file.replace(/\\/g, '/');
       if (unmergedSet.has(normFile)) {
         await runGit(repoRoot, ['checkout', '-m', '--', file]);
-        msg = `已将 ${basename(file)} 恢复至合并冲突状态，可重新解决`;
+        msg = `已恢复冲突标记：${basename(file)}`;
       } else {
         await runGit(repoRoot, ['checkout', '--', file]);
       }
@@ -183,13 +183,13 @@ app.api('/api/commit', async (data) => {
                 });
               }
               const doneMsg = (hasCleaned) => {
-                const keepTip = isCleanForCleanup ? '' : '（工作区存在未提交改动，已保留工作树）';
+                const keepTip = isCleanForCleanup ? '' : '（有未提交改动，已保留工作树）';
                 if (pushRes.alreadyMerged) {
-                  return `检测到当前提交已合入 origin/${targetEnv}${hasCleaned ? '（已销毁临时解冲突工作树及分支）' : keepTip}`;
+                  return `提交已在 origin/${targetEnv} 中${hasCleaned ? '，已销毁工作树' : keepTip}`;
                 }
                 return pushRes.usedMrFallback
-                  ? `${targetEnv} 为受保护分支，已完成提交并${pushRes.syncedRemote ? '自动同步远端新提交、' : ''}通过临时分支 ${pushRes.tempBranch} 自动建 MR 合入 ${targetEnv}${hasCleaned ? '并销毁工作树及临时分支' : keepTip}`
-                  : `${isMerging ? '合并提交' : '提交'}成功并${pushRes.syncedRemote ? '自动同步远端最新提交后' : ''}推送到 origin/${targetEnv}${hasCleaned ? '（已销毁临时解冲突工作树及分支）' : keepTip}`;
+                  ? `已自动建 MR 合入 ${targetEnv}${hasCleaned ? ' 并销毁工作树' : keepTip}`
+                  : `已合入 origin/${targetEnv}${hasCleaned ? ' 并销毁工作树' : keepTip}`;
               };
               const cleaned = isCleanForCleanup
                 ? await cleanupConflictWorktreeAfterMerge(repoRoot, {
@@ -379,7 +379,7 @@ app.api('/api/reset-last', async (data) => {
     const state = await getRepoState(repoRoot);
     return {
       ok: true,
-      message: '已撤回上次提交（改动已保留在暂存区）',
+      message: '已撤回上次提交（保留暂存）',
       lastMessage: lastMsg.trim(),
       state,
     };

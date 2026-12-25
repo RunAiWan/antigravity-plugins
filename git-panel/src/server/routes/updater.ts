@@ -146,7 +146,7 @@ app.api('/api/plugin/apply-update', async () => {
         restarting: true,
         hotReload: false,
         version: newVer,
-        message: `已更新至 v${newVer} 并触发后台服务重载，请关闭再重开插件面板（或重启 Antigravity）生效`,
+        message: `已更新至 v${newVer}，请重开面板或重启应用生效`,
       };
     }
     return {
@@ -155,7 +155,7 @@ app.api('/api/plugin/apply-update', async () => {
       restarting: false,
       hotReload: true,
       version: newVer,
-      message: `已更新至 v${newVer}，正在自动刷新界面…`,
+      message: `已更新至 v${newVer}，正在刷新…`,
     };
   } catch (err) {
     return { ok: false, needExternalCmd: true, command: fallbackCmd, error: err?.message || '自动更新失败，已复制更新命令到剪贴板，请在外部终端执行' };

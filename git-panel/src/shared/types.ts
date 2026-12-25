@@ -86,6 +86,8 @@ export interface WorktreeItem {
   isMerging?: boolean;
   hasRemote?: boolean;
   hasNodeModules?: boolean;
+  hasDepsTargets?: boolean;
+  depsDirs?: string[];
   isNodeModulesSymlink?: boolean;
   nodeModulesMode?: string;
   depsCloning?: boolean;

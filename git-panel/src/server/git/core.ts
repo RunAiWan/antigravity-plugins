@@ -48,7 +48,7 @@ export async function runGitOnce(cwd, args, timeoutMs = 30000): Promise<{ stdout
       }
       const gitArgs = ['--no-optional-locks', '-c', 'core.quotepath=false'];
       if (process.platform === 'win32') {
-        gitArgs.push('-c', 'core.longpaths=true');
+        gitArgs.push('-c', 'core.longpaths=true', '-c', 'i18n.logOutputEncoding=utf-8');
       }
       execFile(
         'git',
