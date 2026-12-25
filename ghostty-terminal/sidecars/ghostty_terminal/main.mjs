@@ -178,12 +178,23 @@ function isSessionCwdStale(session) {
 function destroySession(session) {
   if (!session) return;
   if (session.cleanupTimer) clearTimeout(session.cleanupTimer);
+  // 先发 kill 指令让 pty_bridge.py 清理整个子进程树（含 Windows ConPTY 后代），250ms 后兜底强杀 bridge 进程
   writeToPty(session, { type: 'kill' });
   session.exited = true;
+  if (session.pendingRequests?.size) {
+    for (const req of session.pendingRequests.values()) {
+      clearTimeout(req.timer);
+      req.resolve(null);
+    }
+    session.pendingRequests.clear();
+  }
   notifyWaiters(session);
-  try {
-    session.proc.kill('SIGTERM');
-  } catch {}
+  const proc = session.proc;
+  setTimeout(() => {
+    try {
+      if (proc && proc.exitCode === null) proc.kill('SIGTERM');
+    } catch {}
+  }, 250);
   sessions.delete(session.id);
 }
 
@@ -291,6 +302,7 @@ async function createSession({ workspace, conversationId, cols = 80, rows = 24 }
     exited: false,
     exitCode: null,
     waiters: [],
+    pendingRequests: new Map(),
     cleanupTimer: null,
   };
 
@@ -301,6 +313,24 @@ async function createSession({ workspace, conversationId, cols = 80, rows = 24 }
       const msg = JSON.parse(line);
       if (msg.type === 'out' && msg.data) {
         pushChunk(session, msg.data);
+      } else if (msg.type === 'interrupted') {
+        if (msg.hadChildren && session.urls.length) {
+          session.urls = [];
+          notifyWaiters(session);
+        }
+        const pending = msg.reqId ? session.pendingRequests.get(msg.reqId) : null;
+        if (pending) {
+          clearTimeout(pending.timer);
+          session.pendingRequests.delete(msg.reqId);
+          pending.resolve(msg);
+        }
+      } else if (msg.type === 'busy_result') {
+        const pending = msg.reqId ? session.pendingRequests.get(msg.reqId) : null;
+        if (pending) {
+          clearTimeout(pending.timer);
+          session.pendingRequests.delete(msg.reqId);
+          pending.resolve(msg);
+        }
       } else if (msg.type === 'exit') {
         session.exited = true;
         session.exitCode = msg.code;
@@ -451,8 +481,30 @@ function execLines(cmd, args) {
   });
 }
 
+function requestFromPty(session, payload, timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    if (!session || session.exited || !session.proc?.stdin?.writable) {
+      return resolve(null);
+    }
+    const reqId = randomUUID().slice(0, 8);
+    const timer = setTimeout(() => {
+      session.pendingRequests?.delete(reqId);
+      resolve(null);
+    }, timeoutMs);
+    session.pendingRequests.set(reqId, { resolve, timer });
+    const ok = writeToPty(session, { ...payload, reqId });
+    if (!ok) {
+      clearTimeout(timer);
+      session.pendingRequests.delete(reqId);
+      resolve(null);
+    }
+  });
+}
+
 async function checkSessionBusy(session) {
   if (!session || session.exited || !session.proc?.pid) return false;
+  const res = await requestFromPty(session, { type: 'check_busy' }, 1000);
+  if (res && typeof res.busy === 'boolean') return res.busy;
   if (process.platform === 'win32') return false;
   const shells = await execLines('pgrep', ['-P', String(session.proc.pid)]);
   if (!shells.length) return false;
@@ -494,8 +546,17 @@ app.api('/api/term/resize', async (data) => {
 app.api('/api/term/interrupt', async (data) => {
   const session = sessions.get(String(data.id || ''));
   if (!session) return { ok: false, error: '会话不存在' };
-  const ok = writeToPty(session, { type: 'interrupt' });
-  return { ok };
+  const force = Boolean(data.force);
+  const res = await requestFromPty(session, { type: 'interrupt', force }, 1800);
+  if (!res) {
+    return { ok: !session.exited, hadChildren: false, forced: force, killed: 0 };
+  }
+  return {
+    ok: true,
+    hadChildren: Boolean(res.hadChildren),
+    forced: Boolean(res.forced),
+    killed: Number(res.killed || 0),
+  };
 }, 'POST');
 
 app.api('/api/term/close', async (data) => {

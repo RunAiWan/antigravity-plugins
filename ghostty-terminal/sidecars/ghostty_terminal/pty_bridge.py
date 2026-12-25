@@ -88,6 +88,302 @@ def pick_windows_shell():
     return os.environ.get("COMSPEC") or "cmd.exe"
 
 
+if os.name == "nt":
+    _WIN_KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _TH32CS_SNAPPROCESS = 0x00000002
+    _PROCESS_TERMINATE = 0x0001
+    _INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+    _CREATE_NO_WINDOW = 0x08000000
+
+    class _PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    _WIN_KERNEL32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    _WIN_KERNEL32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    _WIN_KERNEL32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+    _WIN_KERNEL32.Process32FirstW.restype = wintypes.BOOL
+    _WIN_KERNEL32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+    _WIN_KERNEL32.Process32NextW.restype = wintypes.BOOL
+    _WIN_KERNEL32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _WIN_KERNEL32.OpenProcess.restype = wintypes.HANDLE
+    _WIN_KERNEL32.TerminateProcess.argtypes = [wintypes.HANDLE, ctypes.c_uint]
+    _WIN_KERNEL32.TerminateProcess.restype = wintypes.BOOL
+    _WIN_KERNEL32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _WIN_KERNEL32.CloseHandle.restype = wintypes.BOOL
+
+    _WIN_SKIP_EXES = frozenset(("conhost.exe", "openconsole.exe"))
+
+    def win_list_descendants(root_pid):
+        """Enumerate all descendant PIDs of root_pid (bottom-up) via Toolhelp32 (~1ms, zero black window)."""
+        if not root_pid or root_pid <= 0:
+            return []
+        snap = _WIN_KERNEL32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
+        if not snap or snap == _INVALID_HANDLE_VALUE:
+            return []
+        children_map = {}
+        try:
+            entry = _PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+            ok = _WIN_KERNEL32.Process32FirstW(snap, ctypes.byref(entry))
+            while ok:
+                pid = int(entry.th32ProcessID)
+                ppid = int(entry.th32ParentProcessID)
+                exe = str(entry.szExeFile or "").lower()
+                if pid > 0 and pid != ppid:
+                    children_map.setdefault(ppid, []).append((pid, exe))
+                ok = _WIN_KERNEL32.Process32NextW(snap, ctypes.byref(entry))
+        finally:
+            _WIN_KERNEL32.CloseHandle(snap)
+
+        order = []
+        visited = {int(root_pid)}
+        queue = [int(root_pid)]
+        idx = 0
+        while idx < len(queue):
+            cur = queue[idx]
+            idx += 1
+            for child_pid, exe in children_map.get(cur, ()):
+                if child_pid in visited:
+                    continue
+                visited.add(child_pid)
+                if exe in _WIN_SKIP_EXES:
+                    continue
+                order.append(child_pid)
+                queue.append(child_pid)
+        order.reverse()
+        return order
+
+    def win_kill_pids(pids):
+        killed = 0
+        fallback = []
+        for pid in pids:
+            h = _WIN_KERNEL32.OpenProcess(_PROCESS_TERMINATE, False, int(pid))
+            if h:
+                try:
+                    if _WIN_KERNEL32.TerminateProcess(h, 1):
+                        killed += 1
+                    else:
+                        fallback.append(pid)
+                finally:
+                    _WIN_KERNEL32.CloseHandle(h)
+            else:
+                fallback.append(pid)
+        for pid in fallback:
+            try:
+                res = subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=2,
+                    creationflags=_CREATE_NO_WINDOW,
+                )
+                if res.returncode == 0:
+                    killed += 1
+            except Exception:
+                pass
+        return killed
+
+    def win_spawn_interrupt(shell_pid, send_ctrl_c_fn, state_box, force=False, req_id=None):
+        with state_box["lock"]:
+            state_box["gen"] += 1
+            my_gen = state_box["gen"]
+
+        def worker():
+            try:
+                desc = win_list_descendants(shell_pid)
+                if not desc:
+                    send_ctrl_c_fn()
+                    emit({"type": "interrupted", "reqId": req_id, "hadChildren": False, "forced": False, "killed": 0})
+                    return
+
+                if not force:
+                    send_ctrl_c_fn()
+                    for _ in range(6):
+                        time.sleep(0.05)
+                        if state_box["gen"] != my_gen:
+                            return
+                        if not win_list_descendants(shell_pid):
+                            emit({"type": "interrupted", "reqId": req_id, "hadChildren": True, "forced": False, "killed": len(desc)})
+                            return
+
+                if state_box["gen"] != my_gen:
+                    return
+                remaining = win_list_descendants(shell_pid)
+                killed = win_kill_pids(remaining)
+                # Brief sweep for any worker child spawned mid-termination
+                for _ in range(3):
+                    time.sleep(0.05)
+                    if state_box["gen"] != my_gen:
+                        return
+                    leftover = win_list_descendants(shell_pid)
+                    if not leftover:
+                        break
+                    killed += win_kill_pids(leftover)
+                emit({"type": "interrupted", "reqId": req_id, "hadChildren": True, "forced": True, "killed": max(killed, len(desc))})
+            except Exception:
+                emit({"type": "interrupted", "reqId": req_id, "hadChildren": False, "forced": bool(force), "killed": 0})
+
+        threading.Thread(target=worker, daemon=True).start()
+else:
+    def unix_list_descendants(root_pid):
+        """Return (descendants_bottom_up, pgid_map) for root_pid via a single fast ps call."""
+        if not root_pid or root_pid <= 0:
+            return [], {}
+        try:
+            out = subprocess.check_output(
+                ["ps", "-eo", "pid=,ppid=,pgid="],
+                stderr=subprocess.DEVNULL,
+                timeout=1.5,
+            ).decode("utf-8", errors="ignore")
+        except Exception:
+            return [], {}
+        children_map = {}
+        pgid_map = {}
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) < 3:
+                continue
+            try:
+                pid = int(parts[0])
+                ppid = int(parts[1])
+                pgid = int(parts[2])
+            except ValueError:
+                continue
+            pgid_map[pid] = pgid
+            if pid != ppid:
+                children_map.setdefault(ppid, []).append(pid)
+
+        order = []
+        visited = {int(root_pid)}
+        queue = [int(root_pid)]
+        idx = 0
+        while idx < len(queue):
+            cur = queue[idx]
+            idx += 1
+            for child_pid in children_map.get(cur, ()):
+                if child_pid in visited:
+                    continue
+                visited.add(child_pid)
+                order.append(child_pid)
+                queue.append(child_pid)
+        order.reverse()
+        return order, pgid_map
+
+    def unix_get_fg_pgid(master_fd, shell_pgid):
+        try:
+            fg = os.tcgetpgrp(master_fd)
+            if fg > 0 and fg != shell_pgid:
+                return fg
+        except Exception:
+            pass
+        return None
+
+    def unix_signal_targets(fg_pgid, shell_pgid, pids, pgid_map, sig):
+        pgids = set()
+        if fg_pgid and fg_pgid != shell_pgid:
+            pgids.add(fg_pgid)
+        for pid in pids:
+            pg = pgid_map.get(pid)
+            if pg and pg != shell_pgid:
+                pgids.add(pg)
+        for pg in pgids:
+            try:
+                os.killpg(pg, sig)
+            except Exception:
+                pass
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except Exception:
+                pass
+
+    def unix_spawn_interrupt(shell_pid, master_fd, state_box, force=False, req_id=None):
+        with state_box["lock"]:
+            state_box["gen"] += 1
+            my_gen = state_box["gen"]
+
+        def worker():
+            try:
+                try:
+                    shell_pgid = os.getpgid(shell_pid)
+                except Exception:
+                    shell_pgid = shell_pid
+                fg_pgid = unix_get_fg_pgid(master_fd, shell_pgid)
+                desc, pgid_map = unix_list_descendants(shell_pid)
+                if not desc and not fg_pgid:
+                    try:
+                        os.write(master_fd, b"\x03")
+                    except Exception:
+                        pass
+                    emit({"type": "interrupted", "reqId": req_id, "hadChildren": False, "forced": False, "killed": 0})
+                    return
+
+                initial_count = max(len(desc), 1)
+                if not force:
+                    try:
+                        os.write(master_fd, b"\x03")
+                    except Exception:
+                        pass
+                    unix_signal_targets(fg_pgid, shell_pgid, desc, pgid_map, signal.SIGINT)
+                    for _ in range(6):
+                        time.sleep(0.05)
+                        if state_box["gen"] != my_gen:
+                            return
+                        cur_desc, _ = unix_list_descendants(shell_pid)
+                        cur_fg = unix_get_fg_pgid(master_fd, shell_pgid)
+                        if not cur_desc and not cur_fg:
+                            emit({"type": "interrupted", "reqId": req_id, "hadChildren": True, "forced": False, "killed": initial_count})
+                            return
+
+                    # Escalate to SIGTERM after 300ms
+                    if state_box["gen"] != my_gen:
+                        return
+                    desc, pgid_map = unix_list_descendants(shell_pid)
+                    fg_pgid = unix_get_fg_pgid(master_fd, shell_pgid)
+                    unix_signal_targets(fg_pgid, shell_pgid, desc, pgid_map, signal.SIGTERM)
+                    for _ in range(7):
+                        time.sleep(0.05)
+                        if state_box["gen"] != my_gen:
+                            return
+                        cur_desc, _ = unix_list_descendants(shell_pid)
+                        cur_fg = unix_get_fg_pgid(master_fd, shell_pgid)
+                        if not cur_desc and not cur_fg:
+                            emit({"type": "interrupted", "reqId": req_id, "hadChildren": True, "forced": True, "killed": initial_count})
+                            return
+
+                # Final escalation: SIGKILL (at ~650ms, or 0ms when force=True)
+                if state_box["gen"] != my_gen:
+                    return
+                desc, pgid_map = unix_list_descendants(shell_pid)
+                fg_pgid = unix_get_fg_pgid(master_fd, shell_pgid)
+                unix_signal_targets(fg_pgid, shell_pgid, desc, pgid_map, signal.SIGKILL)
+                for _ in range(3):
+                    time.sleep(0.05)
+                    if state_box["gen"] != my_gen:
+                        return
+                    leftover, l_pgid_map = unix_list_descendants(shell_pid)
+                    l_fg = unix_get_fg_pgid(master_fd, shell_pgid)
+                    if not leftover and not l_fg:
+                        break
+                    unix_signal_targets(l_fg, shell_pgid, leftover, l_pgid_map, signal.SIGKILL)
+                emit({"type": "interrupted", "reqId": req_id, "hadChildren": True, "forced": True, "killed": initial_count})
+            except Exception:
+                emit({"type": "interrupted", "reqId": req_id, "hadChildren": False, "forced": bool(force), "killed": 0})
+
+        threading.Thread(target=worker, daemon=True).start()
+
+
 class ConPTYInitError(OSError):
     pass
 
@@ -267,6 +563,7 @@ def run_windows_conpty(cwd, cols, rows):
     kernel32.CloseHandle(pi.hThread)
     stop_event = threading.Event()
     write_lock = threading.Lock()
+    interrupt_state = {"lock": threading.Lock(), "gen": 0}
 
     def write_all(raw_bytes):
         if not raw_bytes:
@@ -303,13 +600,26 @@ def run_windows_conpty(cwd, cols, rows):
                     c = max(10, int(msg.get("cols", 80)))
                     kernel32.ResizePseudoConsole(h_pc, COORD(c, r))
                 elif mtype == "interrupt":
-                    write_all(b"\x03")
+                    win_spawn_interrupt(
+                        pi.dwProcessId,
+                        lambda: write_all(b"\x03"),
+                        interrupt_state,
+                        force=bool(msg.get("force")),
+                        req_id=msg.get("reqId"),
+                    )
+                elif mtype == "check_busy":
+                    busy = len(win_list_descendants(pi.dwProcessId)) > 0
+                    emit({"type": "busy_result", "reqId": msg.get("reqId"), "busy": busy})
                 elif mtype == "kill":
                     break
         except Exception:
             pass
         finally:
             stop_event.set()
+            try:
+                win_kill_pids(win_list_descendants(pi.dwProcessId))
+            except Exception:
+                pass
             try:
                 kernel32.TerminateProcess(pi.hProcess, 1)
             except Exception:
@@ -373,6 +683,15 @@ def run_windows_pipe_fallback(cwd):
         cwd=cwd,
     )
     stop_event = threading.Event()
+    interrupt_state = {"lock": threading.Lock(), "gen": 0}
+
+    def send_pipe_ctrl_c():
+        if proc.stdin:
+            try:
+                proc.stdin.write(b"\x03")
+                proc.stdin.flush()
+            except Exception:
+                pass
 
     def stdin_reader():
         try:
@@ -391,18 +710,26 @@ def run_windows_pipe_fallback(cwd):
                         proc.stdin.write(raw)
                         proc.stdin.flush()
                 elif mtype == "interrupt":
-                    if proc.stdin:
-                        try:
-                            proc.stdin.write(b"\x03")
-                            proc.stdin.flush()
-                        except Exception:
-                            pass
+                    win_spawn_interrupt(
+                        proc.pid,
+                        send_pipe_ctrl_c,
+                        interrupt_state,
+                        force=bool(msg.get("force")),
+                        req_id=msg.get("reqId"),
+                    )
+                elif mtype == "check_busy":
+                    busy = len(win_list_descendants(proc.pid)) > 0
+                    emit({"type": "busy_result", "reqId": msg.get("reqId"), "busy": busy})
                 elif mtype == "kill":
                     break
         except Exception:
             pass
         finally:
             stop_event.set()
+            try:
+                win_kill_pids(win_list_descendants(proc.pid))
+            except Exception:
+                pass
             try:
                 proc.terminate()
             except Exception:
@@ -483,6 +810,7 @@ def main():
     os.close(slave_fd)
 
     stop_event = threading.Event()
+    interrupt_state = {"lock": threading.Lock(), "gen": 0}
 
     def stdin_reader():
         try:
@@ -504,10 +832,21 @@ def main():
                     c = max(10, int(msg.get("cols", 80)))
                     set_winsize(master_fd, r, c)
                 elif mtype == "interrupt":
+                    unix_spawn_interrupt(
+                        proc.pid,
+                        master_fd,
+                        interrupt_state,
+                        force=bool(msg.get("force")),
+                        req_id=msg.get("reqId"),
+                    )
+                elif mtype == "check_busy":
                     try:
-                        os.write(master_fd, b"\x03")
+                        sh_pgid = os.getpgid(proc.pid)
                     except Exception:
-                        pass
+                        sh_pgid = proc.pid
+                    desc, _ = unix_list_descendants(proc.pid)
+                    busy = bool(desc or unix_get_fg_pgid(master_fd, sh_pgid))
+                    emit({"type": "busy_result", "reqId": msg.get("reqId"), "busy": busy})
                 elif mtype == "kill":
                     break
         except Exception:
@@ -515,7 +854,10 @@ def main():
         finally:
             stop_event.set()
             try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                sh_pgid = os.getpgid(proc.pid)
+                desc, pgid_map = unix_list_descendants(proc.pid)
+                unix_signal_targets(unix_get_fg_pgid(master_fd, sh_pgid), sh_pgid, desc, pgid_map, signal.SIGTERM)
+                os.killpg(sh_pgid, signal.SIGTERM)
             except Exception:
                 pass
 
@@ -557,11 +899,19 @@ def main():
         code = proc.poll()
         if code is None:
             try:
+                sh_pgid = os.getpgid(proc.pid)
+            except Exception:
+                sh_pgid = proc.pid
+            try:
+                desc, pgid_map = unix_list_descendants(proc.pid)
+                unix_signal_targets(None, sh_pgid, desc, pgid_map, signal.SIGTERM)
                 proc.terminate()
                 code = proc.wait(timeout=0.3)
             except Exception:
                 try:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                    desc, pgid_map = unix_list_descendants(proc.pid)
+                    unix_signal_targets(None, sh_pgid, desc, pgid_map, signal.SIGKILL)
+                    os.killpg(sh_pgid, signal.SIGKILL)
                 except Exception:
                     pass
                 code = -1

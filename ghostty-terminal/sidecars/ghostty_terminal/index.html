@@ -424,7 +424,7 @@
       <div class="gt-actions">
         <button class="gt-btn gt-btn-update" id="btnPluginUpdate" title="发现插件新版本，点击一键更新">新版本</button>
         <button class="gt-btn gt-btn-icon" id="btnNewTab" title="新建终端">+</button>
-        <button class="gt-btn gt-btn-danger" id="btnStop" title="终止当前标签页运行中的进程 (Ctrl+C)">终止</button>
+        <button class="gt-btn gt-btn-danger" id="btnStop" title="快速终止运行中的进程（0.3s 未退出自动强杀，连点两次立即强杀）">终止</button>
         <div class="gt-ext-group">
           <select class="gt-select" id="extTermSelect" title="选择外部终端"></select>
           <button class="gt-btn" id="btnGhostty" title="在选中的外部终端中打开当前目录">打开终端</button>
@@ -714,6 +714,7 @@
 
       let lastOnDataAt = 0;
       let imeUnlockTimer = null;
+      let ctrlCTimes = [];
 
       term.onData((data) => {
         if (tab.exited) return;
@@ -721,6 +722,25 @@
         if (imeUnlockTimer) {
           clearTimeout(imeUnlockTimer);
           imeUnlockTimer = null;
+        }
+        // 连续按 3 次 Ctrl+C（1.5s 内）且进程疑似卡住（如 webpack/dev-server 忽略 SIGINT）：自动升级为快速强杀子进程树
+        if (data === '\x03') {
+          const now = Date.now();
+          ctrlCTimes = ctrlCTimes.filter((t) => now - t < 1500);
+          ctrlCTimes.push(now);
+          if (ctrlCTimes.length >= 3) {
+            ctrlCTimes = [];
+            apiPost('/api/term/interrupt', { id: tab.id, force: true }).then((res) => {
+              if (res?.ok && res.hadChildren) {
+                if (tab.urls?.length) {
+                  tab.urls = [];
+                  renderTabs();
+                }
+                showToast('检测到连续 Ctrl+C，已强制终止运行中的进程');
+              }
+            }).catch(() => {});
+            return;
+          }
         }
         tab.pendingInput += data;
         if (!tab.flushTimer) {
@@ -981,19 +1001,38 @@
       }
     }
 
+    const $btnStop = document.getElementById('btnStop');
     document.getElementById('btnNewTab').addEventListener('click', createNewTab);
-    document.getElementById('btnStop').addEventListener('click', async () => {
+    $btnStop.addEventListener('click', async () => {
       const tab = state.tabs.get(state.activeId);
       if (!tab) return;
       if (tab.exited) {
         showToast('当前终端进程已退出');
         return;
       }
-      const res = await apiPost('/api/term/interrupt', { id: tab.id }).catch(() => ({ ok: false }));
-      if (res.ok) {
-        showToast('已发送终止信号 (Ctrl+C)');
-      } else {
-        showToast(res.error || '终止失败');
+      const now = Date.now();
+      const force = Boolean(tab.stopping || (tab.lastStopAt && now - tab.lastStopAt < 1200));
+      tab.stopping = true;
+      tab.lastStopAt = now;
+      $btnStop.textContent = force ? '强杀中…' : '终止中…';
+      try {
+        const res = await apiPost('/api/term/interrupt', { id: tab.id, force }).catch(() => ({ ok: false }));
+        if (res.ok) {
+          if (res.hadChildren) {
+            if (tab.urls?.length) {
+              tab.urls = [];
+              renderTabs();
+            }
+            showToast(res.forced ? '已快速终止运行中的进程' : '已终止运行中的进程');
+          } else {
+            showToast('已发送终止信号 (Ctrl+C)');
+          }
+        } else {
+          showToast(res.error || '终止失败');
+        }
+      } finally {
+        tab.stopping = false;
+        $btnStop.textContent = '终止';
       }
       tab.term.focus();
     });

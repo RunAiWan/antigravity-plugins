@@ -1,6 +1,6 @@
 # Antigravity 效率插件包（GitFlow 工作台 + 悬浮终端 + AI 协议转换）
 
-> 当前版本：**`git-panel v2.0.21`** · **`ghostty-terminal v2.0.13`** · **`ai-gateway-bridge v2.0.12`** · 查看完整 [更新日志 (CHANGELOG.md)](./CHANGELOG.md) · [GitHub Releases](https://github.com/RunAiWan/antigravity-plugins/releases)
+> 当前版本：**`git-panel v2.0.21`** · **`ghostty-terminal v2.0.14`** · **`ai-gateway-bridge v2.0.12`** · 查看完整 [更新日志 (CHANGELOG.md)](./CHANGELOG.md) · [GitHub Releases](https://github.com/RunAiWan/antigravity-plugins/releases)
 
 一套面向 **Antigravity Desktop** 的零依赖增强插件，原生兼容 **macOS / Windows**，支持浅色与深色主题自适应，三款插件版本号各自独立并内置 GitHub 新版本检测：
 

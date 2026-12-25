@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## ghostty-terminal v2.0.14 (2026-12-25)
+- 悬浮终端优化进程终止速度：支持macOS/Windows分级快速强杀子进程树、连点/3次Ctrl+C秒杀、关闭标签清理端口残留
+
 ## git-panel v2.0.21 (2026-12-24)
 - 修复Windows下MR链接栏多出MR胶囊的问题
 
