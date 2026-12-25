@@ -198,7 +198,7 @@ export function renderMrInlineTokens(text: string): string {
   return parts.map((part, idx) => {
     if (idx % 2 === 1) {
       const safeUrl = escapeHtml(part);
-      return `<a class="mr-log-url" href="${safeUrl}" data-external-url="${safeUrl}" target="_blank" rel="noopener">${safeUrl}</a><button type="button" class="mr-copy-btn mr-copy-btn-inline" data-copy-url="${safeUrl}" data-copy-label="合并链接" title="一键复制合并链接">${MR_COPY_ICON_SVG}<span>复制</span></button>`;
+      return `<a class="mr-log-url" href="${safeUrl}" data-external-url="${safeUrl}" target="_blank" rel="noopener">${safeUrl}</a><button type="button" class="mr-copy-btn mr-copy-btn-inline" data-copy-url="${safeUrl}" data-copy-label="合并链接" data-tip="复制合并链接" title="一键复制合并链接" aria-label="复制合并链接">${MR_COPY_ICON_SVG}</button>`;
     }
     return escapeHtml(part)
       .replace(/\[([^\]]+)\]/g, '<span class="mr-env-pill">$1</span>')

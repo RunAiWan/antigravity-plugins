@@ -167,6 +167,8 @@ function closePanel(): void {
   }
 }
 
+const COPIED_CHECK_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5"/></svg>';
+
 async function copyUrlWithFeedback(url: string, btn?: HTMLElement | null): Promise<void> {
   if (!url) return;
   const ok = await copyToClipboard(url);
@@ -176,13 +178,16 @@ async function copyUrlWithFeedback(url: string, btn?: HTMLElement | null): Promi
   }
   showToast('已复制 合并链接', 'ok');
   if (btn) {
+    if (!btn.dataset.origHtml) {
+      btn.dataset.origHtml = btn.innerHTML;
+    }
     btn.classList.add('is-copied');
-    const span = btn.querySelector('span');
-    const prev = span ? span.textContent : '';
-    if (span) span.textContent = '已复制';
+    btn.innerHTML = COPIED_CHECK_SVG;
     window.setTimeout(() => {
       btn.classList.remove('is-copied');
-      if (span && prev) span.textContent = prev;
+      if (btn.dataset.origHtml) {
+        btn.innerHTML = btn.dataset.origHtml;
+      }
     }, 1600);
   }
 }
@@ -637,13 +642,14 @@ function sendJenkinsChoice(): void {
               class="mr-copy-btn"
               :data-copy-url="item.url"
               data-copy-label="合并链接"
+              data-tip="复制合并链接"
               title="一键复制合并链接"
+              aria-label="复制合并链接"
             >
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
                 <path d="M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5" />
               </svg>
-              <span>复制</span>
             </button>
           </div>
           <div
@@ -1455,13 +1461,11 @@ function sendJenkinsChoice(): void {
 :deep(.mr-copy-btn) {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 1px 6px;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
   border-radius: 4px;
-  font-family: var(--gb-font-sans);
-  font-size: 11px;
-  line-height: 1.45;
-  font-weight: 500;
   cursor: pointer;
   color: color-mix(in srgb, var(--gb-fg) 78%, transparent);
   background: color-mix(in srgb, var(--gb-fg) 6%, transparent);
@@ -1471,8 +1475,8 @@ function sendJenkinsChoice(): void {
   flex-shrink: 0;
 }
 :deep(.mr-copy-btn svg) {
-  width: 11px;
-  height: 11px;
+  width: 12px;
+  height: 12px;
   flex-shrink: 0;
   display: block;
 }
