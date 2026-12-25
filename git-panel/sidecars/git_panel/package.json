@@ -1,6 +1,6 @@
 {
   "name": "git-panel",
-  "version": "2.0.21",
+  "version": "2.0.22",
   "type": "module",
   "description": "Antigravity GitFlow 工作台 UI Extension"
 }

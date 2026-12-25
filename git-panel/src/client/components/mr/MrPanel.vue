@@ -313,37 +313,19 @@ function sendJenkinsChoice(): void {
                   'is-ok': cap.status === 'ok',
                   'is-err': cap.status === 'err' && !getEnvFinishing(cap.rawEnv || cap.env, cap.isSub),
                   'is-warn': cap.status === 'warn',
-                  'is-queued': cap.jenkinsState === 'queued',
-                  'is-building': cap.jenkinsState === 'building' || Boolean(getEnvFinishing(cap.rawEnv || cap.env, cap.isSub)),
-                  'is-build-aborted': cap.jenkinsState === 'aborted',
-                  'is-build-err': cap.jenkinsState === 'error',
+                  'is-building': Boolean(getEnvFinishing(cap.rawEnv || cap.env, cap.isSub)),
                 }"
-                :title="getEnvFinishing(cap.rawEnv || cap.env, cap.isSub)?.detail || (cap.jenkinsDetail ? `${cap.env} · ${cap.jenkinsDetail}` : undefined)"
+                :title="getEnvFinishing(cap.rawEnv || cap.env, cap.isSub)?.detail || undefined"
                 :href="cap.url"
                 @click.prevent="openExternalUrl(cap.url)"
               >
                 <span
-                  v-if="cap.jenkinsState === 'queued' || cap.jenkinsState === 'building' || Boolean(getEnvFinishing(cap.rawEnv || cap.env, cap.isSub))"
+                  v-if="Boolean(getEnvFinishing(cap.rawEnv || cap.env, cap.isSub))"
                   class="mr-link-spin"
                   aria-hidden="true"
                 />
                 <span>{{ cap.env }} ↗</span>
               </a>
-              <button
-                v-if="cap.jenkinsState === 'queued' || cap.jenkinsState === 'building'"
-                type="button"
-                class="mr-link-stop"
-                :class="{ 'is-stopping': mrStore.stoppingJenkinsEnvs.includes(cap.rawEnv || cap.env) }"
-                :disabled="mrStore.stoppingJenkinsEnvs.includes(cap.rawEnv || cap.env)"
-                :title="`终止 ${cap.env} Jenkins 构建${cap.jenkinsBuildNumber ? ` (#${cap.jenkinsBuildNumber})` : ''}`"
-                :aria-label="`终止 ${cap.env} 构建`"
-                @click="stopJenkinsEnv(cap)"
-              >
-                <span v-if="mrStore.stoppingJenkinsEnvs.includes(cap.rawEnv || cap.env)" class="mr-link-stop-spin" aria-hidden="true" />
-                <svg v-else viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-                  <path d="M3 3l6 6M9 3l-6 6" />
-                </svg>
-              </button>
             </span>
           </template>
           <template v-if="subLinks.length">
@@ -355,37 +337,19 @@ function sendJenkinsChoice(): void {
                   'is-ok': cap.status === 'ok',
                   'is-err': cap.status === 'err' && !getEnvFinishing(cap.rawEnv || cap.env, cap.isSub),
                   'is-warn': cap.status === 'warn',
-                  'is-queued': cap.jenkinsState === 'queued',
-                  'is-building': cap.jenkinsState === 'building' || Boolean(getEnvFinishing(cap.rawEnv || cap.env, cap.isSub)),
-                  'is-build-aborted': cap.jenkinsState === 'aborted',
-                  'is-build-err': cap.jenkinsState === 'error',
+                  'is-building': Boolean(getEnvFinishing(cap.rawEnv || cap.env, cap.isSub)),
                 }"
-                :title="getEnvFinishing(cap.rawEnv || cap.env, cap.isSub)?.detail || (cap.jenkinsDetail ? `${cap.env} · ${cap.jenkinsDetail}` : undefined)"
+                :title="getEnvFinishing(cap.rawEnv || cap.env, cap.isSub)?.detail || undefined"
                 :href="cap.url"
                 @click.prevent="openExternalUrl(cap.url)"
               >
                 <span
-                  v-if="cap.jenkinsState === 'queued' || cap.jenkinsState === 'building' || Boolean(getEnvFinishing(cap.rawEnv || cap.env, cap.isSub))"
+                  v-if="Boolean(getEnvFinishing(cap.rawEnv || cap.env, cap.isSub))"
                   class="mr-link-spin"
                   aria-hidden="true"
                 />
                 <span>{{ cap.env }} ↗</span>
               </a>
-              <button
-                v-if="cap.jenkinsState === 'queued' || cap.jenkinsState === 'building'"
-                type="button"
-                class="mr-link-stop"
-                :class="{ 'is-stopping': mrStore.stoppingJenkinsEnvs.includes(cap.rawEnv || cap.env) }"
-                :disabled="mrStore.stoppingJenkinsEnvs.includes(cap.rawEnv || cap.env)"
-                :title="`终止 ${cap.env} Jenkins 构建${cap.jenkinsBuildNumber ? ` (#${cap.jenkinsBuildNumber})` : ''}`"
-                :aria-label="`终止 ${cap.env} 构建`"
-                @click="stopJenkinsEnv(cap)"
-              >
-                <span v-if="mrStore.stoppingJenkinsEnvs.includes(cap.rawEnv || cap.env)" class="mr-link-stop-spin" aria-hidden="true" />
-                <svg v-else viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-                  <path d="M3 3l6 6M9 3l-6 6" />
-                </svg>
-              </button>
             </span>
           </template>
         </template>
@@ -397,37 +361,19 @@ function sendJenkinsChoice(): void {
                 'is-ok': cap.status === 'ok',
                 'is-err': cap.status === 'err' && !getEnvFinishing(cap.rawEnv || cap.env, cap.isSub),
                 'is-warn': cap.status === 'warn',
-                'is-queued': cap.jenkinsState === 'queued',
-                'is-building': cap.jenkinsState === 'building' || Boolean(getEnvFinishing(cap.rawEnv || cap.env, cap.isSub)),
-                'is-build-aborted': cap.jenkinsState === 'aborted',
-                'is-build-err': cap.jenkinsState === 'error',
+                'is-building': Boolean(getEnvFinishing(cap.rawEnv || cap.env, cap.isSub)),
               }"
-              :title="getEnvFinishing(cap.rawEnv || cap.env, cap.isSub)?.detail || (cap.jenkinsDetail ? `${cap.env} · ${cap.jenkinsDetail}` : undefined)"
+              :title="getEnvFinishing(cap.rawEnv || cap.env, cap.isSub)?.detail || undefined"
               :href="cap.url"
               @click.prevent="openExternalUrl(cap.url)"
             >
               <span
-                v-if="cap.jenkinsState === 'queued' || cap.jenkinsState === 'building' || Boolean(getEnvFinishing(cap.rawEnv || cap.env, cap.isSub))"
+                v-if="Boolean(getEnvFinishing(cap.rawEnv || cap.env, cap.isSub))"
                 class="mr-link-spin"
                 aria-hidden="true"
               />
               <span>{{ cap.env }} ↗</span>
             </a>
-            <button
-              v-if="cap.jenkinsState === 'queued' || cap.jenkinsState === 'building'"
-              type="button"
-              class="mr-link-stop"
-              :class="{ 'is-stopping': mrStore.stoppingJenkinsEnvs.includes(cap.rawEnv || cap.env) }"
-              :disabled="mrStore.stoppingJenkinsEnvs.includes(cap.rawEnv || cap.env)"
-              :title="`终止 ${cap.env} Jenkins 构建${cap.jenkinsBuildNumber ? ` (#${cap.jenkinsBuildNumber})` : ''}`"
-              :aria-label="`终止 ${cap.env} 构建`"
-              @click="stopJenkinsEnv(cap)"
-            >
-              <span v-if="mrStore.stoppingJenkinsEnvs.includes(cap.rawEnv || cap.env)" class="mr-link-stop-spin" aria-hidden="true" />
-              <svg v-else viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-                <path d="M3 3l6 6M9 3l-6 6" />
-              </svg>
-            </button>
           </span>
         </template>
       </div>
