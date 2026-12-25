@@ -104,6 +104,7 @@ function openCompleteModal(): void {
       type="button"
       class="zt-trigger is-unbound"
       :class="{ 'is-open': isPickerOpen }"
+      data-tip="点击关联研发任务或缺陷"
       @click.stop="handleOpenPicker"
     >
       <span class="zt-title">关联研发任务</span>
@@ -115,26 +116,27 @@ function openCompleteModal(): void {
         type="button"
         class="zt-trigger is-bound"
         :class="{ 'is-bug': binding.type === 'bug', 'is-open': isPickerOpen }"
-        :title="`${displayId} ${binding.title || ''}`"
+        :data-tip="`${displayId} ${binding.title || ''}（点击切换或解绑）`"
         @click.stop="handleOpenPicker"
       >
         <span class="zt-id-tag">{{ displayId }}</span>
         <span class="zt-title">{{ binding.title || displayId }}</span>
-        <span v-if="backendShort" class="zt-backend-pill" :title="`对应后端：${binding.backendName}`">后端:{{ backendShort }}</span>
+        <span v-if="backendShort" class="zt-backend-pill" :data-tip="`对应后端：${binding.backendName}`">后端:{{ backendShort }}</span>
         <span v-if="binding.statusLabel" class="zt-status" :class="`st-${binding.status || ''}`">
           {{ binding.statusLabel }}
         </span>
         <ChevronIcon :collapsed="!isPickerOpen" variant="inline" :size="11" />
       </button>
 
-      <button type="button" class="zt-open-btn" title="查看完整任务与需求明细" @click.stop="openDetail">
+      <button type="button" class="zt-open-btn" data-tip="查看任务与需求明细" aria-label="查看任务与需求明细" @click.stop="openDetail">
         <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.8h6.2L13 5.6v8.6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1z"/><path d="M9 1.8v4h4"/><path d="M4.8 9h5.4M4.8 11.8h3.6"/></svg>
       </button>
       <button
         v-if="flowAction === 'start'"
         type="button"
         class="zt-open-btn is-start"
-        title="开始任务"
+        data-tip="开始任务"
+        aria-label="开始任务"
         @click.stop="openStartModal"
       >
         <svg viewBox="0 0 16 16" width="11" height="11" fill="currentColor"><path d="M3.8 2.4a.9.9 0 0 1 1.4-.75l8.4 5.6a.9.9 0 0 1 0 1.5l-8.4 5.6A.9.9 0 0 1 3.8 13.6V2.4z"/></svg>
@@ -143,7 +145,8 @@ function openCompleteModal(): void {
         v-else-if="flowAction === 'complete'"
         type="button"
         class="zt-open-btn is-complete"
-        title="完成任务"
+        data-tip="完成任务"
+        aria-label="完成任务"
         @click.stop="openCompleteModal"
       >
         <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 8.4l3.8 3.8 7.8-8.2"/></svg>
@@ -152,7 +155,8 @@ function openCompleteModal(): void {
         v-if="binding.url"
         type="button"
         class="zt-open-btn"
-        title="在浏览器打开研发协作平台"
+        data-tip="在浏览器打开研发协作平台"
+        aria-label="在浏览器打开研发协作平台"
         @click.stop="openExternalUrl(binding.url!)"
       >
         <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 3h7.5v7.5"/><path d="M13 3L3 13"/></svg>

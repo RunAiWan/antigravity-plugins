@@ -270,26 +270,6 @@ function externalUrl(): string {
               </template>
             </div>
 
-            <div v-if="detail.links?.length" class="td-section">
-              <div class="td-section-head">
-                <span>相关文档 / 原型链接</span>
-                <span class="td-section-sub">{{ detail.links.length }} 个</span>
-              </div>
-              <div class="td-link-list">
-                <button
-                  v-for="(lk, idx) in detail.links"
-                  :key="idx"
-                  type="button"
-                  class="td-link-btn"
-                  @click="openExternalUrl(lk.url)"
-                >
-                  <span class="td-link-tag">{{ lk.label }}</span>
-                  <span class="td-link-url">{{ lk.url }}</span>
-                  <span aria-hidden="true">↗</span>
-                </button>
-              </div>
-            </div>
-
             <div
               v-if="!detail.description && !detail.acceptance && !detail.actualResult && !detail.requirement && !detail.children?.length"
               class="td-note"
@@ -297,6 +277,26 @@ function externalUrl(): string {
               该任务暂无更多文本描述
             </div>
           </template>
+        </div>
+
+        <div v-if="detail?.links?.length" class="td-links-pinned">
+          <div class="td-section-head">
+            <span>相关文档 / 原型链接</span>
+            <span class="td-section-sub">{{ detail.links.length }} 个</span>
+          </div>
+          <div class="td-link-list">
+            <button
+              v-for="(lk, idx) in detail.links"
+              :key="idx"
+              type="button"
+              class="td-link-btn"
+              @click="openExternalUrl(lk.url)"
+            >
+              <span class="td-link-tag">{{ lk.label }}</span>
+              <span class="td-link-url">{{ lk.url }}</span>
+              <span aria-hidden="true">↗</span>
+            </button>
+          </div>
         </div>
 
         <div class="gb-modal-foot">
@@ -541,10 +541,21 @@ function externalUrl(): string {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.td-links-pinned {
+  flex-shrink: 0;
+  padding: 9px 14px;
+  border-top: 1px solid var(--gb-border);
+  background: var(--gb-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
 .td-link-list {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  max-height: 140px;
+  overflow-y: auto;
 }
 .td-link-btn {
   display: flex;
