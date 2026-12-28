@@ -44,7 +44,7 @@ export const repoStore = reactive({
   },
   pendingAction: null as { type: string; target: string } | null,
   taskDetailItem: null as any,
-  taskCompleteTarget: null as { branch: string; workspace: string; item: any; mode?: 'start' | 'complete' } | null,
+  taskCompleteTarget: null as { branch: string; workspace: string; item: any; mode?: 'start' | 'complete' | 'reassign' } | null,
   mrFallbackBanner: null as { text: string; mrUrl: string; mrCreated?: boolean } | null,
   mainRepoCollapsed: false,
   subPanelOpen: {} as Record<string, boolean>,

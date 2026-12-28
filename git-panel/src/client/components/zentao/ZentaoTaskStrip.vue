@@ -26,6 +26,8 @@ const props = withDefaults(
   },
 );
 
+const SHOW_FIX_BUG_ACTIONS = true;
+
 const bugMenuOpen = ref(false);
 const activeBugRow = ref<{ item: ZentaoBindingItem; bugs: RelatedBugItem[] } | null>(null);
 const fixingBugKey = ref('');
@@ -60,7 +62,7 @@ const effectiveIsCurrentWorkspace = computed(() => {
 
 function taskPriorityRank(item: ZentaoBindingItem): number {
   const st = String(item.status || '').trim().toLowerCase();
-  if (item.type === 'bug') return st === 'active' ? 0 : 3;
+  if (item.type === 'bug') return st === 'active' ? 10 : 11;
   if (st === 'doing') return 0;
   if (st === 'wait' || st === 'pause') return 1;
   return 2;
@@ -89,11 +91,58 @@ const boundRows = computed(() => {
   });
 });
 
-const sortedBoundRows = computed(() => {
-  return [...boundRows.value].sort((a, b) => a.rank - b.rank);
+const boundTaskRows = computed(() =>
+  boundRows.value.filter((r) => r.item.type !== 'bug').sort((a, b) => a.rank - b.rank),
+);
+
+const boundBugRows = computed(() =>
+  boundRows.value.filter((r) => r.item.type === 'bug').sort((a, b) => a.rank - b.rank),
+);
+
+const boundBugIdSet = computed(() => {
+  const s = new Set<string>();
+  for (const r of boundBugRows.value) {
+    if (r.item.id) s.add(String(r.item.id));
+    if (r.item.code) s.add(String(r.item.code));
+  }
+  return s;
 });
 
-const primaryRow = computed(() => sortedBoundRows.value[0] || null);
+function getUnlistedTaskBugs(bugs: RelatedBugItem[]): RelatedBugItem[] {
+  const listed = boundBugIdSet.value;
+  return bugs.filter((b) => !listed.has(String(b.id || '')) && !listed.has(String(b.code || '')));
+}
+
+function bindingItemToRelatedBug(item: ZentaoBindingItem): RelatedBugItem {
+  return {
+    id: String(item.id || ''),
+    code: String(item.code || item.displayId || ''),
+    displayId: getDisplayId(item),
+    title: String(item.title || getDisplayId(item)),
+    status: String(item.status || 'active'),
+    statusLabel: String(item.statusLabel || '待处理'),
+    rawState: String(item.rawState || ''),
+    assigneeId: String(item.assigneeId || ''),
+    assigneeName: String(item.assigneeName || ''),
+    story: String(item.story || ''),
+    projectId: String(item.projectId || ''),
+    url: String(item.url || ''),
+  };
+}
+
+const sortedBoundRows = computed(() => [...boundTaskRows.value, ...boundBugRows.value]);
+
+const hasMixedBoundTypes = computed(() => boundTaskRows.value.length > 0 && boundBugRows.value.length > 0);
+
+const multiMenuHeading = computed(() => {
+  const tCnt = boundTaskRows.value.length;
+  const bCnt = boundBugRows.value.length;
+  if (tCnt > 0 && bCnt > 0) return `已关联（${tCnt} 任务 · ${bCnt} 缺陷）`;
+  if (bCnt > 0) return `已关联缺陷（${bCnt}）`;
+  return `已关联任务（${tCnt}）`;
+});
+
+const primaryRow = computed(() => boundTaskRows.value[0] || boundBugRows.value[0] || null);
 const extraCount = computed(() => Math.max(0, boundRows.value.length - 1));
 
 const allPendingBugs = computed<RelatedBugItem[]>(() => {
@@ -103,20 +152,42 @@ const allPendingBugs = computed<RelatedBugItem[]>(() => {
   const topBugs = Array.isArray(props.binding?.relatedBugs) ? props.binding!.relatedBugs : [];
   for (const bug of [...sources, ...topBugs]) {
     if (!bug || !(bug.code || bug.displayId || bug.id)) continue;
+    if (!isAssignedToCurrentUser(bug)) continue;
     const bid = String(bug.id || bug.code || bug.displayId);
     if (seen.has(bid)) continue;
     seen.add(bid);
     merged.push(bug);
   }
-  return merged;
+  return merged.sort((a, b) =>
+    String(a.displayId || a.code || a.id).localeCompare(String(b.displayId || b.code || b.id), undefined, { numeric: true }),
+  );
 });
 
 const multiBtnTooltip = computed(() => {
   if (boundRows.value.length <= 1) return '';
-  const summary = sortedBoundRows.value
-    .map((r) => `${r.displayId}${r.item.statusLabel ? `[${r.item.statusLabel}]` : ''} ${r.item.title || ''}`.trim())
-    .join(' / ');
-  return `共关联 ${boundRows.value.length} 个任务（点击展开逐条操作）：${summary}`;
+  const tCnt = boundTaskRows.value.length;
+  const bCnt = boundBugRows.value.length;
+  const head = tCnt > 0 && bCnt > 0
+    ? `共关联 ${tCnt} 个任务、${bCnt} 个缺陷（点击展开逐条操作）`
+    : bCnt > 0
+      ? `共关联 ${bCnt} 个缺陷（点击展开逐条操作）`
+      : `共关联 ${tCnt} 个任务（点击展开逐条操作）`;
+  const lines = [head];
+  const formatRow = (r: (typeof boundRows.value)[number], idx: number) => {
+    const title = String(r.item.title || '').trim();
+    const shortTitle = title.length > 48 ? `${title.slice(0, 48)}…` : title;
+    const st = r.item.statusLabel ? `[${r.item.statusLabel}]` : '';
+    return `${idx + 1}. ${r.displayId}${st ? ` ${st}` : ''}${shortTitle ? ` ${shortTitle}` : ''}`;
+  };
+  if (tCnt > 0 && bCnt > 0) {
+    lines.push('【研发任务】');
+    boundTaskRows.value.forEach((r, i) => lines.push(formatRow(r, i)));
+    lines.push('【缺陷 / Bug】');
+    boundBugRows.value.forEach((r, i) => lines.push(formatRow(r, i)));
+  } else {
+    sortedBoundRows.value.forEach((r, i) => lines.push(formatRow(r, i)));
+  }
+  return lines.join('\n');
 });
 
 function getDisplayId(b: ZentaoBindingItem | null | undefined): string {
@@ -140,13 +211,31 @@ function getBackendShort(b: ZentaoBindingItem | null | undefined): string {
     .join('、');
 }
 
+function isTriageBug(b: ZentaoBindingItem | null | undefined): boolean {
+  if (!b || b.type !== 'bug') return false;
+  return String(b.rawState || '').toLowerCase() === 'triage' || ['待处理', '待分派'].includes(String(b.statusLabel || '').trim());
+}
+
+function isAssignedToCurrentUser(b: ZentaoBindingItem | RelatedBugItem | null | undefined): boolean {
+  const selfId = selfAssigneeId.value;
+  const aid = String(b?.assigneeId || '').trim();
+  if (selfId && aid && aid !== selfId) return false;
+  return true;
+}
+
+function isReassignedToOther(b: ZentaoBindingItem | null | undefined): boolean {
+  return Boolean(b && b.type === 'bug' && !isAssignedToCurrentUser(b) && b.assigneeName);
+}
+
+function canReassignBug(b: ZentaoBindingItem | null | undefined): boolean {
+  if (!b || b.type !== 'bug') return false;
+  return b.provider === 'devcollab' && b.status === 'active' && isAssignedToCurrentUser(b);
+}
+
 function getFlowAction(b: ZentaoBindingItem | null | undefined): 'start' | 'complete' | '' {
   if (!b || !['devcollab', 'zentao'].includes(b.provider)) return '';
   if (b.type === 'bug') {
-    if (b.status !== 'active') return '';
-    return String(b.rawState || '').toLowerCase() === 'triage' || ['待处理', '待分派'].includes(String(b.statusLabel || '').trim())
-      ? 'start'
-      : 'complete';
+    return b.status === 'active' && isAssignedToCurrentUser(b) ? 'complete' : '';
   }
   if (b.status === 'wait' || b.status === 'pause') return 'start';
   if (b.status === 'doing') return 'complete';
@@ -156,11 +245,24 @@ function getFlowAction(b: ZentaoBindingItem | null | undefined): 'start' | 'comp
 function getFixBugTooltip(bugs: RelatedBugItem[]): string {
   if (!bugs.length) return '';
   const targetDesc = effectiveIsCurrentWorkspace.value ? '当前对话' : '新建工作树会话';
-  if (bugs.length === 1) {
-    const b = bugs[0];
-    return `检测到指派给我的待处理缺陷 ${b.displayId} [${b.statusLabel}] ${b.title} — 点击在${targetDesc}触发修复`;
+  const sorted = [...bugs].sort((a, b) =>
+    String(a.displayId || a.code || a.id).localeCompare(String(b.displayId || b.code || b.id), undefined, { numeric: true }),
+  );
+  const actionTip = sorted.length === 1
+    ? `点击在${targetDesc}触发修复`
+    : `点击选择并在${targetDesc}触发修复`;
+  const lines = [`指派给我的待处理缺陷（${sorted.length} 个）· ${actionTip}`];
+  const maxShow = 8;
+  sorted.slice(0, maxShow).forEach((b, idx) => {
+    const title = String(b.title || '').trim();
+    const shortTitle = title.length > 56 ? `${title.slice(0, 56)}…` : title;
+    const st = b.statusLabel ? `[${b.statusLabel}]` : '';
+    lines.push(`${idx + 1}. ${b.displayId}${st ? ` ${st}` : ''}${shortTitle ? ` ${shortTitle}` : ''}`);
+  });
+  if (sorted.length > maxShow) {
+    lines.push(`… 其余 ${sorted.length - maxShow} 个请点击展开查看`);
   }
-  return `检测到 ${bugs.length} 个指派给我的待处理缺陷 — 点击选择编号并在${targetDesc}触发修复`;
+  return lines.join('\n');
 }
 
 function shortPersonName(raw?: string): string {
@@ -223,7 +325,35 @@ async function toggleMultiMenu(): Promise<void> {
 function openDetail(item: ZentaoBindingItem): void {
   if (!item) return;
   multiMenuOpen.value = false;
+  bugMenuOpen.value = false;
+  activeBugRow.value = null;
   repoStore.taskDetailItem = item;
+}
+
+function openBugDetail(bug: RelatedBugItem, parentTask?: ZentaoBindingItem | null): void {
+  if (!bug?.id) return;
+  multiMenuOpen.value = false;
+  bugMenuOpen.value = false;
+  activeBugRow.value = null;
+  repoStore.taskDetailItem = {
+    key: `dc:bug:${bug.id}`,
+    provider: 'devcollab',
+    type: 'bug',
+    id: bug.id,
+    code: bug.code || bug.displayId || '',
+    displayId: bug.displayId || bug.code || String(bug.id).slice(0, 8),
+    title: bug.title || bug.displayId || '',
+    status: bug.status || 'active',
+    statusLabel: bug.statusLabel || '待处理',
+    rawState: bug.rawState || '',
+    story: bug.story || parentTask?.story || '',
+    storyCode: parentTask?.storyCode || '',
+    storyTitle: parentTask?.storyTitle || '',
+    projectId: bug.projectId || parentTask?.projectId || '',
+    assigneeId: bug.assigneeId || '',
+    assigneeName: bug.assigneeName || '',
+    url: bug.url || parentTask?.url || '',
+  };
 }
 
 function openStartModal(item: ZentaoBindingItem): void {
@@ -245,6 +375,17 @@ function openCompleteModal(item: ZentaoBindingItem): void {
     workspace: props.workspace || repoStore.repo?.repoRoot || repoStore.activeWorkspace,
     item,
     mode: 'complete',
+  };
+}
+
+function openReassignModal(item: ZentaoBindingItem): void {
+  if (!item) return;
+  multiMenuOpen.value = false;
+  repoStore.taskCompleteTarget = {
+    branch: props.branch,
+    workspace: props.workspace || repoStore.repo?.repoRoot || repoStore.activeWorkspace,
+    item,
+    mode: 'reassign',
   };
 }
 
@@ -402,10 +543,20 @@ onUnmounted(() => {
         <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.8h6.2L13 5.6v8.6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1z"/><path d="M9 1.8v4h4"/><path d="M4.8 9h5.4M4.8 11.8h3.6"/></svg>
       </button>
       <button
+        v-if="canReassignBug(primaryRow.item)"
+        type="button"
+        class="zt-open-btn is-reassign"
+        data-tip="改派缺陷"
+        aria-label="改派缺陷"
+        @click.stop="openReassignModal(primaryRow.item)"
+      >
+        <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2.4"/><path d="M1.8 13.2c.4-2.1 2-3.4 4.2-3.4s3.8 1.3 4.2 3.4"/><path d="M10.5 6.5h4M12.6 4.4l2 2.1-2 2.1"/></svg>
+      </button>
+      <button
         v-if="primaryRow.flowAction === 'start'"
         type="button"
         class="zt-open-btn is-start"
-        :data-tip="primaryRow.item.type === 'bug' ? '开始修复' : primaryRow.item.status === 'pause' ? '继续任务' : '开始任务'"
+        :data-tip="primaryRow.item.status === 'pause' ? '继续任务' : '开始任务'"
         aria-label="开始任务"
         @click.stop="openStartModal(primaryRow.item)"
       >
@@ -415,8 +566,8 @@ onUnmounted(() => {
         v-else-if="primaryRow.flowAction === 'complete'"
         type="button"
         class="zt-open-btn is-complete"
-        :data-tip="primaryRow.item.type === 'bug' ? '提交复测' : '完成任务'"
-        aria-label="完成任务"
+        :data-tip="primaryRow.item.type === 'bug' ? (isTriageBug(primaryRow.item) ? '解决缺陷' : '提交复测') : '完成任务'"
+        :aria-label="primaryRow.item.type === 'bug' ? (isTriageBug(primaryRow.item) ? '解决缺陷' : '提交复测') : '完成任务'"
         @click.stop="openCompleteModal(primaryRow.item)"
       >
         <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 8.4l3.8 3.8 7.8-8.2"/></svg>
@@ -446,7 +597,7 @@ onUnmounted(() => {
       </button>
 
       <button
-        v-if="canFixBug && allPendingBugs.length > 0"
+        v-if="SHOW_FIX_BUG_ACTIONS && canFixBug && allPendingBugs.length > 0"
         type="button"
         class="zt-fix-bug-btn"
         :class="{ 'is-open': bugMenuOpen, 'is-loading': Boolean(fixingBugKey) }"
@@ -454,11 +605,11 @@ onUnmounted(() => {
         :data-tip="getFixBugTooltip(allPendingBugs)"
         @click.stop="handleFixBugClick(primaryRow.item, allPendingBugs, $event)"
       >
-        <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M5.5 5.5A2.5 2.5 0 0 1 10.5 5.5v4a2.5 2.5 0 0 1-5 0v-4z" />
-          <path d="M6.3 3.2L5 1.8M9.7 3.2L11 1.8M2.5 6.5h3M10.5 6.5h3M2.5 9.5h3M10.5 9.5h3" />
+        <svg class="zt-bug-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M5.5 6.6A2.5 2.5 0 0 1 10.5 6.6v4a2.5 2.5 0 0 1-5 0v-4z" />
+          <path d="M6.3 4.3L5 2.9M9.7 4.3L11 2.9M2.5 7.6h3M10.5 7.6h3M2.5 10.6h3M10.5 10.6h3" />
         </svg>
-        <span>解决 Bug</span>
+        <span class="zt-fix-bug-label">解决 Bug</span>
         <span v-if="allPendingBugs.length > 1" class="zt-bug-count">{{ allPendingBugs.length }}</span>
         <ChevronIcon v-if="allPendingBugs.length > 1" :collapsed="!bugMenuOpen" variant="inline" :size="10" />
       </button>
@@ -468,70 +619,151 @@ onUnmounted(() => {
   <Teleport to="body">
     <div v-if="multiMenuOpen && sortedBoundRows.length > 1" ref="multiMenuRef" class="ctx-menu gb-more-menu zt-multi-menu" :style="multiMenuPos">
       <div class="zt-multi-menu-head">
-        <span>已关联任务（{{ sortedBoundRows.length }}）</span>
-        <button type="button" class="zt-multi-manage-link" @click="openPickerFromMultiMenu">管理多选</button>
+        <span>{{ multiMenuHeading }}</span>
+        <button type="button" class="zt-multi-manage-link" data-tip="打开选择器增删当前分支关联的任务与缺陷" @click="openPickerFromMultiMenu">管理多选</button>
       </div>
       <div class="zt-multi-menu-list">
-        <div
-          v-for="row in sortedBoundRows"
-          :key="row.item.key"
-          class="zt-multi-item"
-          :class="{ 'is-bug': row.item.type === 'bug' }"
-        >
-          <div class="zt-multi-item-top">
-            <span class="zt-multi-item-code" :class="{ 'is-bug': row.item.type === 'bug' }">{{ row.displayId }}</span>
-            <span v-if="row.item.statusLabel" class="zt-status" :class="`st-${row.item.status || ''}`">{{ row.item.statusLabel }}</span>
-            <span v-if="row.backendShort" class="zt-backend-pill" :title="`对应后端：${row.item.backendName}`">后端:{{ row.backendShort }}</span>
-            <div class="zt-multi-item-actions">
-              <button type="button" class="zt-open-btn" title="查看任务与需求明细" @click.stop="openDetail(row.item)">
-                <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.8h6.2L13 5.6v8.6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1z"/><path d="M9 1.8v4h4"/><path d="M4.8 9h5.4M4.8 11.8h3.6"/></svg>
-              </button>
-              <button
-                v-if="row.flowAction === 'start'"
-                type="button"
-                class="zt-open-btn is-start"
-                :title="row.item.type === 'bug' ? '开始修复' : row.item.status === 'pause' ? '继续任务' : '开始任务'"
-                @click.stop="openStartModal(row.item)"
-              >
-                <svg viewBox="0 0 16 16" width="11" height="11" fill="currentColor"><path d="M3.8 2.4a.9.9 0 0 1 1.4-.75l8.4 5.6a.9.9 0 0 1 0 1.5l-8.4 5.6A.9.9 0 0 1 3.8 13.6V2.4z"/></svg>
-              </button>
-              <button
-                v-else-if="row.flowAction === 'complete'"
-                type="button"
-                class="zt-open-btn is-complete"
-                :title="row.item.type === 'bug' ? '提交复测' : '完成任务'"
-                @click.stop="openCompleteModal(row.item)"
-              >
-                <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 8.4l3.8 3.8 7.8-8.2"/></svg>
-              </button>
-              <button
-                v-if="row.item.url"
-                type="button"
-                class="zt-open-btn"
-                :title="row.item.type === 'bug' ? '在浏览器打开对应缺陷页面' : '在浏览器打开对应任务页面'"
-                @click.stop="openExternalUrl(row.item.url!)"
-              >
-                <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 3h7.5v7.5"/><path d="M13 3L3 13"/></svg>
-              </button>
-              <button
-                v-if="canFixBug && row.pendingBugs.length > 0"
-                type="button"
-                class="zt-fix-bug-btn is-mini"
-                :disabled="Boolean(fixingBugKey)"
-                :title="getFixBugTooltip(row.pendingBugs)"
-                @click.stop="handleFixBugClick(row.item, row.pendingBugs, $event)"
-              >
-                <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M5.5 5.5A2.5 2.5 0 0 1 10.5 5.5v4a2.5 2.5 0 0 1-5 0v-4z" />
-                  <path d="M6.3 3.2L5 1.8M9.7 3.2L11 1.8M2.5 6.5h3M10.5 6.5h3M2.5 9.5h3M10.5 9.5h3" />
-                </svg>
-                <span>Bug</span>
-                <span v-if="row.pendingBugs.length > 1" class="zt-bug-count">{{ row.pendingBugs.length }}</span>
-              </button>
-            </div>
+        <template v-if="boundTaskRows.length > 0">
+          <div v-if="hasMixedBoundTypes" class="zt-multi-group-label is-task">
+            <span class="zt-multi-group-dot"></span>
+            <span>研发任务（{{ boundTaskRows.length }}）</span>
           </div>
-          <div class="zt-multi-item-title" :title="row.item.title || row.displayId">{{ row.item.title || row.displayId }}</div>
-        </div>
+          <div
+            v-for="row in boundTaskRows"
+            :key="row.item.key"
+            class="zt-multi-item"
+          >
+            <div class="zt-multi-item-top">
+              <span class="zt-multi-item-code">{{ row.displayId }}</span>
+              <span v-if="row.item.statusLabel" class="zt-status" :class="`st-${row.item.status || ''}`">{{ row.item.statusLabel }}</span>
+              <span v-if="row.backendShort" class="zt-backend-pill" :data-tip="`对应后端：${row.item.backendName}`">后端:{{ row.backendShort }}</span>
+              <div class="zt-multi-item-actions">
+                <button type="button" class="zt-open-btn" data-tip="查看任务与需求明细" aria-label="查看任务与需求明细" @click.stop="openDetail(row.item)">
+                  <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.8h6.2L13 5.6v8.6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1z"/><path d="M9 1.8v4h4"/><path d="M4.8 9h5.4M4.8 11.8h3.6"/></svg>
+                </button>
+                <button
+                  v-if="row.flowAction === 'start'"
+                  type="button"
+                  class="zt-open-btn is-start"
+                  :data-tip="row.item.status === 'pause' ? '继续任务' : '开始任务'"
+                  :aria-label="row.item.status === 'pause' ? '继续任务' : '开始任务'"
+                  @click.stop="openStartModal(row.item)"
+                >
+                  <svg viewBox="0 0 16 16" width="11" height="11" fill="currentColor"><path d="M3.8 2.4a.9.9 0 0 1 1.4-.75l8.4 5.6a.9.9 0 0 1 0 1.5l-8.4 5.6A.9.9 0 0 1 3.8 13.6V2.4z"/></svg>
+                </button>
+                <button
+                  v-else-if="row.flowAction === 'complete'"
+                  type="button"
+                  class="zt-open-btn is-complete"
+                  data-tip="完成任务"
+                  aria-label="完成任务"
+                  @click.stop="openCompleteModal(row.item)"
+                >
+                  <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 8.4l3.8 3.8 7.8-8.2"/></svg>
+                </button>
+                <button
+                  v-if="row.item.url"
+                  type="button"
+                  class="zt-open-btn"
+                  data-tip="在浏览器打开对应任务页面"
+                  aria-label="在浏览器打开对应任务页面"
+                  @click.stop="openExternalUrl(row.item.url!)"
+                >
+                  <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 3h7.5v7.5"/><path d="M13 3L3 13"/></svg>
+                </button>
+                <button
+                  v-if="SHOW_FIX_BUG_ACTIONS && canFixBug && getUnlistedTaskBugs(row.pendingBugs).length > 0"
+                  type="button"
+                  class="zt-fix-bug-btn is-mini"
+                  :disabled="Boolean(fixingBugKey)"
+                  :data-tip="getFixBugTooltip(getUnlistedTaskBugs(row.pendingBugs))"
+                  @click.stop="handleFixBugClick(row.item, getUnlistedTaskBugs(row.pendingBugs), $event)"
+                >
+                  <svg class="zt-bug-icon" viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M5.5 6.6A2.5 2.5 0 0 1 10.5 6.6v4a2.5 2.5 0 0 1-5 0v-4z" />
+                    <path d="M6.3 4.3L5 2.9M9.7 4.3L11 2.9M2.5 7.6h3M10.5 7.6h3M2.5 10.6h3M10.5 10.6h3" />
+                  </svg>
+                  <span class="zt-fix-bug-label">Bug</span>
+                  <span v-if="getUnlistedTaskBugs(row.pendingBugs).length > 1" class="zt-bug-count">{{ getUnlistedTaskBugs(row.pendingBugs).length }}</span>
+                </button>
+              </div>
+            </div>
+            <div class="zt-multi-item-title" data-tip-overflow :data-tip="row.item.title || row.displayId">{{ row.item.title || row.displayId }}</div>
+          </div>
+        </template>
+
+        <template v-if="boundBugRows.length > 0">
+          <div v-if="hasMixedBoundTypes" class="zt-multi-group-label is-bug">
+            <span class="zt-multi-group-dot"></span>
+            <span>缺陷 / Bug（{{ boundBugRows.length }}）</span>
+          </div>
+          <div
+            v-for="row in boundBugRows"
+            :key="row.item.key"
+            class="zt-multi-item is-bug"
+          >
+            <div class="zt-multi-item-top">
+              <span class="zt-multi-item-code is-bug">{{ row.displayId }}</span>
+              <span v-if="row.item.statusLabel" class="zt-status" :class="`st-${row.item.status || ''}`">{{ row.item.statusLabel }}</span>
+              <span
+                v-if="isReassignedToOther(row.item)"
+                class="zt-reassigned-pill"
+                :data-tip="`已改派给 ${row.item.assigneeName}`"
+              >已转:{{ shortPersonName(row.item.assigneeName) }}</span>
+              <span v-if="row.backendShort" class="zt-backend-pill" :data-tip="`对应后端：${row.item.backendName}`">后端:{{ row.backendShort }}</span>
+              <div class="zt-multi-item-actions">
+                <button type="button" class="zt-open-btn" data-tip="查看缺陷与需求明细" aria-label="查看缺陷与需求明细" @click.stop="openDetail(row.item)">
+                  <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.8h6.2L13 5.6v8.6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1z"/><path d="M9 1.8v4h4"/><path d="M4.8 9h5.4M4.8 11.8h3.6"/></svg>
+                </button>
+                <button
+                  v-if="canReassignBug(row.item)"
+                  type="button"
+                  class="zt-open-btn is-reassign"
+                  data-tip="改派缺陷给其他项目成员"
+                  aria-label="改派缺陷"
+                  @click.stop="openReassignModal(row.item)"
+                >
+                  <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2.4"/><path d="M1.8 13.2c.4-2.1 2-3.4 4.2-3.4s3.8 1.3 4.2 3.4"/><path d="M10.5 6.5h4M12.6 4.4l2 2.1-2 2.1"/></svg>
+                </button>
+                <button
+                  v-if="row.flowAction === 'complete'"
+                  type="button"
+                  class="zt-open-btn is-complete"
+                  :data-tip="isTriageBug(row.item) ? '解决缺陷并指派复测人' : '提交复测并填写解决结论'"
+                  :aria-label="isTriageBug(row.item) ? '解决缺陷' : '提交复测'"
+                  @click.stop="openCompleteModal(row.item)"
+                >
+                  <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 8.4l3.8 3.8 7.8-8.2"/></svg>
+                </button>
+                <button
+                  v-if="row.item.url"
+                  type="button"
+                  class="zt-open-btn"
+                  data-tip="在浏览器打开对应缺陷页面"
+                  aria-label="在浏览器打开对应缺陷页面"
+                  @click.stop="openExternalUrl(row.item.url!)"
+                >
+                  <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 3h7.5v7.5"/><path d="M13 3L3 13"/></svg>
+                </button>
+                <button
+                  v-if="SHOW_FIX_BUG_ACTIONS && canFixBug && row.item.status === 'active' && isAssignedToCurrentUser(row.item)"
+                  type="button"
+                  class="zt-fix-bug-btn is-mini"
+                  :disabled="Boolean(fixingBugKey)"
+                  :data-tip="`使用 AI 修复缺陷 ${row.displayId}（${effectiveIsCurrentWorkspace ? '发至当前对话' : '新建工作树会话'}）`"
+                  @click.stop="runFixBugs(row.item, [bindingItemToRelatedBug(row.item)])"
+                >
+                  <svg class="zt-bug-icon" viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M5.5 6.6A2.5 2.5 0 0 1 10.5 6.6v4a2.5 2.5 0 0 1-5 0v-4z" />
+                    <path d="M6.3 4.3L5 2.9M9.7 4.3L11 2.9M2.5 7.6h3M10.5 7.6h3M2.5 10.6h3M10.5 10.6h3" />
+                  </svg>
+                  <span class="zt-fix-bug-label">修复</span>
+                </button>
+              </div>
+            </div>
+            <div class="zt-multi-item-title" data-tip-overflow :data-tip="row.item.title || row.displayId">{{ row.item.title || row.displayId }}</div>
+          </div>
+        </template>
       </div>
     </div>
   </Teleport>
@@ -543,13 +775,16 @@ onUnmounted(() => {
         <span class="zt-bug-menu-target">{{ effectiveIsCurrentWorkspace ? '发至当前对话' : '新建工作树会话' }}</span>
       </div>
       <div class="zt-bug-menu-list">
-        <button
+        <div
           v-for="bug in activeBugRow.bugs"
           :key="bug.id"
-          type="button"
+          role="button"
+          tabindex="0"
           class="ctx-item zt-bug-menu-item"
-          :title="`${bug.displayId} ${bug.title}${bug.assigneeName ? `（${bug.assigneeName}）` : ''}`"
+          :data-tip="`${bug.displayId} ${bug.title}${bug.assigneeName ? `（${bug.assigneeName}）` : ''} — 点击触发 AI 修复`"
           @click="runFixBugs(activeBugRow.item, [bug])"
+          @keydown.enter.prevent="runFixBugs(activeBugRow.item, [bug])"
+          @keydown.space.prevent="runFixBugs(activeBugRow.item, [bug])"
         >
           <div class="zt-bug-item-top">
             <span class="zt-bug-item-code">{{ bug.displayId }}</span>
@@ -559,9 +794,30 @@ onUnmounted(() => {
             <span v-if="bug.assigneeName" class="zt-bug-item-who" :class="{ 'is-me': isAssignedToSelf(bug) }">
               {{ isAssignedToSelf(bug) ? '我' : shortPersonName(bug.assigneeName) }}
             </span>
+            <div class="zt-bug-item-actions" @click.stop>
+              <button
+                type="button"
+                class="zt-bug-act-btn"
+                data-tip="查看缺陷与需求明细"
+                aria-label="查看缺陷与需求明细"
+                @click.stop="openBugDetail(bug, activeBugRow.item)"
+              >
+                <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.8h6.2L13 5.6v8.6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1z"/><path d="M9 1.8v4h4"/><path d="M4.8 9h5.4M4.8 11.8h3.6"/></svg>
+              </button>
+              <button
+                v-if="bug.url"
+                type="button"
+                class="zt-bug-act-btn"
+                data-tip="在浏览器打开对应缺陷页面"
+                aria-label="在浏览器打开对应缺陷页面"
+                @click.stop="openExternalUrl(bug.url)"
+              >
+                <svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 3h7.5v7.5"/><path d="M13 3L3 13"/></svg>
+              </button>
+            </div>
           </div>
           <div class="zt-bug-item-title">{{ bug.title }}</div>
-        </button>
+        </div>
       </div>
       <div class="zt-bug-menu-foot">
         <button type="button" class="ctx-item primary zt-bug-fix-all" @click="runFixBugs(activeBugRow.item, activeBugRow.bugs)">
@@ -742,19 +998,30 @@ onUnmounted(() => {
 .zt-fix-bug-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
-  height: 22px;
+  height: 20px;
   padding: 0 7px;
   border-radius: 5px;
   font-size: 11px;
   font-weight: 500;
   line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
   flex-shrink: 0;
   border: 1px solid color-mix(in srgb, #f43f5e 42%, transparent);
   background: color-mix(in srgb, #f43f5e 14%, transparent);
   color: color-mix(in srgb, #f43f5e 84%, var(--gb-fg));
   transition: background-color 0.14s var(--gb-ease), border-color 0.14s var(--gb-ease), color 0.14s var(--gb-ease);
+}
+.zt-fix-bug-btn .zt-bug-icon {
+  display: block;
+  flex-shrink: 0;
+}
+.zt-fix-bug-btn .zt-fix-bug-label {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
 }
 .zt-fix-bug-btn:hover:not(:disabled),
 .zt-fix-bug-btn.is-open {
@@ -849,8 +1116,33 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-height: 280px;
+  max-height: 290px;
   overflow-y: auto;
+}
+.zt-multi-group-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 4px 1px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--gb-muted);
+}
+.zt-multi-group-label.is-bug {
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--gb-border);
+  color: color-mix(in srgb, #f43f5e 82%, var(--gb-fg));
+}
+.zt-multi-group-label.is-task {
+  color: color-mix(in srgb, #6366f1 82%, var(--gb-fg));
+}
+.zt-multi-group-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
 }
 .zt-multi-item {
   display: flex;
@@ -931,6 +1223,18 @@ onUnmounted(() => {
   background: rgba(6, 182, 212, 0.14);
   color: color-mix(in srgb, #0891b2 78%, var(--gb-fg));
 }
+.zt-multi-menu .zt-reassigned-pill {
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 999px;
+  line-height: 1.55;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: rgba(240, 160, 32, 0.16);
+  color: color-mix(in srgb, var(--gb-amber) 78%, var(--gb-fg));
+}
 .zt-multi-menu .zt-open-btn {
   display: inline-flex;
   align-items: center;
@@ -962,6 +1266,7 @@ onUnmounted(() => {
 .zt-multi-menu .zt-fix-bug-btn.is-mini {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 3px;
   height: 20px;
   padding: 0 6px;
@@ -969,6 +1274,7 @@ onUnmounted(() => {
   font-size: 10.5px;
   font-weight: 500;
   line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
   flex-shrink: 0;
   border: 1px solid color-mix(in srgb, #f43f5e 42%, transparent);
@@ -1062,7 +1368,6 @@ onUnmounted(() => {
   color: color-mix(in srgb, var(--gb-amber) 76%, var(--gb-fg));
 }
 .zt-bug-item-who {
-  margin-left: auto;
   font-size: 10px;
   padding: 0 5px;
   border-radius: 999px;
@@ -1078,6 +1383,32 @@ onUnmounted(() => {
   background: color-mix(in srgb, #f43f5e 16%, transparent);
   color: color-mix(in srgb, #f43f5e 86%, var(--gb-fg));
   font-weight: 600;
+}
+.zt-bug-item-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.zt-bug-act-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid var(--gb-border);
+  background: color-mix(in srgb, var(--gb-fg) 4%, transparent);
+  color: var(--gb-muted);
+  cursor: pointer;
+  transition: background-color 0.12s var(--gb-ease), border-color 0.12s var(--gb-ease), color 0.12s var(--gb-ease);
+}
+.zt-bug-act-btn:hover {
+  color: var(--gb-fg);
+  border-color: color-mix(in srgb, var(--gb-primary) 52%, transparent);
+  background: color-mix(in srgb, var(--gb-primary) 14%, transparent);
 }
 .zt-bug-item-title {
   font-size: 11.5px;

@@ -72,14 +72,30 @@ function formatTaskDisplayId(it: any): string {
   return it.type === 'bug' ? `Bug #${it.id}` : `#${it.id}`;
 }
 
+function isTriageBug(it: any): boolean {
+  if (!it || it.type !== 'bug') return false;
+  return String(it.rawState || '').trim().toLowerCase() === 'triage' || ['待处理', '待分派'].includes(String(it.statusLabel || '').trim());
+}
+
+function isAssignedToCurrentUser(it: any): boolean {
+  const selfId = String(repoStore.repo?.taskSource?.assigneeId || '').trim();
+  const aid = String(it?.assigneeId || '').trim();
+  if (selfId && aid && aid !== selfId) return false;
+  return true;
+}
+
+function canReassignBug(it: any): boolean {
+  if (!it || it.type !== 'bug') return false;
+  return it.provider === 'devcollab'
+    && String(it.status || '').trim().toLowerCase() === 'active'
+    && isAssignedToCurrentUser(it);
+}
+
 function getTaskFlowAction(it: any): 'start' | 'complete' | '' {
   if (!it || !['devcollab', 'zentao'].includes(it.provider)) return '';
   const st = String(it.status || '').trim().toLowerCase();
   if (it.type === 'bug') {
-    if (st !== 'active') return '';
-    return String(it.rawState || '').trim().toLowerCase() === 'triage' || ['待处理', '待分派'].includes(String(it.statusLabel || '').trim())
-      ? 'start'
-      : 'complete';
+    return st === 'active' && isAssignedToCurrentUser(it) ? 'complete' : '';
   }
   if (st === 'wait' || st === 'pause') return 'start';
   if (st === 'doing') return 'complete';
@@ -325,7 +341,7 @@ async function lookupAndBind(type: 'task' | 'bug'): Promise<void> {
   }
 }
 
-async function quickFlow(it: any, mode: 'start' | 'complete'): Promise<void> {
+async function quickFlow(it: any, mode: 'start' | 'complete' | 'reassign'): Promise<void> {
   if (busy.value) return;
   const ws = repoStore.ztPicker.workspace || repoStore.repo?.repoRoot || repoStore.activeWorkspace;
   if (!ws || !targetBranch.value) return;
@@ -517,24 +533,34 @@ onUnmounted(() => {
               </span>
               <span v-else class="zt-opt-actions" @click.stop>
                 <button
-                  v-if="!isSelectMode && getTaskFlowAction(it) === 'start'"
+                  v-if="!isSelectMode && isCur && getTaskFlowAction(it) === 'start'"
                   type="button"
                   class="zt-open-btn is-start"
                   :disabled="busy"
-                  :data-tip="it.type === 'bug' ? `开始修复：${formatTaskDisplayId(it)}` : it.status === 'pause' ? `继续任务：${formatTaskDisplayId(it)}` : `开始任务：${formatTaskDisplayId(it)}`"
+                  :data-tip="it.status === 'pause' ? `继续任务：${formatTaskDisplayId(it)}` : `开始任务：${formatTaskDisplayId(it)}`"
                   @click="quickFlow(it, 'start')"
                 >
                   <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><polygon points="4 3 13 8 4 13" /></svg>
                 </button>
                 <button
-                  v-else-if="!isSelectMode && getTaskFlowAction(it) === 'complete'"
+                  v-else-if="!isSelectMode && isCur && getTaskFlowAction(it) === 'complete'"
                   type="button"
                   class="zt-open-btn is-complete"
                   :disabled="busy"
-                  :data-tip="it.type === 'bug' ? `提交复测：${formatTaskDisplayId(it)}` : `完成任务：${formatTaskDisplayId(it)}`"
+                  :data-tip="it.type === 'bug' ? `${isTriageBug(it) ? '解决缺陷' : '提交复测'}：${formatTaskDisplayId(it)}` : `完成任务：${formatTaskDisplayId(it)}`"
                   @click="quickFlow(it, 'complete')"
                 >
                   <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 8.5 6.5 12 13 4.5" /></svg>
+                </button>
+                <button
+                  v-if="!isSelectMode && isCur && canReassignBug(it)"
+                  type="button"
+                  class="zt-open-btn"
+                  :disabled="busy"
+                  :data-tip="`改派缺陷：${formatTaskDisplayId(it)}`"
+                  @click="quickFlow(it, 'reassign')"
+                >
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2.4"/><path d="M1.8 13.2c.4-2.1 2-3.4 4.2-3.4s3.8 1.3 4.2 3.4"/><path d="M10.5 6.5h4M12.6 4.4l2 2.1-2 2.1"/></svg>
                 </button>
                 <button
                   type="button"

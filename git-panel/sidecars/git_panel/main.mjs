@@ -4759,22 +4759,33 @@ async function syncDevCollabBoundStoreItems(dcCfg, seedByKey = /* @__PURE__ */ n
   }
   if (!byKey.size) return { changed: false, byKey };
   const latestStore = readLocalZentaoBindingsStore({ bypassCache: true });
+  const selfId = String(dcCfg?.assigneeId || "").trim();
   let changed = false;
   for (const [k, rec] of Object.entries(latestStore.bindings || {})) {
     if (!rec) continue;
     const items = extractBindingItems(rec);
     if (!items.length) continue;
     let recChanged = false;
-    const nextItems = items.map((it) => {
+    const nextItems = [];
+    for (const it of items) {
       const recKey = String(it.key || `dc:${it.type || "task"}:${it.id}`).trim();
       const hit = byKey.get(recKey);
-      if (!hit) return it;
+      if (!hit) {
+        nextItems.push(it);
+        continue;
+      }
       const nextBackend = hit.backendName || it.backendName || "";
       const nextAssigneeId = hit.assigneeId !== void 0 ? String(hit.assigneeId || "") : String(it.assigneeId || "");
       const nextAssigneeName = hit.assigneeName !== void 0 ? String(hit.assigneeName || "") : String(it.assigneeName || "");
+      const nextStatus = String(hit.status || it.status || "").trim().toLowerCase();
+      const isReassignedActiveBug = (it.type === "bug" || hit.type === "bug") && nextStatus === "active" && Boolean(selfId && nextAssigneeId && nextAssigneeId !== selfId);
+      if (isReassignedActiveBug) {
+        recChanged = true;
+        continue;
+      }
       if (nextBackend !== (it.backendName || "") || (hit.title || "") !== (it.title || "") || (hit.status || "") !== (it.status || "") || (hit.statusLabel || "") !== (it.statusLabel || "") || (hit.rawState || "") !== (it.rawState || "") || nextAssigneeId !== (it.assigneeId || "") || nextAssigneeName !== (it.assigneeName || "")) {
         recChanged = true;
-        return {
+        nextItems.push({
           ...it,
           title: hit.title || it.title,
           code: hit.code || it.code,
@@ -4790,16 +4801,21 @@ async function syncDevCollabBoundStoreItems(dcCfg, seedByKey = /* @__PURE__ */ n
           storyTitle: hit.storyTitle || it.storyTitle,
           projectId: hit.projectId || it.projectId,
           url: hit.url || it.url
-        };
+        });
+      } else {
+        nextItems.push(it);
       }
-      return it;
-    });
+    }
     if (recChanged) {
-      latestStore.bindings[k] = {
-        ...rec,
-        ...nextItems[0],
-        items: nextItems
-      };
+      if (nextItems.length > 0) {
+        latestStore.bindings[k] = {
+          ...rec,
+          ...nextItems[0],
+          items: nextItems
+        };
+      } else {
+        delete latestStore.bindings[k];
+      }
       changed = true;
     }
   }
@@ -6125,6 +6141,40 @@ async function saveBranchZentaoBindings({
   }
   return normalizedList;
 }
+function removeReassignedBugLocally(itemId) {
+  const targetId = String(itemId || "").trim();
+  if (!targetId) return;
+  devCollabBoundItemCache.delete(`dc:bug:${targetId}`);
+  invalidateDevCollabReqBugsCache();
+  if (Array.isArray(devCollabLiveCache.items) && devCollabLiveCache.items.length) {
+    devCollabLiveCache.items = devCollabLiveCache.items.filter(
+      (it) => !(String(it.id) === targetId && it.type === "bug")
+    );
+  }
+  const store = readLocalZentaoBindingsStore({ bypassCache: true });
+  let storeChanged = false;
+  for (const [k, rec] of Object.entries(store.bindings || {})) {
+    if (!rec) continue;
+    const items = extractBindingItems(rec);
+    if (!items.length) continue;
+    const nextItems = items.filter((it) => !(String(it.id) === targetId && it.type === "bug"));
+    if (nextItems.length !== items.length) {
+      if (nextItems.length > 0) {
+        store.bindings[k] = {
+          ...rec,
+          ...nextItems[0],
+          items: nextItems
+        };
+      } else {
+        delete store.bindings[k];
+      }
+      storeChanged = true;
+    }
+  }
+  if (storeChanged) {
+    writeLocalZentaoBindingsStore(store);
+  }
+}
 function syncDevCollabItemStateLocally(itemId, isBug, patchedFields) {
   const targetId = String(itemId || "").trim();
   devCollabBoundItemCache.delete(`dc:${isBug ? "bug" : "task"}:${targetId}`);
@@ -6378,6 +6428,266 @@ async function startDevCollabItem(dcCfg, rawItem, rawReason = "", ctx = {}) {
     patchedFields
   };
 }
+var DC_DEFECT_RESOLUTIONS = [
+  { value: "fixed", label: "已修复" },
+  { value: "by_design", label: "设计如此" },
+  { value: "duplicate", label: "重复" },
+  { value: "not_reproducible", label: "无法复现" },
+  { value: "wont_fix", label: "不修复" },
+  { value: "to_requirement", label: "转为需求" },
+  { value: "external_cause", label: "外部原因" }
+];
+var DC_DEFECT_RESOLUTION_SET = new Set(DC_DEFECT_RESOLUTIONS.map((r) => r.value));
+function formatDefectEventActionLabel(ev) {
+  const act = String(ev?.action || "").trim().toLowerCase();
+  const before = String(ev?.snapshot?.before?.state || "").trim().toLowerCase();
+  const after = String(ev?.snapshot?.after?.state || "").trim().toLowerCase();
+  if (act === "defect.created") return "提出缺陷";
+  if (before === "triage" && after === "in_progress") return "开始修复";
+  if (after === "retest" && before !== "retest") return "提交复测";
+  if (before === "retest" && after === "closed") return "复测通过并关闭";
+  if (before === "retest" && after === "in_progress") return "复测不通过，退回修复";
+  if (before === "closed" && (after === "triage" || after === "in_progress")) return "重开缺陷";
+  if (after === "closed") return "关闭缺陷";
+  if (ev?.snapshot?.before?.blocked === false && ev?.snapshot?.after?.blocked === true) return "标记阻塞";
+  if (ev?.snapshot?.before?.blocked === true && ev?.snapshot?.after?.blocked === false) return "取消阻塞";
+  if (ev?.snapshot?.before?.assigneeId !== ev?.snapshot?.after?.assigneeId && ev?.snapshot?.after?.assigneeId) return "改派";
+  return "更新缺陷";
+}
+async function fetchDevCollabDefectRetestMeta(dcCfg, rawItem) {
+  const defectId = String(rawItem?.id || rawItem?.code || "").trim();
+  if (!defectId) return { ok: false, error: "缺少缺陷 ID" };
+  const [dRes, evRes] = await Promise.all([
+    devCollabApiRequest(dcCfg, `/open/v1/defects/${encodeURIComponent(defectId)}`, { timeoutMs: 8e3 }),
+    fetchDevCollabPaged(dcCfg, `/open/v1/defects/${encodeURIComponent(defectId)}/events?limit=50`, { maxPages: 2, timeoutMs: 8e3 }).catch(() => ({ ok: false, items: [] }))
+  ]);
+  if (!dRes.ok || !dRes.data?.id) {
+    return { ok: false, error: dRes.error || "读取缺陷信息失败" };
+  }
+  const defect = dRes.data;
+  const projectId = String(defect.projectId || rawItem?.projectId || "").trim();
+  const peopleRes = projectId ? await fetchDevCollabPaged(dcCfg, `/open/v1/projects/${encodeURIComponent(projectId)}/people`, { maxPages: 4, timeoutMs: 6e3 }).catch(() => ({ ok: false, items: [] })) : { ok: false, items: [] };
+  const allPeople = [];
+  const peopleNameById = /* @__PURE__ */ new Map();
+  const testers = [];
+  if (peopleRes.ok && Array.isArray(peopleRes.items)) {
+    const seen = /* @__PURE__ */ new Set();
+    for (const raw of peopleRes.items) {
+      const id = String(raw?.userId || raw?.id || "").trim();
+      const name = String(raw?.displayName || raw?.name || raw?.username || "").trim();
+      if (!id || !name) continue;
+      if (!peopleNameById.has(id)) peopleNameById.set(id, name);
+      if (seen.has(id)) continue;
+      if (raw?.active === false || raw?.agent === true) continue;
+      seen.add(id);
+      const roles = Array.isArray(raw?.roles) ? raw.roles.map((r) => String(r || "").trim().toLowerCase()) : [];
+      allPeople.push({ id, name, roles, active: true });
+      if (roles.some((r) => r === "tester" || r === "test_lead" || r === "qa")) {
+        testers.push({ id, name, roles });
+      }
+    }
+  }
+  const candidates = testers.length > 0 ? testers : allPeople.map(({ id, name, roles }) => ({ id, name, roles }));
+  const createdById = String(defect.createdBy || "").trim();
+  let defaultAssigneeId = "";
+  if (createdById && candidates.some((c) => c.id === createdById)) {
+    defaultAssigneeId = createdById;
+  } else if (candidates.length > 0) {
+    defaultAssigneeId = candidates[0].id;
+  }
+  const stateLabelOf = (st) => {
+    const key = String(st || "").trim().toLowerCase();
+    if (!key) return "";
+    return DC_DEFECT_STATE_MAP[key]?.label || key;
+  };
+  const rawEvents = evRes.ok && Array.isArray(evRes.items) ? evRes.items : [];
+  const history = rawEvents.map((ev, idx) => {
+    const beforeState = String(ev?.snapshot?.before?.state || "").trim().toLowerCase();
+    const afterState = String(ev?.snapshot?.after?.state || "").trim().toLowerCase();
+    const beforeAid = String(ev?.snapshot?.before?.assigneeId || "").trim();
+    const afterAid = String(ev?.snapshot?.after?.assigneeId || "").trim();
+    const beforeAssigneeName = String(ev?.snapshot?.before?.assigneeName || peopleNameById.get(beforeAid) || "").trim();
+    const afterAssigneeName = String(ev?.snapshot?.after?.assigneeName || peopleNameById.get(afterAid) || "").trim();
+    const assigneeChange = beforeAid && afterAid && beforeAid !== afterAid && (beforeAssigneeName || afterAssigneeName) ? `${beforeAssigneeName || beforeAid.slice(0, 8)} → ${afterAssigneeName || afterAid.slice(0, 8)}` : "";
+    return {
+      id: String(ev?.id || idx),
+      createdAt: String(ev?.createdAt || ""),
+      actorName: String(ev?.actorName || "").trim() || "系统",
+      actionLabel: formatDefectEventActionLabel(ev),
+      beforeState,
+      afterState,
+      beforeStateLabel: beforeState && beforeState !== afterState ? stateLabelOf(beforeState) : "",
+      afterStateLabel: beforeState && beforeState !== afterState ? stateLabelOf(afterState) : "",
+      assigneeChange,
+      reason: String(ev?.reason || "").trim()
+    };
+  }).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  const sortedMembers = allPeople.map(({ id, name, roles }) => ({ id, name, roles })).sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+  return {
+    ok: true,
+    defect: {
+      id: String(defect.id),
+      code: String(defect.code || rawItem?.code || "").trim(),
+      title: String(defect.title || rawItem?.title || "").trim(),
+      projectId,
+      state: String(defect.state || "").trim().toLowerCase(),
+      assigneeId: String(defect.assigneeId || "").trim(),
+      assigneeName: String(defect.assigneeName || peopleNameById.get(String(defect.assigneeId || "").trim()) || "").trim(),
+      createdBy: createdById,
+      createdByName: String(defect.createdByName || "").trim(),
+      resolution: String(defect.resolution || "").trim(),
+      duplicateOf: String(defect.duplicateOf || defect.duplicateOfCode || "").trim()
+    },
+    resolutions: DC_DEFECT_RESOLUTIONS,
+    testers: candidates,
+    members: sortedMembers,
+    defaultAssigneeId,
+    history
+  };
+}
+async function reassignDevCollabDefect(dcCfg, rawItem, { assigneeId, assigneeName = "", reason = "" }, ctx = {}) {
+  const itemId = String(rawItem?.id || "").trim();
+  const nextAssigneeId = String(assigneeId || "").trim();
+  if (!itemId) return { ok: false, error: "缺少缺陷 ID" };
+  if (!nextAssigneeId) return { ok: false, error: "请选择新的指派人" };
+  const dRes = await devCollabApiRequest(dcCfg, `/open/v1/defects/${encodeURIComponent(itemId)}`, { timeoutMs: 8e3 });
+  if (!dRes.ok || !dRes.data?.id) {
+    return { ok: false, code: dRes.code, error: dRes.error || "读取缺陷最新状态失败" };
+  }
+  const defect = dRes.data;
+  const curState = String(defect.state || "").trim().toLowerCase();
+  const lockVersion = Number(defect.lockVersion || 1);
+  const requirementId = String(defect.requirementId || rawItem?.story || "").trim();
+  const prevAssigneeId = String(defect.assigneeId || "").trim();
+  const prevAssigneeName = String(defect.assigneeName || rawItem?.assigneeName || "").trim();
+  const cleanReason = String(reason || "").trim().slice(0, 4e3);
+  const actionBody = {
+    expectedLockVersion: lockVersion,
+    action: "reassign",
+    assigneeId: nextAssigneeId
+  };
+  if (cleanReason) actionBody.reason = cleanReason;
+  const res = await devCollabApiRequest(
+    dcCfg,
+    `/open/v1/defects/${encodeURIComponent(itemId)}/actions`,
+    {
+      method: "POST",
+      body: actionBody,
+      timeoutMs: 1e4
+    }
+  );
+  if (!res.ok) {
+    return { ok: false, code: res.code, error: res.error || "改派缺陷失败" };
+  }
+  const finalRawState = String(res.data?.state || curState || "triage").trim().toLowerCase();
+  const mapped = DC_DEFECT_STATE_MAP[finalRawState] || { status: "active", label: "待处理" };
+  const finalAssigneeName = String(res.data?.assigneeName || assigneeName || "").trim();
+  const patchedFields = {
+    status: mapped.status,
+    statusLabel: mapped.label,
+    rawState: finalRawState,
+    assigneeId: nextAssigneeId,
+    ...finalAssigneeName ? { assigneeName: finalAssigneeName } : {}
+  };
+  const selfId = String(dcCfg?.assigneeId || "").trim();
+  if (selfId && nextAssigneeId !== selfId) {
+    removeReassignedBugLocally(itemId);
+  } else {
+    syncDevCollabItemStateLocally(itemId, true, patchedFields);
+  }
+  devCollabLiveCache.at = 0;
+  devCollabReqBugsCache.clear();
+  const displayId = rawItem?.displayId || rawItem?.code || defect.code || `#${itemId.slice(0, 8)}`;
+  const targetLabel = finalAssigneeName || nextAssigneeId.slice(0, 8);
+  const summary = cleanReason || `将缺陷 ${displayId} 改派给 ${targetLabel}`;
+  const logRes = await writeDevCollabOperationLog(dcCfg, {
+    kind: "note",
+    summary,
+    defectId: itemId,
+    ...requirementId ? { requirementId } : {},
+    detail: {
+      source: "git-panel",
+      action: "reassign",
+      itemType: "bug",
+      code: displayId,
+      ...ctx.branch ? { branch: String(ctx.branch).trim() } : {},
+      ...prevAssigneeId ? { previousAssigneeId: prevAssigneeId } : {},
+      ...prevAssigneeName ? { previousAssigneeName: prevAssigneeName } : {},
+      nextAssigneeId,
+      ...finalAssigneeName ? { nextAssigneeName: finalAssigneeName } : {},
+      state: finalRawState
+    }
+  }).catch((e) => ({ ok: false, error: e?.message || "写入操作日志失败" }));
+  const logSuffix = logRes.ok ? "，已写入操作日志" : "";
+  return {
+    ok: true,
+    message: `已将缺陷 ${displayId} 改派给 ${targetLabel}${logSuffix}`,
+    patchedFields
+  };
+}
+var DEVCOLLAB_UPLOAD_IMAGE_MAX_BYTES = 2 * 1024 * 1024;
+async function uploadDevCollabProjectImage(dcCfg, { projectId, filename, contentBase64 }) {
+  const pid = String(projectId || "").trim();
+  if (!pid) return { ok: false, error: "缺少项目 ID，无法上传图片" };
+  const baseUrl = String(dcCfg?.baseUrl || "").trim().replace(/\/+$/, "");
+  const token = String(dcCfg?.token || "").trim();
+  if (!baseUrl || !token) return { ok: false, error: "尚未配置研发协作平台访问令牌" };
+  const rawB64 = String(contentBase64 || "").trim();
+  if (!rawB64) return { ok: false, error: "图片内容为空" };
+  const dataUriMatch = rawB64.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/i);
+  const b64Payload = dataUriMatch ? dataUriMatch[2] : rawB64;
+  const declaredMime = dataUriMatch ? dataUriMatch[1].toLowerCase() : "";
+  const buf = Buffer.from(b64Payload, "base64");
+  if (!buf.length) return { ok: false, error: "图片解码失败" };
+  if (buf.length > DEVCOLLAB_UPLOAD_IMAGE_MAX_BYTES) {
+    return { ok: false, error: "单张图片不能超过 2MB，请压缩后再上传" };
+  }
+  const detectedMime = detectImageMimeFromBuffer(buf) || declaredMime;
+  if (!["image/png", "image/jpeg", "image/gif", "image/webp"].includes(detectedMime)) {
+    return { ok: false, error: "仅支持 PNG / JPG / GIF / WebP 格式图片" };
+  }
+  const extMap = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/gif": ".gif",
+    "image/webp": ".webp"
+  };
+  const safeName = String(filename || "").trim().replace(/[\\/:*?"<>|\r\n]+/g, "_") || `截图_${Date.now()}${extMap[detectedMime] || ".png"}`;
+  try {
+    const form = new FormData();
+    form.append("file", new Blob([buf], { type: detectedMime }), safeName);
+    const res = await fetch(`${baseUrl}/open/v1/projects/${encodeURIComponent(pid)}/images`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/json"
+      },
+      body: form,
+      signal: AbortSignal.timeout(15e3)
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: String(json?.message || `上传图片失败 (HTTP ${res.status})`) };
+    }
+    const id = String(json?.id || json?.attachmentId || "").trim();
+    const altName = safeName.replace(/\.[^.]+$/, "") || "截图";
+    const markdown = String(json?.markdown || (id ? `![${altName}](attachment:${id})` : "")).trim();
+    if (!markdown) {
+      return { ok: false, error: "上传成功但未返回图片引用" };
+    }
+    const dataUrl = `data:${detectedMime};base64,${buf.toString("base64")}`;
+    if (id) {
+      if (devCollabAttachmentCache.size >= DEVCOLLAB_ATTACHMENT_CACHE_MAX) {
+        const oldestKey = devCollabAttachmentCache.keys().next().value;
+        if (oldestKey) devCollabAttachmentCache.delete(oldestKey);
+      }
+      devCollabAttachmentCache.set(`${baseUrl}|${id}`, { at: Date.now(), dataUrl, mimeType: detectedMime, size: buf.length });
+    }
+    return { ok: true, id, filename: safeName, markdown, dataUrl };
+  } catch (err) {
+    return { ok: false, error: err?.message || "上传图片超时或网络异常" };
+  }
+}
 async function completeDevCollabItem(dcCfg, rawItem, rawReason = "", ctx = {}) {
   const itemId = String(rawItem?.id || "").trim();
   if (!itemId) {
@@ -6430,17 +6740,26 @@ async function completeDevCollabItem(dcCfg, rawItem, rawReason = "", ctx = {}) {
         if (!unblockRes.ok) return { ok: false, code: unblockRes.code, error: unblockRes.error || "解除缺陷阻塞失败" };
         lockVersion = Number(unblockRes.data?.lockVersion || lockVersion + 1);
       }
+      const resolution = DC_DEFECT_RESOLUTION_SET.has(String(ctx.resolution || "").trim()) ? String(ctx.resolution).trim() : "fixed";
+      const retestAssigneeId = String(ctx.assigneeId || "").trim();
+      const duplicateOf = String(ctx.duplicateOf || "").trim();
+      if (resolution === "duplicate" && !duplicateOf) {
+        return { ok: false, error: "解决结论为「重复缺陷」时必须填写重复于目标缺陷编号" };
+      }
+      const retestBody = {
+        expectedLockVersion: lockVersion,
+        action: "submit_retest",
+        resolution,
+        reason: cleanReason
+      };
+      if (retestAssigneeId) retestBody.assigneeId = retestAssigneeId;
+      if (resolution === "duplicate" && duplicateOf) retestBody.duplicateOf = duplicateOf;
       const retestRes = await devCollabApiRequest(
         dcCfg,
         `/open/v1/defects/${encodeURIComponent(itemId)}/actions`,
         {
           method: "POST",
-          body: {
-            expectedLockVersion: lockVersion,
-            action: "submit_retest",
-            resolution: "fixed",
-            reason: cleanReason
-          },
+          body: retestBody,
           timeoutMs: 1e4
         }
       );
@@ -12432,11 +12751,14 @@ function registerZentaoRoutes(app2) {
       for (const it of live.items) {
         if (it?.key) byKey.set(it.key, it);
       }
+      const selfDcAssigneeId = !isZentao ? String(cfg.devcollab?.assigneeId || "").trim() : "";
       for (const bItem of Object.values(freshBindings)) {
         for (const sub of extractBindingItems(bItem)) {
-          if (sub?.key && !byKey.has(sub.key)) {
-            byKey.set(sub.key, { ...sub, scopeTag: "bound" });
+          if (!sub?.key || byKey.has(sub.key)) continue;
+          if (!isZentao && sub.type === "bug" && String(sub.status || "").trim().toLowerCase() === "active" && selfDcAssigneeId && sub.assigneeId && String(sub.assigneeId) !== selfDcAssigneeId) {
+            continue;
           }
+          byKey.set(sub.key, { ...sub, scopeTag: "bound" });
         }
       }
       const items = Array.from(byKey.values()).map((it) => ({
@@ -12538,6 +12860,33 @@ function registerZentaoRoutes(app2) {
       return await fetchDevCollabAttachmentImage(cfg.devcollab, attachmentId);
     } catch (err) {
       return { ok: false, error: err?.message || "拉取附件图片失败" };
+    }
+  }, "POST");
+  app2.api("/api/zentao/defect-retest-meta", async (data) => {
+    try {
+      const cfg = readTaskSourceConfig();
+      if (cfg.provider !== "devcollab" && !cfg.devcollab?.token) {
+        return { ok: false, error: "未配置研发协作平台任务源" };
+      }
+      const rawItem = data?.item || { id: data?.id, code: data?.code, projectId: data?.projectId };
+      return await fetchDevCollabDefectRetestMeta(cfg.devcollab, rawItem);
+    } catch (err) {
+      return { ok: false, error: err?.message || "获取复测表单数据失败" };
+    }
+  }, "POST");
+  app2.api("/api/zentao/upload-image", async (data) => {
+    try {
+      const cfg = readTaskSourceConfig();
+      if (cfg.provider !== "devcollab" && !cfg.devcollab?.token) {
+        return { ok: false, error: "未配置研发协作平台任务源" };
+      }
+      return await uploadDevCollabProjectImage(cfg.devcollab, {
+        projectId: String(data?.projectId || "").trim(),
+        filename: String(data?.filename || "").trim(),
+        contentBase64: String(data?.contentBase64 || "")
+      });
+    } catch (err) {
+      return { ok: false, error: err?.message || "上传图片失败" };
     }
   }, "POST");
   app2.api("/api/zentao/bind", async (data) => {
@@ -12666,6 +13015,44 @@ function registerZentaoRoutes(app2) {
       return { ok: false, error: err?.message || "同步开始任务失败" };
     }
   }, "POST");
+  app2.api("/api/zentao/reassign", async (data) => {
+    try {
+      const cfg = readTaskSourceConfig();
+      if (cfg.provider !== "devcollab" && !cfg.devcollab?.token) {
+        return { ok: false, error: "请先在顶部「任务源」配置研发协作平台" };
+      }
+      const workspace = String(data?.workspace || "").trim();
+      let mainRepoRoot = String(data?.mainRepoRoot || "").trim();
+      if (!mainRepoRoot && workspace) {
+        mainRepoRoot = inferMainRepoFromWorktreePath(workspace) || await resolveRepoRoot(workspace).catch(() => "");
+      }
+      const rawItem = data?.item;
+      if (!rawItem?.id) {
+        return { ok: false, error: "缺少需要改派的缺陷信息" };
+      }
+      const branch = String(data?.branch || "").trim();
+      const res = await reassignDevCollabDefect(
+        cfg.devcollab,
+        rawItem,
+        {
+          assigneeId: String(data?.assigneeId || "").trim(),
+          assigneeName: String(data?.assigneeName || "").trim(),
+          reason: String(data?.reason || "")
+        },
+        { workspace, branch }
+      );
+      if (!res.ok) return res;
+      const updatedItem = { ...rawItem, ...res.patchedFields };
+      return {
+        ok: true,
+        message: res.message,
+        item: updatedItem,
+        bindings: mainRepoRoot ? computeZentaoBindingsForRepo(mainRepoRoot) : void 0
+      };
+    } catch (err) {
+      return { ok: false, error: err?.message || "改派缺陷失败" };
+    }
+  }, "POST");
   app2.api("/api/zentao/complete", async (data) => {
     try {
       const cfg = readTaskSourceConfig();
@@ -12683,7 +13070,13 @@ function registerZentaoRoutes(app2) {
       }
       const branch = String(data?.branch || "").trim();
       const useZentao = rawItem?.provider === "zentao" || cfg.provider === "zentao" && rawItem?.provider !== "devcollab";
-      const res = useZentao ? await completeZentaoItem(cfg.zentao, rawItem, data?.reason || "") : await completeDevCollabItem(cfg.devcollab, rawItem, data?.reason || "", { workspace, branch });
+      const res = useZentao ? await completeZentaoItem(cfg.zentao, rawItem, data?.reason || "") : await completeDevCollabItem(cfg.devcollab, rawItem, data?.reason || "", {
+        workspace,
+        branch,
+        resolution: data?.resolution,
+        assigneeId: data?.assigneeId,
+        duplicateOf: data?.duplicateOf
+      });
       if (!res.ok) return res;
       const updatedItem = { ...rawItem, ...res.patchedFields };
       return {

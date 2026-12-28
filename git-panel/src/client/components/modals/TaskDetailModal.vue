@@ -18,6 +18,17 @@ const detail = ref<any>(null);
 const errorMsg = ref('');
 const attachmentState = ref<Record<string, { status: 'loading' | 'ok' | 'error'; dataUrl?: string; error?: string }>>({});
 const lightboxImg = ref<{ src: string; alt: string } | null>(null);
+const lightboxStageRef = ref<HTMLElement | null>(null);
+const lbScale = ref(1);
+const lbFitScale = ref(1);
+const lbTx = ref(0);
+const lbTy = ref(0);
+const lbNatural = ref({ w: 0, h: 0 });
+const lbDragging = ref(false);
+let lbDragStart = { x: 0, y: 0, tx: 0, ty: 0 };
+
+const LB_MIN_SCALE = 0.1;
+const LB_MAX_SCALE = 6;
 
 let loadSeq = 0;
 
@@ -136,12 +147,132 @@ function resolveSegmentImgSrc(seg: RichSegment): string {
   return st?.status === 'ok' && st.dataUrl ? st.dataUrl : '';
 }
 
+function clampLbScale(s: number): number {
+  return Math.min(LB_MAX_SCALE, Math.max(LB_MIN_SCALE, s));
+}
+
+function resetLightboxTransform(mode: 'fit' | 'actual' | 'auto' = 'fit'): void {
+  const stage = lightboxStageRef.value;
+  const { w: natW, h: natH } = lbNatural.value;
+  if (!stage || !natW || !natH) {
+    lbScale.value = 1;
+    lbFitScale.value = 1;
+    lbTx.value = 0;
+    lbTy.value = 0;
+    return;
+  }
+  const pad = 24;
+  const sw = Math.max(120, stage.clientWidth - pad);
+  const sh = Math.max(120, stage.clientHeight - pad);
+  const fit = clampLbScale(Math.min(1, sw / natW, sh / natH));
+  lbFitScale.value = fit;
+
+  if (mode === 'actual') {
+    lbScale.value = 1;
+    lbTx.value = 0;
+    lbTy.value = natH > sh ? Math.round((natH - sh) / 2) : 0;
+    return;
+  }
+  if (mode === 'auto' && natH > natW * 1.8 && fit < 0.55) {
+    // 超长截图（如 PRD 长图）打开时按适应宽度清晰展示，顶部对齐便于直接阅读
+    const widthScale = clampLbScale(Math.min(1, sw / natW));
+    lbScale.value = widthScale;
+    lbTx.value = 0;
+    const scaledH = natH * widthScale;
+    lbTy.value = scaledH > sh ? Math.round((scaledH - sh) / 2) : 0;
+    return;
+  }
+  lbScale.value = fit;
+  lbTx.value = 0;
+  lbTy.value = 0;
+}
+
+function onLightboxImgLoad(e: Event): void {
+  const img = e.target as HTMLImageElement | null;
+  if (!img || !img.naturalWidth || !img.naturalHeight) return;
+  lbNatural.value = { w: img.naturalWidth, h: img.naturalHeight };
+  resetLightboxTransform('auto');
+}
+
+function zoomLightboxAt(nextScaleRaw: number, clientX?: number, clientY?: number): void {
+  const oldScale = lbScale.value || 1;
+  const nextScale = clampLbScale(nextScaleRaw);
+  if (Math.abs(nextScale - oldScale) < 0.001) return;
+  const stage = lightboxStageRef.value;
+  if (stage && clientX !== undefined && clientY !== undefined) {
+    const rect = stage.getBoundingClientRect();
+    const mx = clientX - (rect.left + rect.width / 2);
+    const my = clientY - (rect.top + rect.height / 2);
+    const ratio = nextScale / oldScale;
+    lbTx.value = mx - (mx - lbTx.value) * ratio;
+    lbTy.value = my - (my - lbTy.value) * ratio;
+  } else {
+    const ratio = nextScale / oldScale;
+    lbTx.value *= ratio;
+    lbTy.value *= ratio;
+  }
+  lbScale.value = nextScale;
+}
+
+function stepLightboxZoom(factor: number): void {
+  zoomLightboxAt(lbScale.value * factor);
+}
+
+function onLightboxWheel(e: WheelEvent): void {
+  if (!lightboxImg.value) return;
+  // 兼容 macOS 触控板细粒度 deltaY 与 Windows 鼠标离散滚轮
+  const delta = e.deltaMode === 1 ? e.deltaY * 18 : e.deltaY;
+  const clamped = Math.max(-160, Math.min(160, delta));
+  const factor = Math.exp(-clamped * 0.0028);
+  zoomLightboxAt(lbScale.value * factor, e.clientX, e.clientY);
+}
+
+function onLightboxPointerDown(e: PointerEvent): void {
+  if (e.button !== 0 || !lightboxImg.value) return;
+  e.preventDefault();
+  lbDragging.value = true;
+  lbDragStart = { x: e.clientX, y: e.clientY, tx: lbTx.value, ty: lbTy.value };
+  window.addEventListener('pointermove', onLightboxPointerMove);
+  window.addEventListener('pointerup', onLightboxPointerUp);
+  window.addEventListener('pointercancel', onLightboxPointerUp);
+}
+
+function onLightboxPointerMove(e: PointerEvent): void {
+  if (!lbDragging.value) return;
+  lbTx.value = lbDragStart.tx + (e.clientX - lbDragStart.x);
+  lbTy.value = lbDragStart.ty + (e.clientY - lbDragStart.y);
+}
+
+function onLightboxPointerUp(): void {
+  if (!lbDragging.value) return;
+  lbDragging.value = false;
+  window.removeEventListener('pointermove', onLightboxPointerMove);
+  window.removeEventListener('pointerup', onLightboxPointerUp);
+  window.removeEventListener('pointercancel', onLightboxPointerUp);
+}
+
+function onLightboxDblClick(e: MouseEvent): void {
+  const fit = lbFitScale.value || 1;
+  if (Math.abs(lbScale.value - fit) < 0.06) {
+    const target = Math.max(1, Math.min(2.5, fit * 2.2));
+    zoomLightboxAt(target, e.clientX, e.clientY);
+  } else {
+    resetLightboxTransform('fit');
+  }
+}
+
 function openLightbox(src: string, alt: string): void {
   if (!src) return;
+  lbNatural.value = { w: 0, h: 0 };
+  lbScale.value = 1;
+  lbFitScale.value = 1;
+  lbTx.value = 0;
+  lbTy.value = 0;
   lightboxImg.value = { src, alt };
 }
 
 function closeLightbox(): void {
+  onLightboxPointerUp();
   lightboxImg.value = null;
 }
 
@@ -199,15 +330,41 @@ watch(
 );
 
 function close(): void {
-  lightboxImg.value = null;
+  closeLightbox();
   repoStore.taskDetailItem = null;
 }
 
 function onKeydown(e: KeyboardEvent): void {
-  if (lightboxImg.value && e.key === 'Escape') {
-    e.stopPropagation();
-    closeLightbox();
-    return;
+  if (lightboxImg.value) {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      closeLightbox();
+      return;
+    }
+    if (e.key === '+' || e.key === '=') {
+      e.preventDefault();
+      e.stopPropagation();
+      stepLightboxZoom(1.25);
+      return;
+    }
+    if (e.key === '-' || e.key === '_') {
+      e.preventDefault();
+      e.stopPropagation();
+      stepLightboxZoom(0.8);
+      return;
+    }
+    if (e.key === '0') {
+      e.preventDefault();
+      e.stopPropagation();
+      resetLightboxTransform('fit');
+      return;
+    }
+    if (e.key === '1') {
+      e.preventDefault();
+      e.stopPropagation();
+      resetLightboxTransform('actual');
+      return;
+    }
   }
   if (repoStore.taskDetailItem && e.key === 'Escape') {
     e.stopPropagation();
@@ -220,6 +377,7 @@ onMounted(() => {
 });
 onUnmounted(() => {
   loadSeq += 1;
+  onLightboxPointerUp();
   window.removeEventListener('keydown', onKeydown);
 });
 
@@ -257,6 +415,38 @@ function displayCode(): string {
   return d.displayId || d.code || (d.id ? String(d.id).slice(0, 8) : '');
 }
 
+function canReassignCurrent(): boolean {
+  const d = displayItem();
+  if (d.type !== 'bug' || d.provider === 'zentao') return false;
+  if (String(d.status || '').trim().toLowerCase() !== 'active') return false;
+  const selfId = String(repoStore.repo?.taskSource?.assigneeId || '').trim();
+  const aid = String(d.assigneeId || repoStore.taskDetailItem?.assigneeId || '').trim();
+  if (selfId && aid && aid !== selfId) return false;
+  return true;
+}
+
+function openReassignFromDetail(): void {
+  const targetItem = repoStore.taskDetailItem;
+  if (!targetItem) return;
+  const merged = {
+    ...targetItem,
+    ...(detail.value ? {
+      title: detail.value.title || targetItem.title,
+      code: detail.value.code || targetItem.code,
+      displayId: detail.value.displayId || targetItem.displayId,
+      projectId: detail.value.projectId || targetItem.projectId,
+      assigneeName: detail.value.assigneeName || targetItem.assigneeName,
+    } : {}),
+  };
+  close();
+  repoStore.taskCompleteTarget = {
+    branch: repoStore.repo?.currentBranch || '',
+    workspace: repoStore.repo?.repoRoot || repoStore.activeWorkspace,
+    item: merged,
+    mode: 'reassign',
+  };
+}
+
 function externalUrl(): string {
   const d = displayItem();
   return d.url || d.baseUrl || '';
@@ -282,6 +472,15 @@ function externalUrl(): string {
             <span v-if="displayItem().severity" class="td-meta-chip">{{ displayItem().severity }}</span>
           </div>
           <div class="td-head-actions">
+            <button
+              v-if="canReassignCurrent()"
+              type="button"
+              class="btn btn-xs"
+              data-tip="将此缺陷改派给其他项目成员"
+              @click="openReassignFromDetail"
+            >
+              改派
+            </button>
             <button
               type="button"
               class="btn btn-xs"
@@ -589,9 +788,39 @@ function externalUrl(): string {
         <div class="td-lightbox-inner">
           <div class="td-lightbox-bar">
             <span class="td-lightbox-title">{{ lightboxImg.alt }}</span>
-            <button type="button" class="btn btn-xs" @click="closeLightbox">关闭 (Esc)</button>
+            <div class="td-lightbox-tools">
+              <button type="button" class="btn btn-xs" :disabled="lbScale <= LB_MIN_SCALE + 0.001" data-tip="缩小 (-)" @click="stepLightboxZoom(0.8)">−</button>
+              <button type="button" class="btn btn-xs td-lb-pct" data-tip="点击恢复适应窗口 (0)" @click="resetLightboxTransform('fit')">
+                {{ Math.round(lbScale * 100) }}%
+              </button>
+              <button type="button" class="btn btn-xs" :disabled="lbScale >= LB_MAX_SCALE - 0.001" data-tip="放大 (+)" @click="stepLightboxZoom(1.25)">+</button>
+              <button type="button" class="btn btn-xs" data-tip="原始尺寸 1:1 (1)" @click="resetLightboxTransform('actual')">1:1</button>
+              <button type="button" class="btn btn-xs" data-tip="适应窗口 (0)" @click="resetLightboxTransform('fit')">适应</button>
+              <button type="button" class="btn btn-xs" @click="closeLightbox">关闭 (Esc)</button>
+            </div>
           </div>
-          <img class="td-lightbox-img" :src="lightboxImg.src" :alt="lightboxImg.alt" />
+          <div
+            ref="lightboxStageRef"
+            class="td-lightbox-stage"
+            :class="{ 'is-dragging': lbDragging }"
+            @wheel.prevent="onLightboxWheel"
+            @pointerdown="onLightboxPointerDown"
+            @dblclick="onLightboxDblClick"
+          >
+            <img
+              class="td-lightbox-img"
+              :src="lightboxImg.src"
+              :alt="lightboxImg.alt"
+              draggable="false"
+              :style="lbNatural.w ? {
+                width: `${lbNatural.w}px`,
+                height: `${lbNatural.h}px`,
+                transform: `translate3d(${lbTx}px, ${lbTy}px, 0) scale(${lbScale})`,
+              } : undefined"
+              @load="onLightboxImgLoad"
+            />
+          </div>
+          <div class="td-lightbox-hint">滚轮缩放 · 按住拖拽平移 · 双击放大/还原 · +/- 缩放 · 1 原始大小 · 0 适应窗口</div>
         </div>
       </div>
     </div>
@@ -849,15 +1078,15 @@ function externalUrl(): string {
   position: fixed;
   inset: 0;
   z-index: 10030;
-  background: rgba(0, 0, 0, 0.78);
+  background: rgba(0, 0, 0, 0.8);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 18px;
+  padding: 16px;
 }
 .td-lightbox-inner {
-  max-width: min(92vw, 1100px);
-  max-height: 90vh;
+  width: min(94vw, 1240px);
+  height: 90vh;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -865,13 +1094,14 @@ function externalUrl(): string {
   border: 1px solid var(--gb-border);
   border-radius: 10px;
   padding: 10px;
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.48);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.52);
 }
 .td-lightbox-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  flex-shrink: 0;
 }
 .td-lightbox-title {
   font-size: 12px;
@@ -880,13 +1110,55 @@ function externalUrl(): string {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+.td-lightbox-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.td-lb-pct {
+  min-width: 48px;
+  font-family: var(--gb-font-mono);
+  font-variant-numeric: tabular-nums;
+  justify-content: center;
+}
+.td-lightbox-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  border: 1px solid var(--gb-border);
+  background: color-mix(in srgb, #000 32%, var(--gb-card));
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+.td-lightbox-stage.is-dragging {
+  cursor: grabbing;
 }
 .td-lightbox-img {
   display: block;
-  max-width: 100%;
-  max-height: calc(90vh - 64px);
-  object-fit: contain;
-  border-radius: 6px;
+  flex-shrink: 0;
+  max-width: none;
+  max-height: none;
+  transform-origin: center center;
+  will-change: transform;
+  pointer-events: none;
+  user-select: none;
+  border-radius: 4px;
+}
+.td-lightbox-hint {
+  flex-shrink: 0;
+  text-align: center;
+  font-size: 10.5px;
+  color: var(--gb-muted);
 }
 .td-children {
   display: flex;

@@ -8,6 +8,7 @@ import {
   computeZentaoBindingsForRepo,
   extractBindingItems,
   fetchDevCollabAttachmentImage,
+  fetchDevCollabDefectRetestMeta,
   fetchDevCollabDetailForNewSession,
   fetchDevCollabItems,
   fetchZentaoDetailForNewSession,
@@ -20,11 +21,13 @@ import {
   normalizeZtItem,
   readLocalZentaoBindingsStore,
   readTaskSourceConfig,
+  reassignDevCollabDefect,
   startDevCollabItem,
   startZentaoItem,
   syncDevCollabMcpConfig,
   testDevCollabConnection,
   testZentaoConnection,
+  uploadDevCollabProjectImage,
   writeLocalZentaoBindingsStore,
   writeTaskSourceConfig,
   ztBindingKey,
@@ -210,11 +213,22 @@ app.api('/api/zentao/tasks', async (data) => {
     for (const it of live.items) {
       if (it?.key) byKey.set(it.key, it);
     }
+    const selfDcAssigneeId = !isZentao ? String(cfg.devcollab?.assigneeId || '').trim() : '';
     for (const bItem of Object.values(freshBindings)) {
       for (const sub of extractBindingItems(bItem)) {
-        if (sub?.key && !byKey.has(sub.key)) {
-          byKey.set(sub.key, { ...sub, scopeTag: 'bound' });
+        if (!sub?.key || byKey.has(sub.key)) continue;
+        // 已改派给他人的未解决缺陷不再合并回当前用户的列表
+        if (
+          !isZentao
+          && sub.type === 'bug'
+          && String(sub.status || '').trim().toLowerCase() === 'active'
+          && selfDcAssigneeId
+          && sub.assigneeId
+          && String(sub.assigneeId) !== selfDcAssigneeId
+        ) {
+          continue;
         }
+        byKey.set(sub.key, { ...sub, scopeTag: 'bound' });
       }
     }
     const items = Array.from(byKey.values())
@@ -325,6 +339,35 @@ app.api('/api/zentao/attachment', async (data) => {
     return await fetchDevCollabAttachmentImage(cfg.devcollab, attachmentId);
   } catch (err: any) {
     return { ok: false, error: err?.message || '拉取附件图片失败' };
+  }
+}, 'POST');
+
+app.api('/api/zentao/defect-retest-meta', async (data) => {
+  try {
+    const cfg = readTaskSourceConfig();
+    if (cfg.provider !== 'devcollab' && !cfg.devcollab?.token) {
+      return { ok: false, error: '未配置研发协作平台任务源' };
+    }
+    const rawItem = data?.item || { id: data?.id, code: data?.code, projectId: data?.projectId };
+    return await fetchDevCollabDefectRetestMeta(cfg.devcollab, rawItem);
+  } catch (err: any) {
+    return { ok: false, error: err?.message || '获取复测表单数据失败' };
+  }
+}, 'POST');
+
+app.api('/api/zentao/upload-image', async (data) => {
+  try {
+    const cfg = readTaskSourceConfig();
+    if (cfg.provider !== 'devcollab' && !cfg.devcollab?.token) {
+      return { ok: false, error: '未配置研发协作平台任务源' };
+    }
+    return await uploadDevCollabProjectImage(cfg.devcollab, {
+      projectId: String(data?.projectId || '').trim(),
+      filename: String(data?.filename || '').trim(),
+      contentBase64: String(data?.contentBase64 || ''),
+    });
+  } catch (err: any) {
+    return { ok: false, error: err?.message || '上传图片失败' };
   }
 }, 'POST');
 
@@ -471,6 +514,45 @@ app.api('/api/zentao/start', async (data) => {
   }
 }, 'POST');
 
+app.api('/api/zentao/reassign', async (data) => {
+  try {
+    const cfg = readTaskSourceConfig();
+    if (cfg.provider !== 'devcollab' && !cfg.devcollab?.token) {
+      return { ok: false, error: '请先在顶部「任务源」配置研发协作平台' };
+    }
+    const workspace = String(data?.workspace || '').trim();
+    let mainRepoRoot = String(data?.mainRepoRoot || '').trim();
+    if (!mainRepoRoot && workspace) {
+      mainRepoRoot = inferMainRepoFromWorktreePath(workspace) || await resolveRepoRoot(workspace).catch(() => '');
+    }
+    const rawItem = data?.item;
+    if (!rawItem?.id) {
+      return { ok: false, error: '缺少需要改派的缺陷信息' };
+    }
+    const branch = String(data?.branch || '').trim();
+    const res = await reassignDevCollabDefect(
+      cfg.devcollab,
+      rawItem,
+      {
+        assigneeId: String(data?.assigneeId || '').trim(),
+        assigneeName: String(data?.assigneeName || '').trim(),
+        reason: String(data?.reason || ''),
+      },
+      { workspace, branch },
+    );
+    if (!res.ok) return res;
+    const updatedItem = { ...rawItem, ...res.patchedFields };
+    return {
+      ok: true,
+      message: res.message,
+      item: updatedItem,
+      bindings: mainRepoRoot ? computeZentaoBindingsForRepo(mainRepoRoot) : undefined,
+    };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || '改派缺陷失败' };
+  }
+}, 'POST');
+
 app.api('/api/zentao/complete', async (data) => {
   try {
     const cfg = readTaskSourceConfig();
@@ -490,7 +572,13 @@ app.api('/api/zentao/complete', async (data) => {
     const useZentao = rawItem?.provider === 'zentao' || (cfg.provider === 'zentao' && rawItem?.provider !== 'devcollab');
     const res = useZentao
       ? await completeZentaoItem(cfg.zentao, rawItem, data?.reason || '')
-      : await completeDevCollabItem(cfg.devcollab, rawItem, data?.reason || '', { workspace, branch });
+      : await completeDevCollabItem(cfg.devcollab, rawItem, data?.reason || '', {
+          workspace,
+          branch,
+          resolution: data?.resolution,
+          assigneeId: data?.assigneeId,
+          duplicateOf: data?.duplicateOf,
+        });
     if (!res.ok) return res;
 
     const updatedItem = { ...rawItem, ...res.patchedFields };

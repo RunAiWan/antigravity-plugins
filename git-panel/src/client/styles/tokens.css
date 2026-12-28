@@ -498,9 +498,9 @@ select option {
 /* 自定义下拉弹层（全局接管裸 select） */
 .gb-cselect-pop {
   position: fixed;
-  z-index: 9999;
+  z-index: 10060;
   min-width: 150px;
-  max-width: min(340px, calc(100vw - 16px));
+  max-width: min(360px, calc(100vw - 16px));
   background: color-mix(in srgb, var(--gb-bg) 96%, var(--gb-fg));
   color: var(--gb-fg);
   border: 1px solid color-mix(in srgb, var(--gb-fg) 16%, transparent);
