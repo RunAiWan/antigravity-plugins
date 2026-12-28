@@ -1626,8 +1626,68 @@ export function buildDevCollabDetailView({ isBug, binding, taskDetail, defectDet
   };
 }
 
+export function classifyDocUrlLabel(url: string): string {
+  const s = String(url || '').toLowerCase();
+  if (/feishu\.cn|larkoffice\.com/.test(s)) return '飞书文档';
+  if (/apifox\.(cn|com)/.test(s)) return 'Apifox 接口';
+  if (/lanhuapp\.com/.test(s)) return '蓝湖设计图';
+  if (/codesign\.qq\.com/.test(s)) return 'CodeDesign 原型';
+  if (/docs\.qq\.com|doc\.weixin\.qq\.com/.test(s)) return '腾讯/企微文档';
+  if (/figma\.com/.test(s)) return 'Figma 设计图';
+  if (/modao\.cc|mastergo\.com|js\.design/.test(s)) return '原型/设计图';
+  if (/notion\.(so|site)/.test(s)) return 'Notion 文档';
+  if (/yuque\.com/.test(s)) return '语雀文档';
+  if (/zentao/.test(s)) return '禅道需求';
+  return '补充文档链接';
+}
+
+function formatExtraPlanContextLines(extraContext = '', extraDocs: any[] = []): string[] {
+  const clean = String(extraContext || '').trim().slice(0, 12000);
+  const docs = (Array.isArray(extraDocs) ? extraDocs : [])
+    .filter((d) => d && typeof d === 'object' && (d.content || d.path))
+    .slice(0, 8);
+  if (!clean && !docs.length) return [];
+  const out: string[] = [
+    '',
+    '### 补充需求文档与说明（创建工作树时手动补充）',
+  ];
+  if (clean) {
+    out.push(clean);
+  }
+  const extraLinks = clean ? extractUrlsFromText(clean) : [];
+  if (extraLinks.length) {
+    out.push('', '#### 补充文档链接（请优先阅读）');
+    extraLinks.forEach((lk, i) => {
+      out.push(`${i + 1}. **[${classifyDocUrlLabel(lk.url)}]** ${lk.url}`);
+    });
+  }
+  if (docs.length) {
+    let remainingBudget = 48000;
+    out.push('', '#### 补充文档附件（请优先阅读）');
+    docs.forEach((doc, idx) => {
+      const name = String(doc.name || `附件${idx + 1}`).trim();
+      const rawContent = String(doc.content || '');
+      const localPath = String(doc.path || '').trim();
+      if (rawContent && remainingBudget > 0) {
+        const take = Math.min(24000, remainingBudget);
+        const body = rawContent.slice(0, take);
+        const isCut = rawContent.length > take || Boolean(doc.truncated);
+        remainingBudget -= body.length;
+        out.push(
+          '',
+          `##### ${idx + 1}. ${name}${localPath ? `（\`${localPath}\`）` : ''}`,
+          body + (isCut ? '\n\n...（附件内容较长已截断）' : ''),
+        );
+      } else if (localPath) {
+        out.push(`${idx + 1}. **${name}**：本地路径 \`${localPath}\`（请使用文件读取工具查看内容）`);
+      }
+    });
+  }
+  return out;
+}
+
 export function buildDevCollabSessionIntroPrompt(fetched) {
-  const { branch, worktreePath } = fetched;
+  const { branch, worktreePath, extraContext = '', extraDocs = [] } = fetched;
   const view = buildDevCollabDetailView(fetched);
   const isBug = view.type === 'bug';
   const typeLabel = isBug ? '缺陷' : '任务';
@@ -1705,6 +1765,11 @@ export function buildDevCollabSessionIntroPrompt(fetched) {
     view.links.forEach((lk, i) => lines.push(`${i + 1}. **[${lk.label}]** ${lk.url}`));
   }
 
+  const extraLines = formatExtraPlanContextLines(extraContext, extraDocs);
+  if (extraLines.length) {
+    lines.push(...extraLines);
+  }
+
   if (getDevCollabMcpStatus(view.baseUrl).configured) {
     lines.push(
       '',
@@ -1741,7 +1806,14 @@ export function buildDevCollabSessionIntroPrompt(fetched) {
   };
 }
 
-export async function resolveZentaoPromptForBranch(mainRepoRoot, branchName, worktreePath, taskKey = '') {
+export async function resolveZentaoPromptForBranch(
+  mainRepoRoot,
+  branchName,
+  worktreePath,
+  taskKey = '',
+  extraContext = '',
+  extraDocs: any[] = [],
+) {
   if (!mainRepoRoot || !branchName) return null;
   if (!getTaskSourceSummary().available) return null;
   const bindings = computeZentaoBindingsForRepo(mainRepoRoot);
@@ -1772,7 +1844,7 @@ export async function resolveZentaoPromptForBranch(mainRepoRoot, branchName, wor
 
   if (!fetchedList.length) return null;
   if (fetchedList.length === 1) {
-    return buildDevCollabSessionIntroPrompt({ ...fetchedList[0], branch: branchName, worktreePath });
+    return buildDevCollabSessionIntroPrompt({ ...fetchedList[0], branch: branchName, worktreePath, extraContext, extraDocs });
   }
 
   const builtParts = fetchedList.map((f) => buildDevCollabSessionIntroPrompt({ ...f, branch: branchName, worktreePath }));
@@ -1786,12 +1858,47 @@ export async function resolveZentaoPromptForBranch(mainRepoRoot, branchName, wor
     combinedLines.push(part.prompt);
     combinedLines.push('');
   });
+  const extraLines = formatExtraPlanContextLines(extraContext, extraDocs);
+  if (extraLines.length) {
+    combinedLines.push(...extraLines);
+  }
   const firstCode = codes[0] || builtParts[0].title;
   return {
     title: `${firstCode} 等 ${builtParts.length} 个任务`,
     prompt: combinedLines.join('\n'),
     item: builtParts[0].item,
   };
+}
+
+export async function saveBranchZentaoBindings({
+  mainRepoRoot,
+  branch,
+  worktreePath = '',
+  items = [],
+}: {
+  mainRepoRoot: string;
+  branch: string;
+  worktreePath?: string;
+  items: any[];
+}) {
+  const cleanBranch = String(branch || '').trim();
+  const rawList = Array.isArray(items) ? items.filter((x) => x && typeof x === 'object') : [];
+  if (!mainRepoRoot || !cleanBranch || !rawList.length) return [];
+  const cfg = readTaskSourceConfig();
+  const baseUrl = cfg.provider === 'zentao' ? cfg.zentao.baseUrl : cfg.devcollab.baseUrl;
+  const normalizedList = rawList
+    .map((it) => normalizeZtItem({ ...it, provider: it.provider || cfg.provider }, it.type || 'task', baseUrl))
+    .filter(Boolean);
+  if (!normalizedList.length) return [];
+  const store = readLocalZentaoBindingsStore();
+  const bKey = ztBindingKey(mainRepoRoot, cleanBranch);
+  const stored = buildStoredBindingRecord(normalizedList, cleanBranch, worktreePath);
+  if (stored) {
+    store.bindings[bKey] = stored;
+    delete store.unbound[bKey];
+    writeLocalZentaoBindingsStore(store);
+  }
+  return normalizedList;
 }
 
 export async function saveBranchZentaoBinding({ mainRepoRoot, branch, worktreePath = '', item, mode = 'replace' }: { mainRepoRoot: string; branch: string; worktreePath?: string; item: any; mode?: 'replace' | 'add' }) {

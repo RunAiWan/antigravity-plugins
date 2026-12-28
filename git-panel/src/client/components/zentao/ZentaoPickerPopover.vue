@@ -16,11 +16,14 @@ const busyTarget = ref('');
 const items = ref<any[]>([]);
 const warning = ref('');
 const finishedMeta = ref<{ loadedPages?: number; pageTotal?: number; total?: number; hasMore?: boolean } | null>(null);
+const initialBoundKeys = ref<Set<string>>(new Set());
 const posStyle = ref<Record<string, string>>({});
 
 const busy = computed(() => Boolean(busyTarget.value));
 const targetBranch = computed(() => repoStore.ztPicker.branch);
 const isSelectMode = computed(() => Boolean(repoStore.ztPicker.onSelect));
+const isMultiSelectMode = computed(() => Boolean(repoStore.ztPicker.onSelect && repoStore.ztPicker.multiSelect));
+const showCheckboxes = computed(() => !isSelectMode.value || isMultiSelectMode.value);
 const currentBinding = computed(() =>
   targetBranch.value ? repoStore.repo?.zentaoBindings?.[targetBranch.value] || null : null,
 );
@@ -30,7 +33,15 @@ const currentBoundItems = computed<any[]>(() => {
   if (Array.isArray(b.items) && b.items.length) return b.items;
   return [b];
 });
-const currentBoundKeySet = computed(() => new Set(currentBoundItems.value.map((x) => String(x.key || ''))));
+const currentBoundKeySet = computed(() => {
+  if (isMultiSelectMode.value) {
+    return new Set(repoStore.ztPicker.selectedKeys.map((k) => String(k || '')));
+  }
+  return new Set(currentBoundItems.value.map((x) => String(x.key || '')));
+});
+const selectedCount = computed(() =>
+  isMultiSelectMode.value ? repoStore.ztPicker.selectedKeys.length : currentBoundItems.value.length,
+);
 const selfAssigneeId = computed(() => repoStore.repo?.taskSource?.assigneeId || '');
 
 const branchNumbers = computed(() => {
@@ -100,23 +111,28 @@ const filteredRows = computed(() => {
   const q = query.value.trim().toLowerCase();
   const branchLower = String(targetBranch.value || '').toLowerCase();
   const curKeys = currentBoundKeySet.value;
+  const initKeys = initialBoundKeys.value;
   const nums = branchNumbers.value;
 
   return items.value
     .filter((it) => matchScope(it, scope.value) && matchQuery(it, q))
     .map((it) => {
-      const isCur = Boolean(it.key && curKeys.has(String(it.key)));
+      const keyStr = String(it.key || '');
+      const isCur = Boolean(keyStr && curKeys.has(keyStr));
+      const wasInitialCur = Boolean(keyStr && initKeys.has(keyStr));
       const codeMatch = Boolean(
         (it.code && branchLower.includes(String(it.code).toLowerCase()))
         || (it.storyCode && branchLower.includes(String(it.storyCode).toLowerCase())),
       );
       const numMatch = nums.has(String(it.id || '')) || (Boolean(it.story) && nums.has(String(it.story)));
       const isRec = !isCur && (codeMatch || numMatch);
-      return { it, isCur, isRec };
+      const wasInitialRec = !wasInitialCur && (codeMatch || numMatch);
+      return { it, isCur, isRec, wasInitialCur, wasInitialRec };
     })
     .sort((a, b) => {
-      if (a.isCur !== b.isCur) return a.isCur ? -1 : 1;
-      if (a.isRec !== b.isRec) return a.isRec ? -1 : 1;
+      // 仅按打开弹窗时的初始状态排序，勾选/取消勾选期间保持原位不跳动
+      if (a.wasInitialCur !== b.wasInitialCur) return a.wasInitialCur ? -1 : 1;
+      if (a.wasInitialRec !== b.wasInitialRec) return a.wasInitialRec ? -1 : 1;
       if (scope.value === 'bug') {
         const aAct = a.it.status === 'active' ? 1 : 0;
         const bAct = b.it.status === 'active' ? 1 : 0;
@@ -218,6 +234,7 @@ watch(
   () => [repoStore.ztPicker.open, repoStore.ztPicker.branch, repoStore.ztPicker.anchorRect] as const,
   async ([open]) => {
     if (!open) return;
+    initialBoundKeys.value = new Set(currentBoundKeySet.value);
     query.value = '';
     scope.value = 'assigned';
     items.value = [];
@@ -232,6 +249,20 @@ watch(
 async function pickItem(item: any, action: 'toggle' | 'add' = 'toggle'): Promise<void> {
   if (busy.value) return;
   if (repoStore.ztPicker.onSelect) {
+    if (isMultiSelectMode.value) {
+      const k = String(item?.key || '');
+      const has = k && repoStore.ztPicker.selectedKeys.includes(k);
+      if (action === 'add' && has) return;
+      repoStore.ztPicker.onSelect(item);
+      if (k) {
+        if (has && action === 'toggle') {
+          repoStore.ztPicker.selectedKeys = repoStore.ztPicker.selectedKeys.filter((x) => x !== k);
+        } else if (!has) {
+          repoStore.ztPicker.selectedKeys = [...repoStore.ztPicker.selectedKeys, k];
+        }
+      }
+      return;
+    }
     repoStore.ztPicker.onSelect(item);
     closeZentaoPicker();
     return;
@@ -303,6 +334,10 @@ async function unbind(): Promise<void> {
   if (busy.value) return;
   if (isSelectMode.value && repoStore.ztPicker.onSelect) {
     repoStore.ztPicker.onSelect(null);
+    if (isMultiSelectMode.value) {
+      repoStore.ztPicker.selectedKeys = [];
+      return;
+    }
     closeZentaoPicker();
     return;
   }
@@ -367,9 +402,12 @@ onUnmounted(() => {
         <div class="zt-picker-branch">
           <template v-if="targetBranch">
             关联到分支 <strong>{{ targetBranch }}</strong>
-            <span v-if="!isSelectMode && currentBoundItems.length > 0" class="zt-selected-cnt">已选 {{ currentBoundItems.length }}</span>
+            <span v-if="selectedCount > 0" class="zt-selected-cnt">已选 {{ selectedCount }}</span>
           </template>
-          <template v-else>选择要绑定的研发任务</template>
+          <template v-else>
+            {{ isMultiSelectMode ? '选择要绑定的研发任务（可多选）' : '选择要绑定的研发任务' }}
+            <span v-if="isMultiSelectMode && selectedCount > 0" class="zt-selected-cnt">已选 {{ selectedCount }}</span>
+          </template>
         </div>
         <button type="button" class="btn btn-xs" :disabled="loading || busy" @click="loadTasks(true, false)">
           {{ loading ? '刷新中' : '↻ 刷新' }}
@@ -427,7 +465,7 @@ onUnmounted(() => {
           >
             <div class="zt-opt-top">
               <span
-                v-if="!isSelectMode"
+                v-if="showCheckboxes"
                 class="zt-check-box"
                 :class="{ checked: isCur, 'is-bug': it.type === 'bug' }"
                 aria-hidden="true"
@@ -530,9 +568,9 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div v-if="!isSelectMode" class="zt-picker-foot">
+      <div v-if="showCheckboxes" class="zt-picker-foot">
         <button
-          v-if="currentBinding?.url"
+          v-if="!isSelectMode && currentBinding?.url"
           type="button"
           class="btn btn-xs"
           :disabled="busy"
@@ -543,13 +581,13 @@ onUnmounted(() => {
         <span v-else class="zt-foot-hint">点击任务行可连续多选关联</span>
         <div class="zt-foot-actions">
           <button
-            v-if="currentBoundItems.length > 0"
+            v-if="selectedCount > 0"
             type="button"
             class="btn btn-xs btn-danger"
             :disabled="busy"
             @click="unbind"
           >
-            {{ busyTarget === 'unbind' ? '解绑中…' : currentBoundItems.length > 1 ? `清空全部 (${currentBoundItems.length})` : '解除绑定' }}
+            {{ busyTarget === 'unbind' ? '解绑中…' : selectedCount > 1 ? `清空全部 (${selectedCount})` : (isMultiSelectMode ? '清空已选' : '解除绑定') }}
           </button>
           <button type="button" class="btn btn-xs btn-primary" :disabled="busy" @click="closeZentaoPicker">
             完成

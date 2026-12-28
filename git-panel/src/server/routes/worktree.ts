@@ -1,13 +1,13 @@
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { SidecarApp } from 'sidecar_sdk';
 import { NO_HOOKS_ARGS, detectMrModsName, fastForwardLocalBranch, fetchRemoteBranch, fileHasConflictMarkers, getSubmodulePaths, getWorktreesBasic, inferMainRepoFromWorktreePath, readHeadAndGitDir, resolveRepoRoot, runGit, stageAllExcludingSubmodules, worktreeOtherCache } from '../git/core.js';
 import { activeConflictFinishes, activeDepsClones, activeWorktreeCreates, cleanupConflictWorktreeAfterMerge, cloneSingleNodeModules, detectMainBaseRef, discoverNodeModulesRelDirs, ensureExcludeNodeModules, evictDirInBackground, initWorktreeSubmodules, linkSharedNodeModules, pathEntryExists, pruneStaleWorktreeRegistration, readWorktreeConflictMeta, removeWorktreeFast, renameWithRetry, resolveAutoWorktreePath, resolveNodeModulesPath, resolveWorktreeGitDir, sanitizeSlug, setConflictFinishEvent, stageCloneNodeModules, syncLocalEnvAndAiConfigs, writeWorktreeConflictMeta, wtPathKey } from '../worktree/deps.js';
 import { PROTECTED_REMOTE_BRANCHES, formatPushError, pushConflictWorktreeWithMrFallback } from '../gitlab/index.js';
-import { buildDevCollabFixBugPrompt, resolveZentaoPromptForBranch, saveBranchZentaoBinding } from '../zentao/index.js';
+import { buildDevCollabFixBugPrompt, resolveZentaoPromptForBranch, saveBranchZentaoBinding, saveBranchZentaoBindings } from '../zentao/index.js';
 import { deleteWorkspaceProjectAndConversations, ensureConversationForWorkspace, invalidateWorkspaceSessionCache, pruneOrphanWorktreeProjects } from '../worktree/session.js';
 import { getRepoState, getWorktreesState } from '../git/state.js';
-import { samePath } from '../platform/runtime.js';
+import { fsPath, samePath, stripWinLongPrefix, uriToPath } from '../platform/runtime.js';
 import { openWorktreeTarget } from '../platform/ide.js';
 
 export function registerWorktreeRoutes(app: SidecarApp): void {
@@ -288,27 +288,34 @@ app.api('/api/worktree/create', async (data) => {
 
     const createdBranch = (mode !== 'detach' && !autoDetachedTip && label && !label.startsWith('detached @')) ? label : '';
     let ztBoundTip = '';
-    if (createdBranch && data.zentaoItem && typeof data.zentaoItem === 'object') {
-      const boundItem = await saveBranchZentaoBinding({
+    const incomingItems = Array.isArray(data.zentaoItems) && data.zentaoItems.length
+      ? data.zentaoItems
+      : (data.zentaoItem && typeof data.zentaoItem === 'object' ? [data.zentaoItem] : []);
+    if (createdBranch && incomingItems.length) {
+      const boundItems = await saveBranchZentaoBindings({
         mainRepoRoot,
         branch: createdBranch,
         worktreePath: wtPath,
-        item: data.zentaoItem,
-      }).catch(() => null);
-      if (boundItem) {
-        ztBoundTip = ` · 绑定 ${boundItem.displayId || `#${boundItem.id}`}`;
+        items: incomingItems,
+      }).catch(() => []);
+      if (boundItems.length === 1) {
+        ztBoundTip = ` · 绑定 ${boundItems[0].displayId || `#${boundItems[0].id}`}`;
+      } else if (boundItems.length > 1) {
+        ztBoundTip = ` · 绑定 ${boundItems[0].displayId || `#${boundItems[0].id}`} 等 ${boundItems.length} 项`;
       }
     }
 
     let sessionInfo = null;
     const triggerTaskPlan = Boolean(data.triggerTaskPlan);
+    const planExtraContext = String(data.planExtraContext || '').trim().slice(0, 12000);
+    const planExtraDocs = Array.isArray(data.planExtraDocs) ? data.planExtraDocs.slice(0, 8) : [];
     if (data.openSession !== false) {
       sessionInfo = await ensureConversationForWorkspace(wtPath, label, false, {
         mainRepoName: basename(mainRepoRoot),
         isMain: false,
         isConflict: false,
         resolveInitialPrompt: (triggerTaskPlan && createdBranch)
-          ? () => resolveZentaoPromptForBranch(mainRepoRoot, createdBranch, wtPath)
+          ? () => resolveZentaoPromptForBranch(mainRepoRoot, createdBranch, wtPath, '', planExtraContext, planExtraDocs)
           : undefined,
       }).catch(() => null);
     }
@@ -336,6 +343,45 @@ app.api('/api/worktree/create', async (data) => {
     }
   } catch (err) {
     return { ok: false, error: err.message };
+  }
+}, 'POST');
+
+app.api('/api/worktree/read-doc-file', async (data) => {
+  try {
+    const rawPaths = Array.isArray(data?.paths) ? data.paths : (data?.path ? [data.path] : []);
+    const docs: any[] = [];
+    for (const raw of rawPaths.slice(0, 8)) {
+      const s = String(raw || '').trim().replace(/^["']|["']$/g, '');
+      if (!s) continue;
+      const abs = stripWinLongPrefix(uriToPath(s));
+      const fp = fsPath(abs);
+      if (!abs || !existsSync(fp)) continue;
+      const st = statSync(fp);
+      if (!st.isFile()) continue;
+      const name = basename(abs);
+      if (st.size > 512 * 1024) {
+        docs.push({ name, path: abs, size: st.size, content: '', isBinary: true });
+        continue;
+      }
+      const buf = readFileSync(fp);
+      const isBinary = buf.subarray(0, Math.min(buf.length, 4096)).includes(0);
+      if (isBinary) {
+        docs.push({ name, path: abs, size: st.size, content: '', isBinary: true });
+      } else {
+        const text = buf.toString('utf-8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+        docs.push({
+          name,
+          path: abs,
+          size: st.size,
+          content: text.slice(0, 24000),
+          truncated: text.length > 24000,
+          isBinary: false,
+        });
+      }
+    }
+    return { ok: true, docs };
+  } catch (err) {
+    return { ok: false, error: err?.message || '读取本地文档失败' };
   }
 }, 'POST');
 

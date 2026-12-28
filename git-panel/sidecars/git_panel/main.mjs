@@ -5523,8 +5523,64 @@ ${pool.acceptance}`);
     markdown: md.join("\n")
   };
 }
+function classifyDocUrlLabel(url) {
+  const s = String(url || "").toLowerCase();
+  if (/feishu\.cn|larkoffice\.com/.test(s)) return "飞书文档";
+  if (/apifox\.(cn|com)/.test(s)) return "Apifox 接口";
+  if (/lanhuapp\.com/.test(s)) return "蓝湖设计图";
+  if (/codesign\.qq\.com/.test(s)) return "CodeDesign 原型";
+  if (/docs\.qq\.com|doc\.weixin\.qq\.com/.test(s)) return "腾讯/企微文档";
+  if (/figma\.com/.test(s)) return "Figma 设计图";
+  if (/modao\.cc|mastergo\.com|js\.design/.test(s)) return "原型/设计图";
+  if (/notion\.(so|site)/.test(s)) return "Notion 文档";
+  if (/yuque\.com/.test(s)) return "语雀文档";
+  if (/zentao/.test(s)) return "禅道需求";
+  return "补充文档链接";
+}
+function formatExtraPlanContextLines(extraContext = "", extraDocs = []) {
+  const clean = String(extraContext || "").trim().slice(0, 12e3);
+  const docs = (Array.isArray(extraDocs) ? extraDocs : []).filter((d) => d && typeof d === "object" && (d.content || d.path)).slice(0, 8);
+  if (!clean && !docs.length) return [];
+  const out = [
+    "",
+    "### 补充需求文档与说明（创建工作树时手动补充）"
+  ];
+  if (clean) {
+    out.push(clean);
+  }
+  const extraLinks = clean ? extractUrlsFromText(clean) : [];
+  if (extraLinks.length) {
+    out.push("", "#### 补充文档链接（请优先阅读）");
+    extraLinks.forEach((lk, i) => {
+      out.push(`${i + 1}. **[${classifyDocUrlLabel(lk.url)}]** ${lk.url}`);
+    });
+  }
+  if (docs.length) {
+    let remainingBudget = 48e3;
+    out.push("", "#### 补充文档附件（请优先阅读）");
+    docs.forEach((doc, idx) => {
+      const name = String(doc.name || `附件${idx + 1}`).trim();
+      const rawContent = String(doc.content || "");
+      const localPath = String(doc.path || "").trim();
+      if (rawContent && remainingBudget > 0) {
+        const take = Math.min(24e3, remainingBudget);
+        const body = rawContent.slice(0, take);
+        const isCut = rawContent.length > take || Boolean(doc.truncated);
+        remainingBudget -= body.length;
+        out.push(
+          "",
+          `##### ${idx + 1}. ${name}${localPath ? `（\`${localPath}\`）` : ""}`,
+          body + (isCut ? "\n\n...（附件内容较长已截断）" : "")
+        );
+      } else if (localPath) {
+        out.push(`${idx + 1}. **${name}**：本地路径 \`${localPath}\`（请使用文件读取工具查看内容）`);
+      }
+    });
+  }
+  return out;
+}
 function buildDevCollabSessionIntroPrompt(fetched) {
-  const { branch, worktreePath } = fetched;
+  const { branch, worktreePath, extraContext = "", extraDocs = [] } = fetched;
   const view = buildDevCollabDetailView(fetched);
   const isBug = view.type === "bug";
   const typeLabel = isBug ? "缺陷" : "任务";
@@ -5596,6 +5652,10 @@ ${an.prdMarkdown.slice(0, 3e3)}`);
     lines.push("", "### 相关文档链接");
     view.links.forEach((lk, i) => lines.push(`${i + 1}. **[${lk.label}]** ${lk.url}`));
   }
+  const extraLines = formatExtraPlanContextLines(extraContext, extraDocs);
+  if (extraLines.length) {
+    lines.push(...extraLines);
+  }
   if (getDevCollabMcpStatus(view.baseUrl).configured) {
     lines.push(
       "",
@@ -5629,7 +5689,7 @@ ${an.prdMarkdown.slice(0, 3e3)}`);
     }
   };
 }
-async function resolveZentaoPromptForBranch(mainRepoRoot, branchName, worktreePath, taskKey = "") {
+async function resolveZentaoPromptForBranch(mainRepoRoot, branchName, worktreePath, taskKey = "", extraContext = "", extraDocs = []) {
   if (!mainRepoRoot || !branchName) return null;
   if (!getTaskSourceSummary().available) return null;
   const bindings = computeZentaoBindingsForRepo(mainRepoRoot);
@@ -5656,7 +5716,7 @@ async function resolveZentaoPromptForBranch(mainRepoRoot, branchName, worktreePa
   )).filter(Boolean);
   if (!fetchedList.length) return null;
   if (fetchedList.length === 1) {
-    return buildDevCollabSessionIntroPrompt({ ...fetchedList[0], branch: branchName, worktreePath });
+    return buildDevCollabSessionIntroPrompt({ ...fetchedList[0], branch: branchName, worktreePath, extraContext, extraDocs });
   }
   const builtParts = fetchedList.map((f) => buildDevCollabSessionIntroPrompt({ ...f, branch: branchName, worktreePath }));
   const codes = builtParts.map((p) => p.item?.displayId || "").filter(Boolean);
@@ -5669,6 +5729,10 @@ async function resolveZentaoPromptForBranch(mainRepoRoot, branchName, worktreePa
     combinedLines.push(part.prompt);
     combinedLines.push("");
   });
+  const extraLines = formatExtraPlanContextLines(extraContext, extraDocs);
+  if (extraLines.length) {
+    combinedLines.push(...extraLines);
+  }
   const firstCode = codes[0] || builtParts[0].title;
   return {
     title: `${firstCode} 等 ${builtParts.length} 个任务`,
@@ -5676,23 +5740,28 @@ async function resolveZentaoPromptForBranch(mainRepoRoot, branchName, worktreePa
     item: builtParts[0].item
   };
 }
-async function saveBranchZentaoBinding({ mainRepoRoot, branch, worktreePath = "", item, mode = "replace" }) {
+async function saveBranchZentaoBindings({
+  mainRepoRoot,
+  branch,
+  worktreePath = "",
+  items = []
+}) {
   const cleanBranch = String(branch || "").trim();
-  if (!mainRepoRoot || !cleanBranch || !item) return null;
-  const baseUrl = readTaskSourceConfig().devcollab.baseUrl;
-  const normalized = normalizeZtItem(item, item.type || "task", baseUrl);
-  if (!normalized) return null;
+  const rawList = Array.isArray(items) ? items.filter((x) => x && typeof x === "object") : [];
+  if (!mainRepoRoot || !cleanBranch || !rawList.length) return [];
+  const cfg = readTaskSourceConfig();
+  const baseUrl = cfg.provider === "zentao" ? cfg.zentao.baseUrl : cfg.devcollab.baseUrl;
+  const normalizedList = rawList.map((it) => normalizeZtItem({ ...it, provider: it.provider || cfg.provider }, it.type || "task", baseUrl)).filter(Boolean);
+  if (!normalizedList.length) return [];
   const store = readLocalZentaoBindingsStore();
   const bKey = ztBindingKey(mainRepoRoot, cleanBranch);
-  const existing = mode === "add" ? extractBindingItems(store.bindings[bKey]) : [];
-  const nextItems = mode === "add" ? [...existing.filter((x) => x.key !== normalized.key), normalized] : [normalized];
-  const stored = buildStoredBindingRecord(nextItems, cleanBranch, worktreePath);
+  const stored = buildStoredBindingRecord(normalizedList, cleanBranch, worktreePath);
   if (stored) {
     store.bindings[bKey] = stored;
     delete store.unbound[bKey];
     writeLocalZentaoBindingsStore(store);
   }
-  return normalized;
+  return normalizedList;
 }
 function syncDevCollabItemStateLocally(itemId, isBug, patchedFields) {
   if (isBug) {
@@ -10088,7 +10157,7 @@ function registerChangesRoutes(app2) {
 }
 
 // src/server/routes/worktree.ts
-import { existsSync as existsSync14, mkdirSync as mkdirSync4, readFileSync as readFileSync13, symlinkSync as symlinkSync2, writeFileSync as writeFileSync6 } from "node:fs";
+import { existsSync as existsSync14, mkdirSync as mkdirSync4, readFileSync as readFileSync13, statSync as statSync7, symlinkSync as symlinkSync2, writeFileSync as writeFileSync6 } from "node:fs";
 import { basename as basename8, dirname as dirname9, join as join12 } from "node:path";
 function registerWorktreeRoutes(app2) {
   app2.api("/api/worktree/create", async (data) => {
@@ -10342,25 +10411,30 @@ function registerWorktreeRoutes(app2) {
         }
         const createdBranch = mode !== "detach" && !autoDetachedTip && label && !label.startsWith("detached @") ? label : "";
         let ztBoundTip = "";
-        if (createdBranch && data.zentaoItem && typeof data.zentaoItem === "object") {
-          const boundItem = await saveBranchZentaoBinding({
+        const incomingItems = Array.isArray(data.zentaoItems) && data.zentaoItems.length ? data.zentaoItems : data.zentaoItem && typeof data.zentaoItem === "object" ? [data.zentaoItem] : [];
+        if (createdBranch && incomingItems.length) {
+          const boundItems = await saveBranchZentaoBindings({
             mainRepoRoot,
             branch: createdBranch,
             worktreePath: wtPath,
-            item: data.zentaoItem
-          }).catch(() => null);
-          if (boundItem) {
-            ztBoundTip = ` · 绑定 ${boundItem.displayId || `#${boundItem.id}`}`;
+            items: incomingItems
+          }).catch(() => []);
+          if (boundItems.length === 1) {
+            ztBoundTip = ` · 绑定 ${boundItems[0].displayId || `#${boundItems[0].id}`}`;
+          } else if (boundItems.length > 1) {
+            ztBoundTip = ` · 绑定 ${boundItems[0].displayId || `#${boundItems[0].id}`} 等 ${boundItems.length} 项`;
           }
         }
         let sessionInfo = null;
         const triggerTaskPlan = Boolean(data.triggerTaskPlan);
+        const planExtraContext = String(data.planExtraContext || "").trim().slice(0, 12e3);
+        const planExtraDocs = Array.isArray(data.planExtraDocs) ? data.planExtraDocs.slice(0, 8) : [];
         if (data.openSession !== false) {
           sessionInfo = await ensureConversationForWorkspace(wtPath, label, false, {
             mainRepoName: basename8(mainRepoRoot),
             isMain: false,
             isConflict: false,
-            resolveInitialPrompt: triggerTaskPlan && createdBranch ? () => resolveZentaoPromptForBranch(mainRepoRoot, createdBranch, wtPath) : void 0
+            resolveInitialPrompt: triggerTaskPlan && createdBranch ? () => resolveZentaoPromptForBranch(mainRepoRoot, createdBranch, wtPath, "", planExtraContext, planExtraDocs) : void 0
           }).catch(() => null);
         }
         clearCreatingFlag();
@@ -10382,6 +10456,44 @@ function registerWorktreeRoutes(app2) {
       }
     } catch (err) {
       return { ok: false, error: err.message };
+    }
+  }, "POST");
+  app2.api("/api/worktree/read-doc-file", async (data) => {
+    try {
+      const rawPaths = Array.isArray(data?.paths) ? data.paths : data?.path ? [data.path] : [];
+      const docs = [];
+      for (const raw of rawPaths.slice(0, 8)) {
+        const s = String(raw || "").trim().replace(/^["']|["']$/g, "");
+        if (!s) continue;
+        const abs = stripWinLongPrefix(uriToPath(s));
+        const fp = fsPath(abs);
+        if (!abs || !existsSync14(fp)) continue;
+        const st = statSync7(fp);
+        if (!st.isFile()) continue;
+        const name = basename8(abs);
+        if (st.size > 512 * 1024) {
+          docs.push({ name, path: abs, size: st.size, content: "", isBinary: true });
+          continue;
+        }
+        const buf = readFileSync13(fp);
+        const isBinary = buf.subarray(0, Math.min(buf.length, 4096)).includes(0);
+        if (isBinary) {
+          docs.push({ name, path: abs, size: st.size, content: "", isBinary: true });
+        } else {
+          const text = buf.toString("utf-8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+          docs.push({
+            name,
+            path: abs,
+            size: st.size,
+            content: text.slice(0, 24e3),
+            truncated: text.length > 24e3,
+            isBinary: false
+          });
+        }
+      }
+      return { ok: true, docs };
+    } catch (err) {
+      return { ok: false, error: err?.message || "读取本地文档失败" };
     }
   }, "POST");
   app2.api("/api/worktree/remove", async (data) => {

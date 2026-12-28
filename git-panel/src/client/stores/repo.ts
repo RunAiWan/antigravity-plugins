@@ -39,6 +39,8 @@ export const repoStore = reactive({
     workspace: '',
     anchorRect: null as { left: number; right: number; top: number; bottom: number; width: number; height: number } | null,
     onSelect: null as ((item: any) => void) | null,
+    multiSelect: false,
+    selectedKeys: [] as string[],
   },
   pendingAction: null as { type: string; target: string } | null,
   taskDetailItem: null as any,
@@ -119,35 +121,46 @@ export function isPendingAction(type: string, target: string): boolean {
   );
 }
 
+let lastPickerAnchorEl: HTMLElement | null = null;
+
 export function openZentaoPicker(opts: {
   anchorEl?: HTMLElement | null;
   branch: string;
   workspace?: string;
   onSelect?: ((item: any) => void) | null;
+  multiSelect?: boolean;
+  selectedKeys?: string[];
 }): void {
   const rect = opts.anchorEl?.getBoundingClientRect();
-  // 再次点同一个按钮则关闭
+  // 再次点同一个按钮则关闭（同时兼容分支任务条与新建工作树的 onSelect 模式）
   if (
     repoStore.ztPicker.open
-    && repoStore.ztPicker.branch === opts.branch
-    && !opts.onSelect
-    && !repoStore.ztPicker.onSelect
+    && (
+      (opts.anchorEl && lastPickerAnchorEl === opts.anchorEl)
+      || (!opts.onSelect && !repoStore.ztPicker.onSelect && repoStore.ztPicker.branch === opts.branch)
+    )
   ) {
     closeZentaoPicker();
     return;
   }
+  lastPickerAnchorEl = opts.anchorEl || null;
   repoStore.ztPicker.branch = opts.branch;
   repoStore.ztPicker.workspace = opts.workspace || repoStore.repo?.repoRoot || repoStore.activeWorkspace;
   repoStore.ztPicker.anchorRect = rect
     ? { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height }
     : null;
   repoStore.ztPicker.onSelect = opts.onSelect || null;
+  repoStore.ztPicker.multiSelect = Boolean(opts.multiSelect);
+  repoStore.ztPicker.selectedKeys = Array.isArray(opts.selectedKeys) ? [...opts.selectedKeys] : [];
   repoStore.ztPicker.open = true;
 }
 
 export function closeZentaoPicker(): void {
+  lastPickerAnchorEl = null;
   repoStore.ztPicker.open = false;
   repoStore.ztPicker.onSelect = null;
+  repoStore.ztPicker.multiSelect = false;
+  repoStore.ztPicker.selectedKeys = [];
 }
 
 export function toggleMainRepo(): void {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { apiPost } from '@/api/client';
 import { repoStore, applyRepoState, openWorktreeSession, openZentaoPicker, markPendingTab, beginMutation, endMutation } from '@/stores/repo';
 import { showToast } from '@/stores/toast';
@@ -17,6 +17,49 @@ function isPlanEligible(task: any): boolean {
   return status === 'wait' || status === 'doing' || status === 'pause';
 }
 
+function classifyUrlBadge(url: string): { label: string; shortHost: string; kind: string } {
+  const s = url.toLowerCase();
+  let shortHost = url.replace(/^https?:\/\//i, '').slice(0, 28);
+  try {
+    const u = new URL(url);
+    shortHost = `${u.host}${u.pathname === '/' ? '' : u.pathname}`.slice(0, 32);
+  } catch {}
+  if (/feishu\.cn|larkoffice\.com/.test(s)) return { label: '飞书文档', shortHost, kind: 'feishu' };
+  if (/apifox\.(cn|com)/.test(s)) return { label: 'Apifox', shortHost, kind: 'apifox' };
+  if (/lanhuapp\.com/.test(s)) return { label: '蓝湖设计图', shortHost, kind: 'design' };
+  if (/codesign\.qq\.com/.test(s)) return { label: 'CodeDesign', shortHost, kind: 'design' };
+  if (/docs\.qq\.com|doc\.weixin\.qq\.com/.test(s)) return { label: '腾讯文档', shortHost, kind: 'doc' };
+  if (/figma\.com/.test(s)) return { label: 'Figma', shortHost, kind: 'design' };
+  if (/modao\.cc|mastergo\.com|js\.design/.test(s)) return { label: '原型/设计图', shortHost, kind: 'design' };
+  if (/notion\.(so|site)/.test(s)) return { label: 'Notion', shortHost, kind: 'doc' };
+  if (/yuque\.com/.test(s)) return { label: '语雀文档', shortHost, kind: 'doc' };
+  if (/zentao/.test(s)) return { label: '禅道需求', shortHost, kind: 'doc' };
+  return { label: '文档链接', shortHost, kind: 'link' };
+}
+
+function formatTaskId(task: any): string {
+  if (!task) return '';
+  return String(task.displayId || task.code || task.id || '').trim();
+}
+
+interface ExtraDocItem {
+  name: string;
+  size: number;
+  content: string;
+  path?: string;
+  truncated?: boolean;
+  isBinary?: boolean;
+}
+
+const TEXT_DOC_EXT_RE = /\.(md|markdown|txt|json|yaml|yml|sql|csv|tsv|xml|html|htm|ts|tsx|js|jsx|mjs|cjs|vue|css|scss|less|py|java|go|rs|sh|log|ini|conf|env|toml|properties)$/i;
+
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10240 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 const mode = ref<'new-branch' | 'existing' | 'detach'>('new-branch');
 const branchName = ref('');
 const baseBranch = ref('');
@@ -25,7 +68,12 @@ const linkDeps = ref(true);
 const openSession = ref(true);
 const carryChanges = ref(false);
 const triggerTaskPlan = ref(false);
-const selectedTask = ref<any>(null);
+const planExtraContext = ref('');
+const attachedDocs = ref<ExtraDocItem[]>([]);
+const isDragOverExtra = ref(false);
+const extraInputRef = ref<HTMLTextAreaElement | null>(null);
+const fileInputRef = ref<HTMLInputElement | null>(null);
+const selectedTasks = ref<any[]>([]);
 const creating = ref(false);
 
 const availableExisting = computed(() => {
@@ -97,9 +145,34 @@ const pathPreview = computed(() => {
 });
 
 const hasCurrentChanges = computed(() => (repoStore.repo?.changes?.total || 0) > 0);
+const eligibleSelectedTasks = computed(() => selectedTasks.value.filter(isPlanEligible));
 const canTriggerPlan = computed(() =>
-  Boolean(mode.value !== 'detach' && selectedTask.value && openSession.value && isPlanEligible(selectedTask.value)),
+  Boolean(mode.value !== 'detach' && openSession.value && eligibleSelectedTasks.value.length > 0),
 );
+const showPlanExtraBox = computed(() => Boolean(canTriggerPlan.value && triggerTaskPlan.value));
+
+const detectedExtraLinks = computed(() => {
+  const raw = planExtraContext.value || '';
+  const matches = raw.match(/https?:\/\/[^\s"'<>)\]]+/gi) || [];
+  const seen = new Set<string>();
+  const out: Array<{ url: string; label: string; shortHost: string; kind: string }> = [];
+  for (const m of matches) {
+    const clean = m.replace(/[.,;，。；]+$/, '');
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push({ url: clean, ...classifyUrlBadge(clean) });
+  }
+  return out;
+});
+
+const taskPickSummary = computed(() => {
+  const list = selectedTasks.value;
+  if (!list.length) return '选择要绑定的研发任务（可多选，留空不绑定）';
+  if (list.length === 1) {
+    return `${formatTaskId(list[0])} ${list[0].title || ''}`.trim();
+  }
+  return `已选 ${list.length} 个任务：${formatTaskId(list[0])} 等（点击继续多选）`;
+});
 
 function pickDefaultBase(): string {
   const r = repoStore.repo;
@@ -147,9 +220,15 @@ watch(mode, (nextMode, prevMode) => {
 watch(baseBranch, (b) => {
   if (mode.value !== 'existing' || !b) return;
   const bound = repoStore.repo?.zentaoBindings?.[b];
-  if (bound && !selectedTask.value) {
-    selectedTask.value = bound;
+  if (bound && !selectedTasks.value.length) {
+    selectedTasks.value = Array.isArray(bound.items) && bound.items.length ? [...bound.items] : [bound];
   }
+});
+
+watch(showPlanExtraBox, async (visible) => {
+  if (!visible) return;
+  await nextTick();
+  extraInputRef.value?.focus();
 });
 
 function handleKeydown(e: KeyboardEvent): void {
@@ -162,22 +241,195 @@ function handleKeydown(e: KeyboardEvent): void {
 onMounted(() => window.addEventListener('keydown', handleKeydown));
 onUnmounted(() => window.removeEventListener('keydown', handleKeydown));
 
+function removeSelectedTask(key: string): void {
+  selectedTasks.value = selectedTasks.value.filter((t) => String(t.key || t.id) !== key);
+}
+
 function pickTask(ev: MouseEvent): void {
   openZentaoPicker({
     anchorEl: ev.currentTarget as HTMLElement,
     branch: '',
+    multiSelect: true,
+    selectedKeys: selectedTasks.value.map((t) => String(t.key || '')),
     onSelect: (item: any) => {
-      selectedTask.value = item;
+      if (!item) {
+        selectedTasks.value = [];
+        return;
+      }
+      const k = String(item.key || item.id || '');
+      if (!k) return;
+      const exists = selectedTasks.value.some((t) => String(t.key || t.id) === k);
+      if (exists) {
+        selectedTasks.value = selectedTasks.value.filter((t) => String(t.key || t.id) !== k);
+      } else {
+        selectedTasks.value = [...selectedTasks.value, item];
+      }
     },
   });
+}
+
+function removeAttachedDoc(idx: number): void {
+  attachedDocs.value = attachedDocs.value.filter((_, i) => i !== idx);
+}
+
+function appendDocsUnique(nextDocs: ExtraDocItem[]): number {
+  let added = 0;
+  for (const doc of nextDocs) {
+    if (!doc || !doc.name) continue;
+    if (attachedDocs.value.length >= 8) {
+      showToast('最多支持附加 8 个补充文档', 'warn');
+      break;
+    }
+    const normPath = (p?: string) => String(p || '').replace(/\\/g, '/').toLowerCase();
+    const dupIdx = attachedDocs.value.findIndex(
+      (d) => (doc.path && d.path && normPath(d.path) === normPath(doc.path)) || (d.name === doc.name && d.size === doc.size),
+    );
+    if (dupIdx >= 0) {
+      attachedDocs.value.splice(dupIdx, 1, doc);
+    } else {
+      attachedDocs.value.push(doc);
+      added += 1;
+    }
+  }
+  return added;
+}
+
+async function ingestBrowserFiles(fileList: FileList | File[]): Promise<void> {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  const parsed: ExtraDocItem[] = [];
+  let unsupportedCount = 0;
+  for (const file of files.slice(0, 8)) {
+    const filePath = typeof (file as any).path === 'string' ? String((file as any).path).trim() : '';
+    const isLikelyText = TEXT_DOC_EXT_RE.test(file.name)
+      || String(file.type || '').startsWith('text/')
+      || /json|xml|javascript|typescript|yaml|markdown/i.test(String(file.type || ''));
+    if (isLikelyText || file.size <= 256 * 1024) {
+      try {
+        const rawText = await file.text();
+        const text = rawText.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+        const hasNul = text.slice(0, 4096).includes('\u0000');
+        if (!hasNul && text.trim()) {
+          parsed.push({
+            name: file.name,
+            size: file.size,
+            path: filePath || undefined,
+            content: text.slice(0, 24000),
+            truncated: text.length > 24000,
+            isBinary: false,
+          });
+          continue;
+        }
+      } catch {}
+    }
+    if (filePath) {
+      parsed.push({
+        name: file.name,
+        size: file.size,
+        path: filePath,
+        content: '',
+        isBinary: true,
+      });
+    } else {
+      unsupportedCount += 1;
+    }
+  }
+  if (parsed.length) {
+    appendDocsUnique(parsed);
+    showToast(`已附加 ${parsed.length} 个文档（${parsed.map((d) => d.name).join('、')}）`, 'ok', 2800);
+  }
+  if (unsupportedCount > 0) {
+    showToast('仅支持直接读取文本/Markdown/JSON 等文档，二进制文件请粘贴链接或本地路径', 'warn', 3500);
+  }
+}
+
+function triggerPickFiles(): void {
+  if (!fileInputRef.value) return;
+  fileInputRef.value.value = '';
+  fileInputRef.value.click();
+}
+
+async function handleFileInputChange(ev: Event): Promise<void> {
+  const input = ev.target as HTMLInputElement | null;
+  if (input?.files?.length) {
+    await ingestBrowserFiles(input.files);
+  }
+  if (input) input.value = '';
+}
+
+function handleExtraDragOver(ev: DragEvent): void {
+  ev.preventDefault();
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
+  isDragOverExtra.value = true;
+}
+
+function handleExtraDragLeave(ev: DragEvent): void {
+  const cur = ev.currentTarget as HTMLElement | null;
+  const rel = ev.relatedTarget as Node | null;
+  if (cur && rel && cur.contains(rel)) return;
+  isDragOverExtra.value = false;
+}
+
+async function handleExtraDrop(ev: DragEvent): Promise<void> {
+  ev.preventDefault();
+  isDragOverExtra.value = false;
+  const dt = ev.dataTransfer;
+  if (!dt) return;
+
+  if (dt.files && dt.files.length > 0) {
+    await ingestBrowserFiles(dt.files);
+    return;
+  }
+
+  const uriRaw = dt.getData('text/uri-list') || '';
+  const plainRaw = dt.getData('text/plain') || '';
+  const lines = `${uriRaw}\n${plainRaw}`
+    .split(/\r?\n/)
+    .map((l) => l.trim().replace(/^["']|["']$/g, ''))
+    .filter((l) => l && !l.startsWith('#'));
+
+  const filePaths = lines.filter((l) =>
+    /^file:\/\//i.test(l)
+    || /^\/(?:Users|home|tmp|var|Volumes)\//.test(l)
+    || /^[A-Za-z]:[\\/]/.test(l)
+    || /^\\\\[^\\]+\\/.test(l),
+  );
+  if (filePaths.length) {
+    const res = await apiPost<any>('/api/worktree/read-doc-file', { paths: filePaths });
+    if (res.ok && Array.isArray(res.docs) && res.docs.length) {
+      appendDocsUnique(res.docs);
+      showToast(`已附加 ${res.docs.length} 个本地文档`, 'ok', 2800);
+      return;
+    }
+  }
+
+  const dropText = plainRaw.trim() || uriRaw.trim();
+  if (dropText) {
+    planExtraContext.value = planExtraContext.value.trim()
+      ? `${planExtraContext.value.trim()}\n${dropText}`
+      : dropText;
+    return;
+  }
+
+  showToast('未读取到文件内容（若从企微/飞书拖入，请先点击下载到本地后再拖入，或点右上角「添加文件」）', 'warn', 4200);
+}
+
+async function handleExtraPaste(ev: ClipboardEvent): Promise<void> {
+  const files = ev.clipboardData?.files;
+  if (files && files.length > 0) {
+    ev.preventDefault();
+    await ingestBrowserFiles(files);
+  }
 }
 
 function clearForm(): void {
   branchName.value = '';
   dirName.value = '';
-  selectedTask.value = null;
+  selectedTasks.value = [];
   carryChanges.value = false;
   triggerTaskPlan.value = false;
+  planExtraContext.value = '';
+  attachedDocs.value = [];
 }
 
 async function submit(): Promise<void> {
@@ -205,7 +457,10 @@ async function submit(): Promise<void> {
       openSession: openSession.value,
       carryChanges: hasCurrentChanges.value && carryChanges.value,
       triggerTaskPlan: Boolean(canTriggerPlan.value && triggerTaskPlan.value),
-      zentaoItem: selectedTask.value || undefined,
+      planExtraContext: canTriggerPlan.value && triggerTaskPlan.value ? planExtraContext.value.trim() : '',
+      planExtraDocs: canTriggerPlan.value && triggerTaskPlan.value && attachedDocs.value.length ? attachedDocs.value : undefined,
+      zentaoItems: selectedTasks.value.length ? selectedTasks.value : undefined,
+      zentaoItem: selectedTasks.value[0] || undefined,
     });
     if (res.ok) {
       clearForm();
@@ -265,17 +520,28 @@ async function submit(): Promise<void> {
       <div v-if="baseWarn" class="base-warn">{{ baseWarn }}</div>
     </div>
 
-    <!-- 关联研发任务（可选） -->
+    <!-- 关联研发任务（可选，支持多选） -->
     <div v-if="repoStore.repo?.zentaoAvailable && mode !== 'detach'" class="field-row">
-      <label class="field-label">关联研发任务（可选）</label>
+      <label class="field-label">关联研发任务（可选，支持多选）</label>
       <div class="task-pick-row">
         <button type="button" class="btn btn-sm task-pick-btn" @click="pickTask($event)">
-          <span class="tp-text">
-            {{ selectedTask ? `#${selectedTask.displayId || selectedTask.id} ${selectedTask.title}` : '选择要绑定的研发任务（留空不绑定）' }}
-          </span>
+          <span class="tp-text">{{ taskPickSummary }}</span>
           <span>▾</span>
         </button>
-        <button v-if="selectedTask" type="button" class="btn btn-xs" @click="selectedTask = null">×</button>
+        <button v-if="selectedTasks.length" type="button" class="btn btn-xs" title="清空已选任务" @click="selectedTasks = []">×</button>
+      </div>
+      <div v-if="selectedTasks.length > 1" class="selected-task-chips">
+        <span
+          v-for="t in selectedTasks"
+          :key="t.key || t.id"
+          class="selected-task-chip"
+          :class="{ 'is-bug': t.type === 'bug' }"
+          :title="`${formatTaskId(t)} ${t.title || ''}`"
+        >
+          <span class="stc-id">{{ formatTaskId(t) }}</span>
+          <span class="stc-title">{{ t.title || formatTaskId(t) }}</span>
+          <button type="button" class="stc-rm" title="移除" @click="removeSelectedTask(String(t.key || t.id))">×</button>
+        </span>
       </div>
     </div>
 
@@ -300,12 +566,82 @@ async function submit(): Promise<void> {
       </label>
     </div>
 
+    <!-- 勾选立即触发任务计划后平滑展开：补充需求文档 / 链接（选填） -->
+    <div class="gb-collapse" :class="{ open: showPlanExtraBox }">
+      <div class="gb-collapse-inner">
+        <div
+          class="plan-extra-box"
+          :class="{ 'is-dragover': isDragOverExtra }"
+          @dragenter="handleExtraDragOver"
+          @dragover="handleExtraDragOver"
+          @dragleave="handleExtraDragLeave"
+          @drop="handleExtraDrop"
+        >
+          <div class="plan-extra-head">
+            <label class="field-label">补充需求文档 / 链接（可选）</label>
+            <div class="plan-extra-meta">
+              <button type="button" class="plan-extra-pick-btn" title="选择本地 .md / .txt / .json 等文档附加到任务计划" @click="triggerPickFiles">
+                📎 添加文件
+              </button>
+              <button v-if="planExtraContext.trim() || attachedDocs.length" type="button" class="plan-extra-clear" @click="planExtraContext = ''; attachedDocs = []">清空</button>
+            </div>
+          </div>
+          <input
+            ref="fileInputRef"
+            type="file"
+            multiple
+            accept=".md,.markdown,.txt,.json,.yaml,.yml,.sql,.csv,.xml,.html,.ts,.js,.vue,.log,text/*"
+            style="display:none"
+            @change="handleFileInputChange"
+          />
+          <textarea
+            ref="extraInputRef"
+            v-model="planExtraContext"
+            class="textarea plan-extra-textarea"
+            rows="3"
+            maxlength="12000"
+            placeholder="可选：拖入/粘贴 .md 文档，或粘贴飞书 / Apifox / 蓝湖 / 腾讯文档链接与补充说明（留空直接创建）…"
+            @paste="handleExtraPaste"
+          ></textarea>
+          <div v-if="attachedDocs.length" class="plan-doc-chips">
+            <span
+              v-for="(doc, idx) in attachedDocs"
+              :key="`${doc.name}-${idx}`"
+              class="plan-doc-chip"
+              :title="doc.path || `${doc.name}（${formatFileSize(doc.size)}）`"
+            >
+              <span class="pdc-icon">📄</span>
+              <span class="pdc-name">{{ doc.name }}</span>
+              <span v-if="doc.size" class="pdc-size">{{ formatFileSize(doc.size) }}</span>
+              <span v-if="doc.truncated" class="pdc-cut">已截断</span>
+              <button type="button" class="pdc-rm" title="移除附件" @click="removeAttachedDoc(idx)">×</button>
+            </span>
+          </div>
+          <div v-if="detectedExtraLinks.length" class="plan-link-pills">
+            <span
+              v-for="lk in detectedExtraLinks.slice(0, 6)"
+              :key="lk.url"
+              class="plan-link-pill"
+              :class="`is-${lk.kind}`"
+              :title="lk.url"
+            >
+              <strong>{{ lk.label }}</strong>
+              <span class="plp-host">{{ lk.shortHost }}</span>
+            </span>
+            <span v-if="detectedExtraLinks.length > 6" class="plan-link-pill is-more">
+              +{{ detectedExtraLinks.length - 6 }} 条链接
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div class="actions-row">
       <span class="field-label">
         {{ mode === 'new-branch' ? '适合并行开发新需求' : mode === 'existing' ? '把已有分支独立拉出工作树' : '临时查看/测试某分支代码' }}
       </span>
       <div class="right-btns">
-        <button v-if="branchName || dirName || selectedTask" class="btn btn-sm" @click="clearForm">清空</button>
+        <button v-if="branchName || dirName || selectedTasks.length || planExtraContext || attachedDocs.length" class="btn btn-sm" @click="clearForm">清空</button>
         <button class="btn btn-sm" @click="repoStore.showCreateWorktree = false">取消</button>
         <button class="btn btn-sm btn-primary" :class="{ 'is-loading': creating }" :disabled="creating" @click="submit">
           {{ creating ? '创建中...' : '一键创建' }}
@@ -380,5 +716,200 @@ async function submit(): Promise<void> {
 .right-btns {
   display: flex;
   gap: 5px;
+}
+.selected-task-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.selected-task-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  background: color-mix(in srgb, #6366f1 14%, transparent);
+  border: 1px solid color-mix(in srgb, #6366f1 34%, transparent);
+  color: var(--gb-fg);
+}
+.selected-task-chip.is-bug {
+  background: color-mix(in srgb, #f43f5e 12%, transparent);
+  border-color: color-mix(in srgb, #f43f5e 34%, transparent);
+}
+.stc-id {
+  font-family: var(--gb-font-mono);
+  font-weight: 600;
+  color: color-mix(in srgb, #6366f1 84%, var(--gb-fg));
+  flex-shrink: 0;
+}
+.selected-task-chip.is-bug .stc-id {
+  color: color-mix(in srgb, #f43f5e 84%, var(--gb-fg));
+}
+.stc-title {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--gb-muted);
+}
+.stc-rm {
+  border: none;
+  background: transparent;
+  color: var(--gb-subtle);
+  cursor: pointer;
+  padding: 0 2px;
+  line-height: 1;
+  font-size: 12px;
+}
+.stc-rm:hover {
+  color: var(--gb-fg);
+}
+.plan-extra-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 9px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--gb-primary) 30%, var(--gb-border));
+  background: color-mix(in srgb, var(--gb-primary) 6%, var(--gb-bg));
+  transition: border-color 0.14s var(--gb-ease), background-color 0.14s var(--gb-ease);
+}
+.plan-extra-box.is-dragover {
+  border-color: var(--gb-primary);
+  border-style: dashed;
+  background: color-mix(in srgb, var(--gb-primary) 14%, var(--gb-bg));
+}
+.plan-extra-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.plan-extra-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.plan-extra-pick-btn {
+  border: 1px solid color-mix(in srgb, var(--gb-primary) 38%, transparent);
+  background: color-mix(in srgb, var(--gb-primary) 12%, transparent);
+  color: var(--gb-primary-text);
+  font-size: 10.5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background-color 0.12s var(--gb-ease);
+}
+.plan-extra-pick-btn:hover {
+  background: color-mix(in srgb, var(--gb-primary) 22%, transparent);
+}
+.plan-doc-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.plan-doc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  background: color-mix(in srgb, var(--gb-green) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--gb-green) 34%, transparent);
+  color: var(--gb-fg);
+}
+.pdc-icon {
+  font-size: 11px;
+  flex-shrink: 0;
+}
+.pdc-name {
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.pdc-size,
+.pdc-cut {
+  font-size: 10px;
+  color: var(--gb-muted);
+  flex-shrink: 0;
+}
+.pdc-rm {
+  border: none;
+  background: transparent;
+  color: var(--gb-subtle);
+  cursor: pointer;
+  padding: 0 2px;
+  line-height: 1;
+  font-size: 12px;
+}
+.pdc-rm:hover {
+  color: var(--gb-fg);
+}
+.plan-extra-clear {
+  border: none;
+  background: transparent;
+  color: var(--gb-primary-text);
+  font-size: 10.5px;
+  cursor: pointer;
+  padding: 0;
+}
+.plan-extra-clear:hover {
+  text-decoration: underline;
+}
+.plan-extra-textarea {
+  min-height: 62px;
+  resize: vertical;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.plan-link-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.plan-link-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 1.5px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  background: color-mix(in srgb, var(--gb-fg) 8%, transparent);
+  color: var(--gb-muted);
+}
+.plan-link-pill strong {
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.plan-link-pill.is-feishu {
+  background: rgba(51, 112, 255, 0.14);
+  color: color-mix(in srgb, #3370ff 82%, var(--gb-fg));
+}
+.plan-link-pill.is-apifox {
+  background: rgba(249, 115, 22, 0.15);
+  color: color-mix(in srgb, #f97316 82%, var(--gb-fg));
+}
+.plan-link-pill.is-design {
+  background: rgba(168, 85, 247, 0.15);
+  color: color-mix(in srgb, #a855f7 82%, var(--gb-fg));
+}
+.plan-link-pill.is-doc {
+  background: rgba(16, 185, 129, 0.14);
+  color: color-mix(in srgb, #10b981 82%, var(--gb-fg));
+}
+.plp-host {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.85;
 }
 </style>
