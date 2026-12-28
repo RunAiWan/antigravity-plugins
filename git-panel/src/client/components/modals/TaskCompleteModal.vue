@@ -34,7 +34,7 @@ const labels = computed(() => {
     heading: isBug.value ? (isZentao.value ? '解决 Bug' : '提交复测') : '完成任务',
     confirmText: isBug.value ? (isZentao.value ? '确认解决' : '确认提交') : '确认完成',
     hint: isBug.value
-      ? (isZentao.value ? '可选填修复说明，确认后将同步 Bug 状态为「已解决」。' : '可选填修复说明，确认后将同步缺陷状态为「待回归」（已修复）。')
+      ? (isZentao.value ? '可选填修复说明，确认后将同步 Bug 状态为「已解决」。' : '可选填修复说明，确认后将同步缺陷状态为「已解决」（已修复，待测试复测）。')
       : '可选填完成依据。',
     warn: isBug.value ? '' : (isZentao.value ? '同步至禅道后将标记任务为已完成。' : '同步至研发协作平台后不可重开。'),
     placeholder: isBug.value

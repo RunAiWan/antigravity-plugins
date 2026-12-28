@@ -77,7 +77,7 @@ function getTaskFlowAction(it: any): 'start' | 'complete' | '' {
   const st = String(it.status || '').trim().toLowerCase();
   if (it.type === 'bug') {
     if (st !== 'active') return '';
-    return String(it.rawState || '').trim().toLowerCase() === 'triage' || String(it.statusLabel || '').trim() === '待分派'
+    return String(it.rawState || '').trim().toLowerCase() === 'triage' || ['待处理', '待分派'].includes(String(it.statusLabel || '').trim())
       ? 'start'
       : 'complete';
   }

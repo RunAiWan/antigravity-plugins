@@ -144,7 +144,7 @@ function getFlowAction(b: ZentaoBindingItem | null | undefined): 'start' | 'comp
   if (!b || !['devcollab', 'zentao'].includes(b.provider)) return '';
   if (b.type === 'bug') {
     if (b.status !== 'active') return '';
-    return String(b.rawState || '').toLowerCase() === 'triage' || b.statusLabel === '待分派'
+    return String(b.rawState || '').toLowerCase() === 'triage' || ['待处理', '待分派'].includes(String(b.statusLabel || '').trim())
       ? 'start'
       : 'complete';
   }

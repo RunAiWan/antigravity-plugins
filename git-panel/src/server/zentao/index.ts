@@ -203,9 +203,9 @@ export const DC_TASK_STATE_MAP = {
 };
 
 export const DC_DEFECT_STATE_MAP = {
-  triage: { status: 'active', label: '待分派' },
+  triage: { status: 'active', label: '待处理' },
   in_progress: { status: 'active', label: '修复中' },
-  retest: { status: 'resolved', label: '待回归' },
+  retest: { status: 'resolved', label: '已解决' },
   closed: { status: 'closed', label: '已关闭' },
 };
 
@@ -1034,6 +1034,8 @@ export function computeZentaoBindingsForRepo(mainRepoRoot) {
       if (raw.provider !== 'devcollab' && !String(raw.key || '').startsWith('dc:')) continue;
       const recKey = raw.key || `dc:${raw.type || 'task'}:${raw.id}`;
       const cached = liveMap.get(recKey) || devCollabBoundItemCache.get(recKey)?.item;
+      const effectiveRawState = String((cached ? cached.rawState : '') || raw.rawState || '').trim().toLowerCase();
+      const canonicalDefect = raw.type === 'bug' && effectiveRawState ? DC_DEFECT_STATE_MAP[effectiveRawState] : null;
       const merged = normalizeZtItem(
         {
           ...raw,
@@ -1053,6 +1055,7 @@ export function computeZentaoBindingsForRepo(mainRepoRoot) {
             backendName: cached.backendName || raw.backendName,
             url: cached.url || raw.url,
           } : {}),
+          ...(canonicalDefect ? { status: canonicalDefect.status, statusLabel: canonicalDefect.label } : {}),
         },
         raw.type || 'task',
         dcBase,
@@ -2181,7 +2184,7 @@ export function syncDevCollabItemStateLocally(itemId, isBug, patchedFields) {
     const nextRawState = String(patchedFields?.rawState || '').trim().toLowerCase();
     const stillActive = nextStatus === 'active' || ['triage', 'in_progress'].includes(nextRawState);
     if (stillActive) {
-      // 仍在处理中（如 待分派 -> 修复中）：原地更新关联缺陷缓存，避免刷新瞬间关联缺陷列表短暂闪烁为空
+      // 仍在处理中（如 待处理 -> 修复中）：原地更新关联缺陷缓存，避免刷新瞬间关联缺陷列表短暂闪烁为空
       for (const entry of devCollabReqBugsCache.values()) {
         if (!entry || !Array.isArray(entry.bugs)) continue;
         entry.bugs = entry.bugs.map((b) => (
@@ -2344,7 +2347,7 @@ export async function startDevCollabItem(
     if (defect.requirementId) requirementId = String(defect.requirementId).trim();
     let lockVersion = Number(defect.lockVersion || 1);
     if (curState === 'retest' || curState === 'closed') {
-      const mappedDone = DC_DEFECT_STATE_MAP[curState] || { status: 'resolved', label: '待回归' };
+      const mappedDone = DC_DEFECT_STATE_MAP[curState] || { status: 'resolved', label: '已解决' };
       syncDevCollabItemStateLocally(itemId, true, { status: mappedDone.status, statusLabel: mappedDone.label, rawState: curState, scopeTag: 'finished' });
       return { ok: false, error: `该缺陷在平台已是「${mappedDone.label}」，无法重新开始` };
     }
@@ -2594,7 +2597,7 @@ export async function completeDevCollabItem(
   }
 
   const mapped = isBug
-    ? (DC_DEFECT_STATE_MAP[finalRawState] || { status: 'resolved', label: '待回归' })
+    ? (DC_DEFECT_STATE_MAP[finalRawState] || { status: 'resolved', label: '已解决' })
     : (DC_TASK_STATE_MAP[finalRawState] || { status: 'done', label: '已完成' });
   const patchedFields = {
     status: mapped.status,
