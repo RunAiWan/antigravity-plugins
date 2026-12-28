@@ -195,8 +195,10 @@ app.api('/api/zentao/tasks', async (data) => {
     const live = isZentao
       ? await fetchZentaoItems(cfg.zentao, { forceRefresh })
       : await fetchDevCollabItems(cfg.devcollab, { forceRefresh });
+    // 拉取完成后重新计算绑定视图，确保刚回写的最新状态（含已转交复测的缺陷）立刻反映到响应中
+    const freshBindings: Record<string, any> = mainRepoRoot ? computeZentaoBindingsForRepo(mainRepoRoot) : {};
     const boundBranchByTaskKey = new Map();
-    for (const [bName, bItem] of Object.entries(bindings)) {
+    for (const [bName, bItem] of Object.entries(freshBindings)) {
       for (const sub of extractBindingItems(bItem)) {
         if (sub?.key && !boundBranchByTaskKey.has(sub.key)) {
           boundBranchByTaskKey.set(sub.key, bName);
@@ -207,7 +209,7 @@ app.api('/api/zentao/tasks', async (data) => {
     for (const it of live.items) {
       if (it?.key) byKey.set(it.key, it);
     }
-    for (const bItem of Object.values(bindings)) {
+    for (const bItem of Object.values(freshBindings)) {
       for (const sub of extractBindingItems(bItem)) {
         if (sub?.key && !byKey.has(sub.key)) {
           byKey.set(sub.key, { ...sub, scopeTag: 'bound' });
@@ -238,7 +240,7 @@ app.api('/api/zentao/tasks', async (data) => {
       warning: live.warning || '',
       finishedMeta: { loadedPages: 1, pageTotal: 1, total: 0, hasMore: false },
       items,
-      bindings,
+      bindings: freshBindings,
     };
   } catch (err) {
     return { ok: false, error: err?.message || '获取任务列表失败' };

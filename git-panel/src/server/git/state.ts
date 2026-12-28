@@ -284,7 +284,7 @@ export async function getRepoState(workspaceInput, prevEtag = '', opts: any = {}
       const bugsSig = Array.isArray(it.relatedBugs)
         ? it.relatedBugs.map((bug: any) => `${bug.id}:${bug.rawState || bug.status || ''}:${bug.assigneeId || ''}`).join(',')
         : '';
-      return `${it.key}:${it.status || ''}:${it.title || ''}:${it.backendName || ''}:[${bugsSig}]`;
+      return `${it.key}:${it.status || ''}:${it.rawState || ''}:${it.statusLabel || ''}:${it.assigneeId || ''}:${it.title || ''}:${it.backendName || ''}:[${bugsSig}]`;
     }).join(';');
     return `${k}=(${itemsSig})`;
   }).join('|');

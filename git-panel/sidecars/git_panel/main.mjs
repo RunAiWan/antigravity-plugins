@@ -4305,12 +4305,16 @@ var devCollabLiveCache = {
 var DEVCOLLAB_REQ_BUGS_TTL_MS = 6e4;
 var devCollabReqBugsCache = /* @__PURE__ */ new Map();
 var devCollabReqBugsInflight = /* @__PURE__ */ new Map();
+var DEVCOLLAB_BOUND_SYNC_TTL_MS = 3e4;
+var devCollabBoundItemCache = /* @__PURE__ */ new Map();
+var devCollabBoundItemInflight = /* @__PURE__ */ new Map();
 function reqBugsCacheKey(baseUrl, assigneeId, projectId, requirementId) {
   return `${String(baseUrl || "").trim().replace(/\/+$/, "")}|${String(assigneeId || "").trim()}|${String(projectId || "").trim()}|${String(requirementId || "").trim()}`;
 }
 function invalidateDevCollabReqBugsCache(projectId = "", requirementId = "") {
   if (!projectId && !requirementId) {
     devCollabReqBugsCache.clear();
+    devCollabBoundItemCache.clear();
     return;
   }
   const suffix = `|${String(projectId || "").trim()}|${String(requirementId || "").trim()}`;
@@ -4319,6 +4323,16 @@ function invalidateDevCollabReqBugsCache(projectId = "", requirementId = "") {
       devCollabReqBugsCache.delete(key);
     } else if (projectId && requirementId && key.endsWith(suffix)) {
       devCollabReqBugsCache.delete(key);
+    }
+  }
+  for (const [k, entry] of devCollabBoundItemCache.entries()) {
+    const it = entry?.item;
+    if (!it) {
+      devCollabBoundItemCache.delete(k);
+      continue;
+    }
+    if (requirementId && String(it.story || "").trim() === String(requirementId).trim() || projectId && String(it.projectId || "").trim() === String(projectId).trim()) {
+      devCollabBoundItemCache.delete(k);
     }
   }
 }
@@ -4362,6 +4376,7 @@ function writeTaskSourceConfig(nextCfg) {
   const ok = writeJsonFileSafe(TASK_SOURCE_FILE, normalized);
   devCollabLiveCache = { at: 0, cacheKey: "", items: [], projects: [], people: [], warning: "" };
   devCollabReqBugsCache.clear();
+  devCollabBoundItemCache.clear();
   zentaoLiveCache = { at: 0, cacheKey: "", items: [], warning: "" };
   zentaoTokenCache.clear();
   return { ok, config: normalized };
@@ -4554,6 +4569,209 @@ function getCachedRelatedBugsForBinding(binding, dcBase, selfAssigneeId = "") {
   }
   return cached;
 }
+async function fetchSingleDevCollabBoundItem(dcCfg, rawItem, {
+  baseUrl = "",
+  peopleMap = null,
+  reqMap = null,
+  reqBackendMap = null,
+  forceRefresh = false
+} = {}) {
+  const id = String(rawItem?.id || "").trim();
+  if (!id) return null;
+  const type = rawItem?.type === "bug" ? "bug" : "task";
+  const recKey = String(rawItem?.key || `dc:${type}:${id}`).trim();
+  const cleanBase = String(baseUrl || dcCfg?.baseUrl || "").trim().replace(/\/+$/, "");
+  const now = Date.now();
+  const cached = devCollabBoundItemCache.get(recKey);
+  if (!forceRefresh && cached && now - cached.at < DEVCOLLAB_BOUND_SYNC_TTL_MS) {
+    return cached.item;
+  }
+  const inflight = devCollabBoundItemInflight.get(recKey);
+  if (inflight) {
+    return inflight;
+  }
+  const p = (async () => {
+    try {
+      if (type === "bug") {
+        const dRes = await devCollabApiRequest(dcCfg, `/open/v1/defects/${encodeURIComponent(id)}`, { timeoutMs: 6e3 });
+        if (!dRes.ok || !dRes.data?.id) return null;
+        const d = dRes.data;
+        const rawState2 = String(d.state || "triage").trim().toLowerCase();
+        const st2 = DC_DEFECT_STATE_MAP[rawState2] || { status: "active", label: rawState2 || "待处理" };
+        const defAssigneeId = String(d.assigneeId || "").trim();
+        const assigneeName2 = String(d.assigneeName || peopleMap?.get(defAssigneeId)?.name || "").trim();
+        const story2 = String(d.requirementId || rawItem?.story || "").trim();
+        const req2 = story2 && reqMap ? reqMap.get(story2) : null;
+        const reqTitle2 = req2?.currentContent?.content?.title || req2?.currentContent?.fullContent?.title || rawItem?.storyTitle || "";
+        const projectId2 = String(d.projectId || rawItem?.projectId || "").trim();
+        const backendName2 = story2 && reqBackendMap?.get(story2) || rawItem?.backendName || "";
+        const item2 = normalizeZtItem(
+          {
+            provider: "devcollab",
+            itemType: "bug",
+            id: String(d.id),
+            code: String(d.code || rawItem?.code || "").trim(),
+            title: String(d.title || d.code || rawItem?.title || `缺陷 ${String(d.id).slice(0, 8)}`).trim(),
+            status: st2.status,
+            statusLabel: st2.label,
+            rawState: rawState2,
+            story: story2,
+            storyCode: String(d.requirementCode || req2?.code || rawItem?.storyCode || "").trim(),
+            storyTitle: String(reqTitle2 || "").trim(),
+            projectId: projectId2,
+            projectName: String(rawItem?.projectName || "").trim(),
+            assigneeId: defAssigneeId,
+            assigneeName: assigneeName2,
+            backendName: String(backendName2 || "").trim(),
+            url: cleanBase ? `${cleanBase}/` : String(rawItem?.url || ""),
+            scopeTag: "bound"
+          },
+          "bug",
+          cleanBase
+        );
+        if (item2) devCollabBoundItemCache.set(recKey, { at: Date.now(), item: item2 });
+        return item2;
+      }
+      const tRes = await devCollabApiRequest(dcCfg, `/open/v1/local-tasks/${encodeURIComponent(id)}`, { timeoutMs: 6e3 });
+      const task = tRes.data?.task || (tRes.data?.id ? tRes.data : null);
+      if (!tRes.ok || !task?.id) return null;
+      const content = task.content && typeof task.content === "object" ? task.content : {};
+      const rawState = String(task.state || "pending").trim().toLowerCase();
+      const st = DC_TASK_STATE_MAP[rawState] || { status: "doing", label: rawState || "进行中" };
+      const taskAssigneeId = String(content.assigneeId || task.assigneeId || "").trim();
+      const assigneeName = String(peopleMap?.get(taskAssigneeId)?.name || rawItem?.assigneeName || "").trim();
+      const story = String(task.requirementId || rawItem?.story || "").trim();
+      const req = story && reqMap ? reqMap.get(story) : null;
+      const reqTitle = req?.currentContent?.content?.title || req?.currentContent?.fullContent?.title || rawItem?.storyTitle || "";
+      const projectId = String(task.projectId || rawItem?.projectId || "").trim();
+      const backendName = story && reqBackendMap?.get(story) || rawItem?.backendName || "";
+      const item = normalizeZtItem(
+        {
+          provider: "devcollab",
+          itemType: "task",
+          id: String(task.id),
+          code: String(task.code || rawItem?.code || "").trim(),
+          title: String(content.title || task.code || rawItem?.title || `任务 ${String(task.id).slice(0, 8)}`).trim(),
+          status: st.status,
+          statusLabel: st.label,
+          rawState,
+          story,
+          storyCode: String(req?.code || rawItem?.storyCode || "").trim(),
+          storyTitle: String(reqTitle || "").trim(),
+          projectId,
+          projectName: String(rawItem?.projectName || "").trim(),
+          assigneeId: taskAssigneeId,
+          assigneeName,
+          backendName: String(backendName || "").trim(),
+          url: cleanBase ? `${cleanBase}/` : String(rawItem?.url || ""),
+          scopeTag: "bound"
+        },
+        "task",
+        cleanBase
+      );
+      if (item) devCollabBoundItemCache.set(recKey, { at: Date.now(), item });
+      return item;
+    } catch {
+      return null;
+    }
+  })();
+  devCollabBoundItemInflight.set(recKey, p);
+  try {
+    return await p;
+  } finally {
+    if (devCollabBoundItemInflight.get(recKey) === p) {
+      devCollabBoundItemInflight.delete(recKey);
+    }
+  }
+}
+async function syncDevCollabBoundStoreItems(dcCfg, seedByKey = /* @__PURE__ */ new Map(), {
+  forceRefresh = false,
+  peopleMap = null,
+  reqMap = null,
+  reqBackendMap = null,
+  onlyKeys = null
+} = {}) {
+  const baseUrl = String(dcCfg?.baseUrl || "").trim().replace(/\/+$/, "");
+  const byKey = new Map(seedByKey);
+  if (!baseUrl || !dcCfg?.token) return { changed: false, byKey };
+  const store = readLocalZentaoBindingsStore({ bypassCache: true });
+  const missingByKey = /* @__PURE__ */ new Map();
+  for (const rec of Object.values(store.bindings || {})) {
+    if (!rec) continue;
+    for (const it of extractBindingItems(rec)) {
+      if (!it || it.provider !== "devcollab" && !String(it.key || "").startsWith("dc:")) continue;
+      const recKey = String(it.key || `dc:${it.type || "task"}:${it.id}`).trim();
+      if (!recKey || !it.id) continue;
+      if (onlyKeys && onlyKeys.size > 0 && !onlyKeys.has(recKey)) continue;
+      if (!byKey.has(recKey) && !missingByKey.has(recKey)) {
+        missingByKey.set(recKey, { ...it, key: recKey });
+      }
+    }
+  }
+  if (missingByKey.size > 0) {
+    const missingList = Array.from(missingByKey.values());
+    await runWithConcurrency(missingList, 4, async (rawItem) => {
+      const fresh = await fetchSingleDevCollabBoundItem(dcCfg, rawItem, {
+        baseUrl,
+        peopleMap,
+        reqMap,
+        reqBackendMap,
+        forceRefresh
+      });
+      if (fresh?.key) {
+        byKey.set(fresh.key, fresh);
+      }
+    });
+  }
+  if (!byKey.size) return { changed: false, byKey };
+  const latestStore = readLocalZentaoBindingsStore({ bypassCache: true });
+  let changed = false;
+  for (const [k, rec] of Object.entries(latestStore.bindings || {})) {
+    if (!rec) continue;
+    const items = extractBindingItems(rec);
+    if (!items.length) continue;
+    let recChanged = false;
+    const nextItems = items.map((it) => {
+      const recKey = String(it.key || `dc:${it.type || "task"}:${it.id}`).trim();
+      const hit = byKey.get(recKey);
+      if (!hit) return it;
+      const nextBackend = hit.backendName || it.backendName || "";
+      const nextAssigneeId = hit.assigneeId !== void 0 ? String(hit.assigneeId || "") : String(it.assigneeId || "");
+      const nextAssigneeName = hit.assigneeName !== void 0 ? String(hit.assigneeName || "") : String(it.assigneeName || "");
+      if (nextBackend !== (it.backendName || "") || (hit.title || "") !== (it.title || "") || (hit.status || "") !== (it.status || "") || (hit.statusLabel || "") !== (it.statusLabel || "") || (hit.rawState || "") !== (it.rawState || "") || nextAssigneeId !== (it.assigneeId || "") || nextAssigneeName !== (it.assigneeName || "")) {
+        recChanged = true;
+        return {
+          ...it,
+          title: hit.title || it.title,
+          code: hit.code || it.code,
+          displayId: hit.displayId || it.displayId,
+          status: hit.status || it.status,
+          statusLabel: hit.statusLabel || it.statusLabel,
+          rawState: hit.rawState || it.rawState,
+          assigneeId: nextAssigneeId,
+          assigneeName: nextAssigneeName,
+          backendName: nextBackend,
+          story: hit.story || it.story,
+          storyCode: hit.storyCode || it.storyCode,
+          storyTitle: hit.storyTitle || it.storyTitle,
+          projectId: hit.projectId || it.projectId,
+          url: hit.url || it.url
+        };
+      }
+      return it;
+    });
+    if (recChanged) {
+      latestStore.bindings[k] = {
+        ...rec,
+        ...nextItems[0],
+        items: nextItems
+      };
+      changed = true;
+    }
+  }
+  if (changed) writeLocalZentaoBindingsStore(latestStore);
+  return { changed, byKey };
+}
 async function refreshDevCollabRelatedBugs(bindings, activeBranches, { forceRefresh = false } = {}) {
   const cfg = readTaskSourceConfig();
   const dcCfg = cfg.devcollab;
@@ -4562,11 +4780,14 @@ async function refreshDevCollabRelatedBugs(bindings, activeBranches, { forceRefr
   const selfAssigneeId = String(dcCfg.assigneeId || "").trim();
   if (!selfAssigneeId) return false;
   const targets = /* @__PURE__ */ new Map();
+  const boundKeys = /* @__PURE__ */ new Set();
   for (const [branch, b] of Object.entries(bindings || {})) {
     if (!b) continue;
     if (activeBranches && activeBranches.size > 0 && !activeBranches.has(branch)) continue;
     for (const item of extractBindingItems(b)) {
       if (!item || item.provider !== "devcollab") continue;
+      const recKey = String(item.key || `dc:${item.type || "task"}:${item.id || ""}`).trim();
+      if (recKey && item.id) boundKeys.add(recKey);
       const projectId = String(item.projectId || "").trim();
       const story = String(item.story || "").trim();
       if (!projectId || !story) continue;
@@ -4574,7 +4795,7 @@ async function refreshDevCollabRelatedBugs(bindings, activeBranches, { forceRefr
       if (!targets.has(k)) targets.set(k, { projectId, story });
     }
   }
-  if (!targets.size) return false;
+  if (!targets.size && !boundKeys.size) return false;
   const now = Date.now();
   const toFetch = [];
   const waitPromises = [];
@@ -4590,6 +4811,10 @@ async function refreshDevCollabRelatedBugs(bindings, activeBranches, { forceRefr
     toFetch.push({ key, ...info });
   }
   let updated = false;
+  const boundSyncPromise = boundKeys.size > 0 ? syncDevCollabBoundStoreItems(dcCfg, /* @__PURE__ */ new Map(), { forceRefresh, onlyKeys: boundKeys }).then((res) => {
+    if (res.changed) updated = true;
+  }).catch(() => {
+  }) : Promise.resolve();
   if (toFetch.length) {
     const runOne = async ({ key, projectId, story }) => {
       const p = (async () => {
@@ -4659,6 +4884,7 @@ async function refreshDevCollabRelatedBugs(bindings, activeBranches, { forceRefr
     };
     await runWithConcurrency(toFetch, 4, runOne);
   }
+  await boundSyncPromise;
   if (waitPromises.length) {
     await Promise.allSettled(waitPromises);
   }
@@ -4778,7 +5004,7 @@ function computeZentaoBindingsForRepo(mainRepoRoot) {
     for (const raw of rawItems) {
       if (raw.provider !== "devcollab" && !String(raw.key || "").startsWith("dc:")) continue;
       const recKey = raw.key || `dc:${raw.type || "task"}:${raw.id}`;
-      const cached = liveMap.get(recKey);
+      const cached = liveMap.get(recKey) || devCollabBoundItemCache.get(recKey)?.item;
       const merged = normalizeZtItem(
         {
           ...raw,
@@ -4787,6 +5013,8 @@ function computeZentaoBindingsForRepo(mainRepoRoot) {
             status: cached.status || raw.status,
             statusLabel: cached.statusLabel || raw.statusLabel,
             rawState: cached.rawState || raw.rawState,
+            assigneeId: cached.assigneeId !== void 0 ? cached.assigneeId : raw.assigneeId,
+            assigneeName: cached.assigneeName !== void 0 ? cached.assigneeName : raw.assigneeName,
             story: cached.story || raw.story,
             storyCode: cached.storyCode || raw.storyCode,
             storyTitle: cached.storyTitle || raw.storyTitle,
@@ -5025,13 +5253,13 @@ function mapDevCollabTaskToItem(task, { req, project, peopleMap, baseUrl, assign
     baseUrl
   );
 }
-function mapDevCollabDefectToItem(defect, { reqMap, project, peopleMap, baseUrl, assigneeId, backendName = "" }) {
+function mapDevCollabDefectToItem(defect, { reqMap, project, peopleMap, baseUrl, assigneeId, backendName = "", allowOtherAssignee = false }) {
   if (!defect || !defect.id) return null;
   const rawState = String(defect.state || "triage").trim().toLowerCase();
   const st = DC_DEFECT_STATE_MAP[rawState] || { status: "active", label: rawState || "激活" };
   const defAssigneeId = String(defect.assigneeId || "").trim();
-  if (assigneeId && defAssigneeId !== assigneeId) return null;
-  const assigneeName = peopleMap.get(defAssigneeId)?.name || "";
+  if (!allowOtherAssignee && assigneeId && defAssigneeId !== assigneeId) return null;
+  const assigneeName = String(defect.assigneeName || peopleMap.get(defAssigneeId)?.name || "").trim();
   const isActiveState = st.status === "active";
   const isFinishedState = st.status === "resolved" || st.status === "closed";
   const scopeTag = isActiveState ? "assigned" : isFinishedState ? "finished" : "all";
@@ -5086,6 +5314,11 @@ async function fetchDevCollabItems(dcCfg, { forceRefresh = false } = {}) {
   const cacheKey = `${baseUrl}|${token.slice(0, 12)}|${assigneeId}|${selectedIds.join(",")}`;
   const now = Date.now();
   if (!forceRefresh && devCollabLiveCache.cacheKey === cacheKey && devCollabLiveCache.items.length > 0 && now - devCollabLiveCache.at < 6e4) {
+    await syncDevCollabBoundStoreItems(
+      dcCfg,
+      new Map(devCollabLiveCache.items.map((it) => [it.key, it])),
+      { forceRefresh: false }
+    );
     return {
       items: devCollabLiveCache.items,
       projects: devCollabLiveCache.projects,
@@ -5173,41 +5406,13 @@ async function fetchDevCollabItems(dcCfg, { forceRefresh = false } = {}) {
     const it = mapDevCollabDefectToItem(defect, { reqMap, project, peopleMap, baseUrl, assigneeId, backendName: defectBackendName });
     if (it) collected.push(it);
   }
-  if (collected.length) {
-    const byKey = new Map(collected.map((it) => [it.key, it]));
-    const store = readLocalZentaoBindingsStore();
-    let changed = false;
-    for (const [k, rec] of Object.entries(store.bindings || {})) {
-      if (!rec) continue;
-      const items = extractBindingItems(rec);
-      if (!items.length) continue;
-      let recChanged = false;
-      const nextItems = items.map((it) => {
-        const hit = byKey.get(it.key || `dc:${it.type || "task"}:${it.id}`);
-        if (!hit) return it;
-        if ((hit.backendName || "") !== (it.backendName || "") || (hit.status || "") !== (it.status || "") || (hit.statusLabel || "") !== (it.statusLabel || "") || (hit.rawState || "") !== (it.rawState || "")) {
-          recChanged = true;
-          return {
-            ...it,
-            status: hit.status || it.status,
-            statusLabel: hit.statusLabel || it.statusLabel,
-            rawState: hit.rawState || it.rawState,
-            backendName: hit.backendName || ""
-          };
-        }
-        return it;
-      });
-      if (recChanged) {
-        store.bindings[k] = {
-          ...rec,
-          ...nextItems[0],
-          items: nextItems
-        };
-        changed = true;
-      }
-    }
-    if (changed) writeLocalZentaoBindingsStore(store);
-  }
+  const byKey = new Map(collected.map((it) => [it.key, it]));
+  await syncDevCollabBoundStoreItems(dcCfg, byKey, {
+    forceRefresh,
+    peopleMap,
+    reqMap,
+    reqBackendMap
+  });
   const warning = "";
   const projectsSummary = allProjects.map((p) => ({ id: String(p.id), name: String(p.name || p.id), active: p.active !== false }));
   const peopleSummary = Array.from(peopleMap.values()).sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
@@ -5238,7 +5443,14 @@ async function lookupDevCollabItem(dcCfg, rawIdOrCode, type = "task") {
   if (cleanType === "bug") {
     const dRes = await devCollabApiRequest(dcCfg, `/open/v1/defects/${encodeURIComponent(query)}`, { timeoutMs: 8e3 });
     if (dRes.ok && dRes.data?.id) {
-      return mapDevCollabDefectToItem(dRes.data, { reqMap: /* @__PURE__ */ new Map(), project: null, peopleMap: /* @__PURE__ */ new Map(), baseUrl, assigneeId });
+      return mapDevCollabDefectToItem(dRes.data, {
+        reqMap: /* @__PURE__ */ new Map(),
+        project: null,
+        peopleMap: /* @__PURE__ */ new Map(),
+        baseUrl,
+        assigneeId,
+        allowOtherAssignee: true
+      });
     }
   } else {
     const tRes = await devCollabApiRequest(dcCfg, `/open/v1/local-tasks/${encodeURIComponent(query)}`, { timeoutMs: 8e3 });
@@ -5764,13 +5976,25 @@ async function saveBranchZentaoBindings({
   return normalizedList;
 }
 function syncDevCollabItemStateLocally(itemId, isBug, patchedFields) {
+  const targetId = String(itemId || "").trim();
+  devCollabBoundItemCache.delete(`dc:${isBug ? "bug" : "task"}:${targetId}`);
   if (isBug) {
-    invalidateDevCollabReqBugsCache();
+    const nextStatus = String(patchedFields?.status || "").trim().toLowerCase();
+    const nextRawState = String(patchedFields?.rawState || "").trim().toLowerCase();
+    const stillActive = nextStatus === "active" || ["triage", "in_progress"].includes(nextRawState);
+    if (stillActive) {
+      for (const entry of devCollabReqBugsCache.values()) {
+        if (!entry || !Array.isArray(entry.bugs)) continue;
+        entry.bugs = entry.bugs.map((b) => String(b?.id || "") === targetId ? { ...b, ...patchedFields } : b);
+      }
+    } else {
+      invalidateDevCollabReqBugsCache();
+    }
   }
   if (Array.isArray(devCollabLiveCache.items) && devCollabLiveCache.items.length) {
-    devCollabLiveCache.items = devCollabLiveCache.items.map((it) => String(it.id) === itemId && it.type === "bug" === isBug ? { ...it, ...patchedFields } : it);
+    devCollabLiveCache.items = devCollabLiveCache.items.map((it) => String(it.id) === targetId && it.type === "bug" === isBug ? { ...it, ...patchedFields } : it);
   }
-  const store = readLocalZentaoBindingsStore();
+  const store = readLocalZentaoBindingsStore({ bypassCache: true });
   let storeChanged = false;
   for (const [k, rec] of Object.entries(store.bindings || {})) {
     if (!rec) continue;
@@ -5778,7 +6002,7 @@ function syncDevCollabItemStateLocally(itemId, isBug, patchedFields) {
     if (!items.length) continue;
     let recChanged = false;
     const nextItems = items.map((it) => {
-      if (String(it.id) === itemId && it.type === "bug" === isBug) {
+      if (String(it.id) === targetId && it.type === "bug" === isBug) {
         recChanged = true;
         return { ...it, ...patchedFields };
       }
@@ -6756,7 +6980,7 @@ async function getRepoState(workspaceInput, prevEtag = "", opts = {}) {
     const items = Array.isArray(b.items) && b.items.length ? b.items : [b];
     const itemsSig = items.map((it) => {
       const bugsSig = Array.isArray(it.relatedBugs) ? it.relatedBugs.map((bug) => `${bug.id}:${bug.rawState || bug.status || ""}:${bug.assigneeId || ""}`).join(",") : "";
-      return `${it.key}:${it.status || ""}:${it.title || ""}:${it.backendName || ""}:[${bugsSig}]`;
+      return `${it.key}:${it.status || ""}:${it.rawState || ""}:${it.statusLabel || ""}:${it.assigneeId || ""}:${it.title || ""}:${it.backendName || ""}:[${bugsSig}]`;
     }).join(";");
     return `${k}=(${itemsSig})`;
   }).join("|");
@@ -10862,8 +11086,39 @@ function registerWorktreeRoutes(app2) {
           effectiveBranch = head.currentBranch;
         }
       }
+      let effectiveBugs = bugs;
+      const tsCfg = readTaskSourceConfig();
+      if (tsCfg.provider === "devcollab" && tsCfg.devcollab?.baseUrl && tsCfg.devcollab?.token) {
+        const startedMap = /* @__PURE__ */ new Map();
+        await runWithConcurrency(bugs, 4, async (bug) => {
+          const bugId = String(bug?.id || "").trim();
+          if (!bugId) return;
+          const startRes = await startDevCollabItem(
+            tsCfg.devcollab,
+            { ...bug, type: "bug" },
+            "开始修复缺陷",
+            { workspace: wtPath, branch: effectiveBranch }
+          ).catch(() => null);
+          if (startRes?.ok && startRes.patchedFields) {
+            startedMap.set(bugId, startRes.patchedFields);
+          }
+        });
+        if (startedMap.size > 0) {
+          effectiveBugs = bugs.map((bug) => {
+            const patched = startedMap.get(String(bug?.id || "").trim());
+            return patched ? { ...bug, ...patched } : bug;
+          });
+        }
+      }
+      const hintedMain = String(data.mainRepoRoot || "").trim();
+      let mainRepoRoot = hintedMain && existsSync14(hintedMain) ? hintedMain : wtPath && existsSync14(wtPath) ? inferMainRepoFromWorktreePath(wtPath) : "";
+      if (!mainRepoRoot && wtPath && existsSync14(wtPath)) {
+        const worktrees = await getWorktreesBasic(wtPath).catch(() => []);
+        mainRepoRoot = worktrees[0]?.path || wtPath;
+      }
+      const freshBindings = mainRepoRoot ? computeZentaoBindingsForRepo(mainRepoRoot) : void 0;
       const built = buildDevCollabFixBugPrompt({
-        bugs,
+        bugs: effectiveBugs,
         branch: effectiveBranch,
         worktreePath: wtPath,
         taskBinding
@@ -10874,17 +11129,12 @@ function registerWorktreeRoutes(app2) {
           title: built.title,
           prompt: built.prompt,
           codes: built.codes,
+          bindings: freshBindings,
           timingMs: Date.now() - startedAt
         };
       }
       if (!wtPath || !existsSync14(wtPath)) {
         return { ok: false, error: "工作树目录不存在" };
-      }
-      const hintedMain = String(data.mainRepoRoot || "").trim();
-      let mainRepoRoot = hintedMain && existsSync14(hintedMain) ? hintedMain : inferMainRepoFromWorktreePath(wtPath);
-      if (!mainRepoRoot) {
-        const worktrees = await getWorktreesBasic(wtPath).catch(() => []);
-        mainRepoRoot = worktrees[0]?.path || wtPath;
       }
       const isMain = typeof data.isMain === "boolean" ? data.isMain : samePath(wtPath, mainRepoRoot);
       const info = await ensureConversationForWorkspace(wtPath, effectiveBranch, true, {
@@ -10895,7 +11145,7 @@ function registerWorktreeRoutes(app2) {
         resolveInitialPrompt: async () => ({
           title: built.title,
           prompt: built.prompt,
-          item: bugs[0]
+          item: effectiveBugs[0]
         })
       });
       const codeLabel = built.codes.join("、");
@@ -10904,6 +11154,7 @@ function registerWorktreeRoutes(app2) {
         ...info,
         codes: built.codes,
         prompt: built.prompt,
+        bindings: freshBindings,
         timingMs: Date.now() - startedAt,
         message: `已为该工作树新建会话并触发 ${codeLabel} 缺陷修复${built.skillName ? `（${built.skillName}）` : ""}`
       };
@@ -11938,8 +12189,9 @@ function registerZentaoRoutes(app2) {
       }
       const isZentao = cfg.provider === "zentao";
       const live = isZentao ? await fetchZentaoItems(cfg.zentao, { forceRefresh }) : await fetchDevCollabItems(cfg.devcollab, { forceRefresh });
+      const freshBindings = mainRepoRoot ? computeZentaoBindingsForRepo(mainRepoRoot) : {};
       const boundBranchByTaskKey = /* @__PURE__ */ new Map();
-      for (const [bName, bItem] of Object.entries(bindings)) {
+      for (const [bName, bItem] of Object.entries(freshBindings)) {
         for (const sub of extractBindingItems(bItem)) {
           if (sub?.key && !boundBranchByTaskKey.has(sub.key)) {
             boundBranchByTaskKey.set(sub.key, bName);
@@ -11950,7 +12202,7 @@ function registerZentaoRoutes(app2) {
       for (const it of live.items) {
         if (it?.key) byKey.set(it.key, it);
       }
-      for (const bItem of Object.values(bindings)) {
+      for (const bItem of Object.values(freshBindings)) {
         for (const sub of extractBindingItems(bItem)) {
           if (sub?.key && !byKey.has(sub.key)) {
             byKey.set(sub.key, { ...sub, scopeTag: "bound" });
@@ -11979,7 +12231,7 @@ function registerZentaoRoutes(app2) {
         warning: live.warning || "",
         finishedMeta: { loadedPages: 1, pageTotal: 1, total: 0, hasMore: false },
         items,
-        bindings
+        bindings: freshBindings
       };
     } catch (err) {
       return { ok: false, error: err?.message || "获取任务列表失败" };

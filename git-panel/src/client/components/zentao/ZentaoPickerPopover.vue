@@ -219,6 +219,9 @@ async function loadTasks(force = false, moreFinished = false): Promise<void> {
       items.value = res.items;
       warning.value = res.warning || '';
       finishedMeta.value = res.finishedMeta || null;
+      if (res.bindings && typeof res.bindings === 'object' && repoStore.repo) {
+        repoStore.repo.zentaoBindings = res.bindings;
+      }
     } else if (res.error) {
       warning.value = res.error;
     }

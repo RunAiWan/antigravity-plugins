@@ -221,6 +221,9 @@ export let devCollabLiveCache = {
 const DEVCOLLAB_REQ_BUGS_TTL_MS = 60000;
 const devCollabReqBugsCache = new Map<string, { at: number; bugs: any[] }>();
 const devCollabReqBugsInflight = new Map<string, Promise<void>>();
+const DEVCOLLAB_BOUND_SYNC_TTL_MS = 30000;
+const devCollabBoundItemCache = new Map<string, { at: number; item: any }>();
+const devCollabBoundItemInflight = new Map<string, Promise<any>>();
 
 function reqBugsCacheKey(baseUrl: string, assigneeId: string, projectId: string, requirementId: string): string {
   return `${String(baseUrl || '').trim().replace(/\/+$/, '')}|${String(assigneeId || '').trim()}|${String(projectId || '').trim()}|${String(requirementId || '').trim()}`;
@@ -229,6 +232,7 @@ function reqBugsCacheKey(baseUrl: string, assigneeId: string, projectId: string,
 export function invalidateDevCollabReqBugsCache(projectId = '', requirementId = ''): void {
   if (!projectId && !requirementId) {
     devCollabReqBugsCache.clear();
+    devCollabBoundItemCache.clear();
     return;
   }
   const suffix = `|${String(projectId || '').trim()}|${String(requirementId || '').trim()}`;
@@ -237,6 +241,17 @@ export function invalidateDevCollabReqBugsCache(projectId = '', requirementId = 
       devCollabReqBugsCache.delete(key);
     } else if (projectId && requirementId && key.endsWith(suffix)) {
       devCollabReqBugsCache.delete(key);
+    }
+  }
+  for (const [k, entry] of devCollabBoundItemCache.entries()) {
+    const it = entry?.item;
+    if (!it) {
+      devCollabBoundItemCache.delete(k);
+      continue;
+    }
+    if ((requirementId && String(it.story || '').trim() === String(requirementId).trim())
+      || (projectId && String(it.projectId || '').trim() === String(projectId).trim())) {
+      devCollabBoundItemCache.delete(k);
     }
   }
 }
@@ -286,6 +301,7 @@ export function writeTaskSourceConfig(nextCfg) {
   const ok = writeJsonFileSafe(TASK_SOURCE_FILE, normalized);
   devCollabLiveCache = { at: 0, cacheKey: '', items: [], projects: [], people: [], warning: '' };
   devCollabReqBugsCache.clear();
+  devCollabBoundItemCache.clear();
   zentaoLiveCache = { at: 0, cacheKey: '', items: [], warning: '' };
   zentaoTokenCache.clear();
   return { ok, config: normalized };
@@ -506,6 +522,247 @@ function getCachedRelatedBugsForBinding(binding: any, dcBase: string, selfAssign
   return cached;
 }
 
+async function fetchSingleDevCollabBoundItem(
+  dcCfg: any,
+  rawItem: any,
+  {
+    baseUrl = '',
+    peopleMap = null,
+    reqMap = null,
+    reqBackendMap = null,
+    forceRefresh = false,
+  }: {
+    baseUrl?: string;
+    peopleMap?: Map<string, any> | null;
+    reqMap?: Map<string, any> | null;
+    reqBackendMap?: Map<string, string> | null;
+    forceRefresh?: boolean;
+  } = {},
+): Promise<any | null> {
+  const id = String(rawItem?.id || '').trim();
+  if (!id) return null;
+  const type = rawItem?.type === 'bug' ? 'bug' : 'task';
+  const recKey = String(rawItem?.key || `dc:${type}:${id}`).trim();
+  const cleanBase = String(baseUrl || dcCfg?.baseUrl || '').trim().replace(/\/+$/, '');
+  const now = Date.now();
+  const cached = devCollabBoundItemCache.get(recKey);
+  if (!forceRefresh && cached && now - cached.at < DEVCOLLAB_BOUND_SYNC_TTL_MS) {
+    return cached.item;
+  }
+  const inflight = devCollabBoundItemInflight.get(recKey);
+  if (inflight) {
+    return inflight;
+  }
+
+  const p = (async () => {
+    try {
+      if (type === 'bug') {
+        const dRes = await devCollabApiRequest(dcCfg, `/open/v1/defects/${encodeURIComponent(id)}`, { timeoutMs: 6000 });
+        if (!dRes.ok || !dRes.data?.id) return null;
+        const d = dRes.data;
+        const rawState = String(d.state || 'triage').trim().toLowerCase();
+        const st = DC_DEFECT_STATE_MAP[rawState] || { status: 'active', label: rawState || '待处理' };
+        const defAssigneeId = String(d.assigneeId || '').trim();
+        const assigneeName = String(d.assigneeName || peopleMap?.get(defAssigneeId)?.name || '').trim();
+        const story = String(d.requirementId || rawItem?.story || '').trim();
+        const req = story && reqMap ? reqMap.get(story) : null;
+        const reqTitle = req?.currentContent?.content?.title || req?.currentContent?.fullContent?.title || rawItem?.storyTitle || '';
+        const projectId = String(d.projectId || rawItem?.projectId || '').trim();
+        const backendName = (story && reqBackendMap?.get(story)) || rawItem?.backendName || '';
+        const item = normalizeZtItem(
+          {
+            provider: 'devcollab',
+            itemType: 'bug',
+            id: String(d.id),
+            code: String(d.code || rawItem?.code || '').trim(),
+            title: String(d.title || d.code || rawItem?.title || `缺陷 ${String(d.id).slice(0, 8)}`).trim(),
+            status: st.status,
+            statusLabel: st.label,
+            rawState,
+            story,
+            storyCode: String(d.requirementCode || req?.code || rawItem?.storyCode || '').trim(),
+            storyTitle: String(reqTitle || '').trim(),
+            projectId,
+            projectName: String(rawItem?.projectName || '').trim(),
+            assigneeId: defAssigneeId,
+            assigneeName,
+            backendName: String(backendName || '').trim(),
+            url: cleanBase ? `${cleanBase}/` : String(rawItem?.url || ''),
+            scopeTag: 'bound',
+          },
+          'bug',
+          cleanBase,
+        );
+        if (item) devCollabBoundItemCache.set(recKey, { at: Date.now(), item });
+        return item;
+      }
+
+      const tRes = await devCollabApiRequest(dcCfg, `/open/v1/local-tasks/${encodeURIComponent(id)}`, { timeoutMs: 6000 });
+      const task = tRes.data?.task || (tRes.data?.id ? tRes.data : null);
+      if (!tRes.ok || !task?.id) return null;
+      const content = task.content && typeof task.content === 'object' ? task.content : {};
+      const rawState = String(task.state || 'pending').trim().toLowerCase();
+      const st = DC_TASK_STATE_MAP[rawState] || { status: 'doing', label: rawState || '进行中' };
+      const taskAssigneeId = String(content.assigneeId || task.assigneeId || '').trim();
+      const assigneeName = String(peopleMap?.get(taskAssigneeId)?.name || rawItem?.assigneeName || '').trim();
+      const story = String(task.requirementId || rawItem?.story || '').trim();
+      const req = story && reqMap ? reqMap.get(story) : null;
+      const reqTitle = req?.currentContent?.content?.title || req?.currentContent?.fullContent?.title || rawItem?.storyTitle || '';
+      const projectId = String(task.projectId || rawItem?.projectId || '').trim();
+      const backendName = (story && reqBackendMap?.get(story)) || rawItem?.backendName || '';
+      const item = normalizeZtItem(
+        {
+          provider: 'devcollab',
+          itemType: 'task',
+          id: String(task.id),
+          code: String(task.code || rawItem?.code || '').trim(),
+          title: String(content.title || task.code || rawItem?.title || `任务 ${String(task.id).slice(0, 8)}`).trim(),
+          status: st.status,
+          statusLabel: st.label,
+          rawState,
+          story,
+          storyCode: String(req?.code || rawItem?.storyCode || '').trim(),
+          storyTitle: String(reqTitle || '').trim(),
+          projectId,
+          projectName: String(rawItem?.projectName || '').trim(),
+          assigneeId: taskAssigneeId,
+          assigneeName,
+          backendName: String(backendName || '').trim(),
+          url: cleanBase ? `${cleanBase}/` : String(rawItem?.url || ''),
+          scopeTag: 'bound',
+        },
+        'task',
+        cleanBase,
+      );
+      if (item) devCollabBoundItemCache.set(recKey, { at: Date.now(), item });
+      return item;
+    } catch {
+      return null;
+    }
+  })();
+
+  devCollabBoundItemInflight.set(recKey, p);
+  try {
+    return await p;
+  } finally {
+    if (devCollabBoundItemInflight.get(recKey) === p) {
+      devCollabBoundItemInflight.delete(recKey);
+    }
+  }
+}
+
+async function syncDevCollabBoundStoreItems(
+  dcCfg: any,
+  seedByKey: Map<string, any> = new Map(),
+  {
+    forceRefresh = false,
+    peopleMap = null,
+    reqMap = null,
+    reqBackendMap = null,
+    onlyKeys = null,
+  }: {
+    forceRefresh?: boolean;
+    peopleMap?: Map<string, any> | null;
+    reqMap?: Map<string, any> | null;
+    reqBackendMap?: Map<string, string> | null;
+    onlyKeys?: Set<string> | null;
+  } = {},
+): Promise<{ changed: boolean; byKey: Map<string, any> }> {
+  const baseUrl = String(dcCfg?.baseUrl || '').trim().replace(/\/+$/, '');
+  const byKey = new Map<string, any>(seedByKey);
+  if (!baseUrl || !dcCfg?.token) return { changed: false, byKey };
+
+  const store = readLocalZentaoBindingsStore({ bypassCache: true });
+  const missingByKey = new Map<string, any>();
+  for (const rec of Object.values(store.bindings || {}) as any[]) {
+    if (!rec) continue;
+    for (const it of extractBindingItems(rec)) {
+      if (!it || (it.provider !== 'devcollab' && !String(it.key || '').startsWith('dc:'))) continue;
+      const recKey = String(it.key || `dc:${it.type || 'task'}:${it.id}`).trim();
+      if (!recKey || !it.id) continue;
+      if (onlyKeys && onlyKeys.size > 0 && !onlyKeys.has(recKey)) continue;
+      if (!byKey.has(recKey) && !missingByKey.has(recKey)) {
+        missingByKey.set(recKey, { ...it, key: recKey });
+      }
+    }
+  }
+
+  if (missingByKey.size > 0) {
+    const missingList = Array.from(missingByKey.values());
+    await runWithConcurrency(missingList, 4, async (rawItem) => {
+      const fresh = await fetchSingleDevCollabBoundItem(dcCfg, rawItem, {
+        baseUrl,
+        peopleMap,
+        reqMap,
+        reqBackendMap,
+        forceRefresh,
+      });
+      if (fresh?.key) {
+        byKey.set(fresh.key, fresh);
+      }
+    });
+  }
+
+  if (!byKey.size) return { changed: false, byKey };
+
+  // 重新读取一次最新绑定文件，避免并发绑定操作被旧快照覆盖
+  const latestStore = readLocalZentaoBindingsStore({ bypassCache: true });
+  let changed = false;
+  for (const [k, rec] of Object.entries(latestStore.bindings || {}) as [string, any][]) {
+    if (!rec) continue;
+    const items = extractBindingItems(rec);
+    if (!items.length) continue;
+    let recChanged = false;
+    const nextItems = items.map((it) => {
+      const recKey = String(it.key || `dc:${it.type || 'task'}:${it.id}`).trim();
+      const hit = byKey.get(recKey);
+      if (!hit) return it;
+      const nextBackend = hit.backendName || it.backendName || '';
+      const nextAssigneeId = hit.assigneeId !== undefined ? String(hit.assigneeId || '') : String(it.assigneeId || '');
+      const nextAssigneeName = hit.assigneeName !== undefined ? String(hit.assigneeName || '') : String(it.assigneeName || '');
+      if (
+        nextBackend !== (it.backendName || '')
+        || (hit.title || '') !== (it.title || '')
+        || (hit.status || '') !== (it.status || '')
+        || (hit.statusLabel || '') !== (it.statusLabel || '')
+        || (hit.rawState || '') !== (it.rawState || '')
+        || nextAssigneeId !== (it.assigneeId || '')
+        || nextAssigneeName !== (it.assigneeName || '')
+      ) {
+        recChanged = true;
+        return {
+          ...it,
+          title: hit.title || it.title,
+          code: hit.code || it.code,
+          displayId: hit.displayId || it.displayId,
+          status: hit.status || it.status,
+          statusLabel: hit.statusLabel || it.statusLabel,
+          rawState: hit.rawState || it.rawState,
+          assigneeId: nextAssigneeId,
+          assigneeName: nextAssigneeName,
+          backendName: nextBackend,
+          story: hit.story || it.story,
+          storyCode: hit.storyCode || it.storyCode,
+          storyTitle: hit.storyTitle || it.storyTitle,
+          projectId: hit.projectId || it.projectId,
+          url: hit.url || it.url,
+        };
+      }
+      return it;
+    });
+    if (recChanged) {
+      latestStore.bindings[k] = {
+        ...rec,
+        ...nextItems[0],
+        items: nextItems,
+      };
+      changed = true;
+    }
+  }
+  if (changed) writeLocalZentaoBindingsStore(latestStore);
+  return { changed, byKey };
+}
+
 export async function refreshDevCollabRelatedBugs(
   bindings: Record<string, any>,
   activeBranches?: Set<string> | null,
@@ -519,11 +776,14 @@ export async function refreshDevCollabRelatedBugs(
   if (!selfAssigneeId) return false;
 
   const targets = new Map<string, { projectId: string; story: string }>();
+  const boundKeys = new Set<string>();
   for (const [branch, b] of Object.entries(bindings || {})) {
     if (!b) continue;
     if (activeBranches && activeBranches.size > 0 && !activeBranches.has(branch)) continue;
     for (const item of extractBindingItems(b)) {
       if (!item || item.provider !== 'devcollab') continue;
+      const recKey = String(item.key || `dc:${item.type || 'task'}:${item.id || ''}`).trim();
+      if (recKey && item.id) boundKeys.add(recKey);
       const projectId = String(item.projectId || '').trim();
       const story = String(item.story || '').trim();
       if (!projectId || !story) continue;
@@ -531,7 +791,7 @@ export async function refreshDevCollabRelatedBugs(
       if (!targets.has(k)) targets.set(k, { projectId, story });
     }
   }
-  if (!targets.size) return false;
+  if (!targets.size && !boundKeys.size) return false;
 
   const now = Date.now();
   const toFetch: Array<{ key: string; projectId: string; story: string }> = [];
@@ -550,6 +810,12 @@ export async function refreshDevCollabRelatedBugs(
   }
 
   let updated = false;
+  const boundSyncPromise = boundKeys.size > 0
+    ? syncDevCollabBoundStoreItems(dcCfg, new Map(), { forceRefresh, onlyKeys: boundKeys })
+      .then((res) => { if (res.changed) updated = true; })
+      .catch(() => {})
+    : Promise.resolve();
+
   if (toFetch.length) {
     const runOne = async ({ key, projectId, story }: { key: string; projectId: string; story: string }) => {
       const p = (async () => {
@@ -624,6 +890,7 @@ export async function refreshDevCollabRelatedBugs(
     await runWithConcurrency(toFetch, 4, runOne);
   }
 
+  await boundSyncPromise;
   if (waitPromises.length) {
     await Promise.allSettled(waitPromises);
   }
@@ -766,7 +1033,7 @@ export function computeZentaoBindingsForRepo(mainRepoRoot) {
       // 仅保留研发协作平台绑定记录
       if (raw.provider !== 'devcollab' && !String(raw.key || '').startsWith('dc:')) continue;
       const recKey = raw.key || `dc:${raw.type || 'task'}:${raw.id}`;
-      const cached = liveMap.get(recKey);
+      const cached = liveMap.get(recKey) || devCollabBoundItemCache.get(recKey)?.item;
       const merged = normalizeZtItem(
         {
           ...raw,
@@ -775,6 +1042,8 @@ export function computeZentaoBindingsForRepo(mainRepoRoot) {
             status: cached.status || raw.status,
             statusLabel: cached.statusLabel || raw.statusLabel,
             rawState: cached.rawState || raw.rawState,
+            assigneeId: cached.assigneeId !== undefined ? cached.assigneeId : raw.assigneeId,
+            assigneeName: cached.assigneeName !== undefined ? cached.assigneeName : raw.assigneeName,
             story: cached.story || raw.story,
             storyCode: cached.storyCode || raw.storyCode,
             storyTitle: cached.storyTitle || raw.storyTitle,
@@ -1043,14 +1312,17 @@ export function mapDevCollabTaskToItem(task, { req, project, peopleMap, baseUrl,
   );
 }
 
-export function mapDevCollabDefectToItem(defect, { reqMap, project, peopleMap, baseUrl, assigneeId, backendName = '' }) {
+export function mapDevCollabDefectToItem(
+  defect,
+  { reqMap, project, peopleMap, baseUrl, assigneeId, backendName = '', allowOtherAssignee = false },
+) {
   if (!defect || !defect.id) return null;
   const rawState = String(defect.state || 'triage').trim().toLowerCase();
   const st = DC_DEFECT_STATE_MAP[rawState] || { status: 'active', label: rawState || '激活' };
   const defAssigneeId = String(defect.assigneeId || '').trim();
-  // 严格只保留指派给本人的缺陷
-  if (assigneeId && defAssigneeId !== assigneeId) return null;
-  const assigneeName = peopleMap.get(defAssigneeId)?.name || '';
+  // 列表拉取严格只保留指派给本人的缺陷；按单条 ID 精确回查已绑定项时允许其他指派人（如提交复测后已转交测试）
+  if (!allowOtherAssignee && assigneeId && defAssigneeId !== assigneeId) return null;
+  const assigneeName = String(defect.assigneeName || peopleMap.get(defAssigneeId)?.name || '').trim();
   const isActiveState = st.status === 'active';
   const isFinishedState = st.status === 'resolved' || st.status === 'closed';
   const scopeTag = isActiveState ? 'assigned' : (isFinishedState ? 'finished' : 'all');
@@ -1106,6 +1378,11 @@ export async function fetchDevCollabItems(dcCfg, { forceRefresh = false } = {}) 
   const cacheKey = `${baseUrl}|${token.slice(0, 12)}|${assigneeId}|${selectedIds.join(',')}`;
   const now = Date.now();
   if (!forceRefresh && devCollabLiveCache.cacheKey === cacheKey && devCollabLiveCache.items.length > 0 && now - devCollabLiveCache.at < 60000) {
+    await syncDevCollabBoundStoreItems(
+      dcCfg,
+      new Map(devCollabLiveCache.items.map((it) => [it.key, it])),
+      { forceRefresh: false },
+    );
     return {
       items: devCollabLiveCache.items,
       projects: devCollabLiveCache.projects,
@@ -1209,47 +1486,14 @@ export async function fetchDevCollabItems(dcCfg, { forceRefresh = false } = {}) 
     if (it) collected.push(it);
   }
 
-  // 若本地已绑定记录缺失或变更了 backendName / 状态，按需回写一次以便下次冷启动即刻展示
-  if (collected.length) {
-    const byKey = new Map(collected.map((it) => [it.key, it]));
-    const store = readLocalZentaoBindingsStore();
-    let changed = false;
-    for (const [k, rec] of Object.entries(store.bindings || {}) as [string, any][]) {
-      if (!rec) continue;
-      const items = extractBindingItems(rec);
-      if (!items.length) continue;
-      let recChanged = false;
-      const nextItems = items.map((it) => {
-        const hit = byKey.get(it.key || `dc:${it.type || 'task'}:${it.id}`);
-        if (!hit) return it;
-        if (
-          (hit.backendName || '') !== (it.backendName || '')
-          || (hit.status || '') !== (it.status || '')
-          || (hit.statusLabel || '') !== (it.statusLabel || '')
-          || (hit.rawState || '') !== (it.rawState || '')
-        ) {
-          recChanged = true;
-          return {
-            ...it,
-            status: hit.status || it.status,
-            statusLabel: hit.statusLabel || it.statusLabel,
-            rawState: hit.rawState || it.rawState,
-            backendName: hit.backendName || '',
-          };
-        }
-        return it;
-      });
-      if (recChanged) {
-        store.bindings[k] = {
-          ...rec,
-          ...nextItems[0],
-          items: nextItems,
-        };
-        changed = true;
-      }
-    }
-    if (changed) writeLocalZentaoBindingsStore(store);
-  }
+  // 若本地已绑定记录缺失或变更了 backendName / 状态 / 指派人（包括提交复测后已改派给测试的缺陷），统一单条补查并回写
+  const byKey = new Map(collected.map((it) => [it.key, it]));
+  await syncDevCollabBoundStoreItems(dcCfg, byKey, {
+    forceRefresh,
+    peopleMap,
+    reqMap,
+    reqBackendMap,
+  });
 
   const warning = '';
   const projectsSummary = allProjects.map((p) => ({ id: String(p.id), name: String(p.name || p.id), active: p.active !== false }));
@@ -1290,7 +1534,14 @@ export async function lookupDevCollabItem(dcCfg, rawIdOrCode, type = 'task') {
   if (cleanType === 'bug') {
     const dRes = await devCollabApiRequest(dcCfg, `/open/v1/defects/${encodeURIComponent(query)}`, { timeoutMs: 8000 });
     if (dRes.ok && dRes.data?.id) {
-      return mapDevCollabDefectToItem(dRes.data, { reqMap: new Map(), project: null, peopleMap: new Map(), baseUrl, assigneeId });
+      return mapDevCollabDefectToItem(dRes.data, {
+        reqMap: new Map(),
+        project: null,
+        peopleMap: new Map(),
+        baseUrl,
+        assigneeId,
+        allowOtherAssignee: true,
+      });
     }
   } else {
     const tRes = await devCollabApiRequest(dcCfg, `/open/v1/local-tasks/${encodeURIComponent(query)}`, { timeoutMs: 8000 });
@@ -1923,17 +2174,32 @@ export async function saveBranchZentaoBinding({ mainRepoRoot, branch, worktreePa
 }
 
 export function syncDevCollabItemStateLocally(itemId, isBug, patchedFields) {
+  const targetId = String(itemId || '').trim();
+  devCollabBoundItemCache.delete(`dc:${isBug ? 'bug' : 'task'}:${targetId}`);
   if (isBug) {
-    invalidateDevCollabReqBugsCache();
+    const nextStatus = String(patchedFields?.status || '').trim().toLowerCase();
+    const nextRawState = String(patchedFields?.rawState || '').trim().toLowerCase();
+    const stillActive = nextStatus === 'active' || ['triage', 'in_progress'].includes(nextRawState);
+    if (stillActive) {
+      // 仍在处理中（如 待分派 -> 修复中）：原地更新关联缺陷缓存，避免刷新瞬间关联缺陷列表短暂闪烁为空
+      for (const entry of devCollabReqBugsCache.values()) {
+        if (!entry || !Array.isArray(entry.bugs)) continue;
+        entry.bugs = entry.bugs.map((b) => (
+          String(b?.id || '') === targetId ? { ...b, ...patchedFields } : b
+        ));
+      }
+    } else {
+      invalidateDevCollabReqBugsCache();
+    }
   }
   if (Array.isArray(devCollabLiveCache.items) && devCollabLiveCache.items.length) {
     devCollabLiveCache.items = devCollabLiveCache.items.map((it) => (
-      String(it.id) === itemId && (it.type === 'bug') === isBug
+      String(it.id) === targetId && (it.type === 'bug') === isBug
         ? { ...it, ...patchedFields }
         : it
     ));
   }
-  const store = readLocalZentaoBindingsStore();
+  const store = readLocalZentaoBindingsStore({ bypassCache: true });
   let storeChanged = false;
   for (const [k, rec] of Object.entries(store.bindings || {}) as [string, any][]) {
     if (!rec) continue;
@@ -1941,7 +2207,7 @@ export function syncDevCollabItemStateLocally(itemId, isBug, patchedFields) {
     if (!items.length) continue;
     let recChanged = false;
     const nextItems = items.map((it) => {
-      if (String(it.id) === itemId && (it.type === 'bug') === isBug) {
+      if (String(it.id) === targetId && (it.type === 'bug') === isBug) {
         recChanged = true;
         return { ...it, ...patchedFields };
       }

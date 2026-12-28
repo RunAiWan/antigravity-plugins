@@ -4,10 +4,10 @@ import type { SidecarApp } from 'sidecar_sdk';
 import { NO_HOOKS_ARGS, detectMrModsName, fastForwardLocalBranch, fetchRemoteBranch, fileHasConflictMarkers, getSubmodulePaths, getWorktreesBasic, inferMainRepoFromWorktreePath, readHeadAndGitDir, resolveRepoRoot, runGit, stageAllExcludingSubmodules, worktreeOtherCache } from '../git/core.js';
 import { activeConflictFinishes, activeDepsClones, activeWorktreeCreates, cleanupConflictWorktreeAfterMerge, cloneSingleNodeModules, detectMainBaseRef, discoverNodeModulesRelDirs, ensureExcludeNodeModules, evictDirInBackground, initWorktreeSubmodules, linkSharedNodeModules, pathEntryExists, pruneStaleWorktreeRegistration, readWorktreeConflictMeta, removeWorktreeFast, renameWithRetry, resolveAutoWorktreePath, resolveNodeModulesPath, resolveWorktreeGitDir, sanitizeSlug, setConflictFinishEvent, stageCloneNodeModules, syncLocalEnvAndAiConfigs, writeWorktreeConflictMeta, wtPathKey } from '../worktree/deps.js';
 import { PROTECTED_REMOTE_BRANCHES, formatPushError, pushConflictWorktreeWithMrFallback } from '../gitlab/index.js';
-import { buildDevCollabFixBugPrompt, resolveZentaoPromptForBranch, saveBranchZentaoBinding, saveBranchZentaoBindings } from '../zentao/index.js';
+import { buildDevCollabFixBugPrompt, computeZentaoBindingsForRepo, readTaskSourceConfig, resolveZentaoPromptForBranch, saveBranchZentaoBinding, saveBranchZentaoBindings, startDevCollabItem } from '../zentao/index.js';
 import { deleteWorkspaceProjectAndConversations, ensureConversationForWorkspace, invalidateWorkspaceSessionCache, pruneOrphanWorktreeProjects } from '../worktree/session.js';
 import { getRepoState, getWorktreesState } from '../git/state.js';
-import { fsPath, samePath, stripWinLongPrefix, uriToPath } from '../platform/runtime.js';
+import { fsPath, runWithConcurrency, samePath, stripWinLongPrefix, uriToPath } from '../platform/runtime.js';
 import { openWorktreeTarget } from '../platform/ide.js';
 
 export function registerWorktreeRoutes(app: SidecarApp): void {
@@ -807,8 +807,45 @@ app.api('/api/worktree/fix-bug', async (data) => {
         effectiveBranch = head.currentBranch;
       }
     }
+
+    // 点击「解决 Bug」时自动将对应研发协作平台缺陷流转为「修复中」（in_progress），不阻塞后续指令发送
+    let effectiveBugs = bugs;
+    const tsCfg = readTaskSourceConfig();
+    if (tsCfg.provider === 'devcollab' && tsCfg.devcollab?.baseUrl && tsCfg.devcollab?.token) {
+      const startedMap = new Map<string, any>();
+      await runWithConcurrency(bugs, 4, async (bug) => {
+        const bugId = String(bug?.id || '').trim();
+        if (!bugId) return;
+        const startRes = await startDevCollabItem(
+          tsCfg.devcollab,
+          { ...bug, type: 'bug' },
+          '开始修复缺陷',
+          { workspace: wtPath, branch: effectiveBranch },
+        ).catch(() => null);
+        if (startRes?.ok && startRes.patchedFields) {
+          startedMap.set(bugId, startRes.patchedFields);
+        }
+      });
+      if (startedMap.size > 0) {
+        effectiveBugs = bugs.map((bug) => {
+          const patched = startedMap.get(String(bug?.id || '').trim());
+          return patched ? { ...bug, ...patched } : bug;
+        });
+      }
+    }
+
+    const hintedMain = String(data.mainRepoRoot || '').trim();
+    let mainRepoRoot = hintedMain && existsSync(hintedMain)
+      ? hintedMain
+      : (wtPath && existsSync(wtPath) ? inferMainRepoFromWorktreePath(wtPath) : '');
+    if (!mainRepoRoot && wtPath && existsSync(wtPath)) {
+      const worktrees = await getWorktreesBasic(wtPath).catch(() => []);
+      mainRepoRoot = worktrees[0]?.path || wtPath;
+    }
+    const freshBindings = mainRepoRoot ? computeZentaoBindingsForRepo(mainRepoRoot) : undefined;
+
     const built = buildDevCollabFixBugPrompt({
-      bugs,
+      bugs: effectiveBugs,
       branch: effectiveBranch,
       worktreePath: wtPath,
       taskBinding,
@@ -819,17 +856,12 @@ app.api('/api/worktree/fix-bug', async (data) => {
         title: built.title,
         prompt: built.prompt,
         codes: built.codes,
+        bindings: freshBindings,
         timingMs: Date.now() - startedAt,
       };
     }
     if (!wtPath || !existsSync(wtPath)) {
       return { ok: false, error: '工作树目录不存在' };
-    }
-    const hintedMain = String(data.mainRepoRoot || '').trim();
-    let mainRepoRoot = hintedMain && existsSync(hintedMain) ? hintedMain : inferMainRepoFromWorktreePath(wtPath);
-    if (!mainRepoRoot) {
-      const worktrees = await getWorktreesBasic(wtPath).catch(() => []);
-      mainRepoRoot = worktrees[0]?.path || wtPath;
     }
     const isMain = typeof data.isMain === 'boolean' ? data.isMain : samePath(wtPath, mainRepoRoot);
     const info = await ensureConversationForWorkspace(wtPath, effectiveBranch, true, {
@@ -840,7 +872,7 @@ app.api('/api/worktree/fix-bug', async (data) => {
       resolveInitialPrompt: async () => ({
         title: built.title,
         prompt: built.prompt,
-        item: bugs[0],
+        item: effectiveBugs[0],
       }),
     });
     const codeLabel = built.codes.join('、');
@@ -849,6 +881,7 @@ app.api('/api/worktree/fix-bug', async (data) => {
       ...info,
       codes: built.codes,
       prompt: built.prompt,
+      bindings: freshBindings,
       timingMs: Date.now() - startedAt,
       message: `已为该工作树新建会话并触发 ${codeLabel} 缺陷修复${built.skillName ? `（${built.skillName}）` : ''}`,
     };

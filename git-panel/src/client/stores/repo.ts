@@ -377,6 +377,7 @@ export async function triggerFixBugWithSkill(opts: {
       const res = await apiPost('/api/worktree/fix-bug', {
         workspace: wtPath,
         worktreePath: wtPath,
+        mainRepoRoot: repoStore.repo?.mainRepoRoot || '',
         branch,
         bugs,
         taskBinding: opts.binding || null,
@@ -386,11 +387,15 @@ export async function triggerFixBugWithSkill(opts: {
         showToast(res.error || '生成修复指令失败', 'err');
         return false;
       }
+      if (res.bindings && typeof res.bindings === 'object' && repoStore.repo) {
+        repoStore.repo.zentaoBindings = res.bindings;
+      }
       await window.sidecar.agent.sendMessage(res.prompt);
       const codeLabel = Array.isArray(res.codes) && res.codes.length
         ? res.codes.join('、')
         : bugs.map((b) => b.code || b.displayId || b.id).filter(Boolean).join('、');
-      showToast(`已向当前对话发送修复指令：${codeLabel}`, 'ok', 4000);
+      showToast(`已向当前对话发送修复指令并变更为修复中：${codeLabel}`, 'ok', 4000);
+      loadState(true, true).catch(() => {});
       return true;
     }
 
@@ -412,6 +417,10 @@ export async function triggerFixBugWithSkill(opts: {
       showToast(res.error || '发起修复会话失败', 'err');
       return false;
     }
+    if (res.bindings && typeof res.bindings === 'object' && repoStore.repo) {
+      repoStore.repo.zentaoBindings = res.bindings;
+    }
+    loadState(true, true).catch(() => {});
     if (res.conversationId && window.sidecar?.ui?.toggleConversation) {
       if (repoStore.tab === 'worktrees') markPendingTab('worktrees');
       window.sidecar.ui.toggleConversation(res.conversationId);
