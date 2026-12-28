@@ -7,6 +7,7 @@ import {
   completeZentaoItem,
   computeZentaoBindingsForRepo,
   extractBindingItems,
+  fetchDevCollabAttachmentImage,
   fetchDevCollabDetailForNewSession,
   fetchDevCollabItems,
   fetchZentaoDetailForNewSession,
@@ -310,6 +311,20 @@ app.api('/api/zentao/detail', async (data) => {
     };
   } catch (err) {
     return { ok: false, error: err?.message || '获取任务明细失败' };
+  }
+}, 'POST');
+
+app.api('/api/zentao/attachment', async (data) => {
+  try {
+    const attachmentId = String(data?.attachmentId || '').trim();
+    if (!attachmentId) return { ok: false, error: '缺少附件 ID' };
+    const cfg = readTaskSourceConfig();
+    if (cfg.provider !== 'devcollab' && !cfg.devcollab?.token) {
+      return { ok: false, error: '未配置研发协作平台任务源' };
+    }
+    return await fetchDevCollabAttachmentImage(cfg.devcollab, attachmentId);
+  } catch (err: any) {
+    return { ok: false, error: err?.message || '拉取附件图片失败' };
   }
 }, 'POST');
 

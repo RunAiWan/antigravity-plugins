@@ -395,6 +395,25 @@ import { existsSync as existsSync2, readFileSync as readFileSync2 } from "node:f
 import { basename, dirname as dirname2, isAbsolute, join as join2, resolve as resolve2 } from "node:path";
 import { homedir as homedir2 } from "node:os";
 var PROTECTED_REMOTE_BRANCHES = /* @__PURE__ */ new Set(["master", "main", "uat", "test", "demo", "stage", "pre_prod"]);
+var PROTECTED_BRANCH_CACHE_TTL_MS = 30 * 60 * 1e3;
+var protectedBranchCache = /* @__PURE__ */ new Map();
+function getProtectedBranchCacheKey(wtPath, targetEnv) {
+  const mainRoot = inferMainRepoFromWorktreePath(wtPath) || wtPath;
+  return `${wtPathKey(mainRoot)}|${String(targetEnv || "").trim()}`;
+}
+function isKnownProtectedBranch(wtPath, targetEnv) {
+  const key = getProtectedBranchCacheKey(wtPath, targetEnv);
+  const at = protectedBranchCache.get(key);
+  if (!at) return false;
+  if (Date.now() - at > PROTECTED_BRANCH_CACHE_TTL_MS) {
+    protectedBranchCache.delete(key);
+    return false;
+  }
+  return true;
+}
+function rememberProtectedBranch(wtPath, targetEnv) {
+  protectedBranchCache.set(getProtectedBranchCacheKey(wtPath, targetEnv), Date.now());
+}
 function formatPushError(errMsg, targetBranch = "") {
   const raw = String(errMsg || "");
   if (/not allowed to push code to protected branches/i.test(raw)) {
@@ -889,8 +908,8 @@ ${stderr || ""}`.trim() || (err ? String(err.message || "") : ""),
 }
 async function resolveConflictAutoMergeFlow(wtPath, tempBranch, targetEnv, title, deps) {
   const sleep = deps.sleepFn || ((ms) => new Promise((r) => setTimeout(r, ms)));
-  const initialDelayMs = deps.initialDelayMs ?? 1500;
-  const maxRetries = deps.maxRetries ?? 7;
+  const initialDelayMs = deps.initialDelayMs ?? 700;
+  const maxRetries = deps.maxRetries ?? 8;
   const glabCwd = await deps.resolveGlabCwdFn(wtPath);
   let glabOpts = {};
   let glabUnavailable = false;
@@ -1052,8 +1071,10 @@ async function tryAutoCreateAndMergeGlabMr(wtPath, tempBranch, targetEnv, title)
     runGlabFn: runGlab,
     runApiFn: tryAutoCreateAndMergeGitLabApi,
     resolveGlabCwdFn: async (p) => {
-      const worktrees = await getWorktreesState(p).catch(() => []);
-      return worktrees[0]?.path && existsSync2(worktrees[0].path) ? worktrees[0].path : inferMainRepoFromWorktreePath(p) || p;
+      const inferred = inferMainRepoFromWorktreePath(p);
+      if (inferred && existsSync2(inferred)) return inferred;
+      const worktrees = await getWorktreesBasic(p).catch(() => []);
+      return worktrees[0]?.path && existsSync2(worktrees[0].path) ? worktrees[0].path : p;
     },
     hasEnvTokenFn: () => Boolean(
       String(process.env.GITLAB_TOKEN || process.env.GL_TOKEN || process.env.GITLAB_PRIVATE_TOKEN || "").trim()
@@ -1105,6 +1126,59 @@ async function syncConflictWorktreeWithRemote(wtPath, targetEnv) {
 async function pushConflictWorktreeWithMrFallback(wtPath, targetEnv) {
   const MAX_SYNC_RETRIES = 2;
   let syncedRemote = false;
+  const runProtectedMrFallback = async () => {
+    const preSync = await syncConflictWorktreeWithRemote(wtPath, targetEnv).catch((syncErr) => {
+      if (syncErr?.isNewConflict) throw syncErr;
+      return { alreadyMerged: false, mergedRemote: false };
+    });
+    if (preSync.alreadyMerged) {
+      return { ok: true, alreadyMerged: true, usedMrFallback: false, mrMerged: false, syncedRemote, targetEnv };
+    }
+    if (preSync.mergedRemote) syncedRemote = true;
+    const tempBranch = basename(wtPath) || `resolve-${targetEnv}-${Date.now()}`;
+    const canForceTemp = tempBranch !== targetEnv && !PROTECTED_REMOTE_BRANCHES.has(tempBranch);
+    const pushTempArgs = canForceTemp ? ["push", "--force", "origin", `HEAD:refs/heads/${tempBranch}`] : ["push", "origin", `HEAD:refs/heads/${tempBranch}`];
+    await runGit(wtPath, pushTempArgs, 6e4);
+    const meta = await readWorktreeConflictMeta(wtPath).catch(() => null);
+    const mrTitle = meta?.sourceBranch ? `Merge branch '${meta.sourceBranch}' into ${targetEnv}` : `Merge ${tempBranch} into ${targetEnv}`;
+    const glabRes = await tryAutoCreateAndMergeGlabMr(wtPath, tempBranch, targetEnv, mrTitle).catch((e) => ({
+      created: false,
+      merged: false,
+      mrUrl: "",
+      mrIid: "",
+      error: String(e?.message || "")
+    }));
+    if (glabRes.merged) {
+      return {
+        ok: true,
+        usedMrFallback: true,
+        mrCreated: true,
+        mrMerged: true,
+        mrIid: glabRes.mrIid,
+        mrUrl: glabRes.mrUrl,
+        tempBranch,
+        syncedRemote,
+        targetEnv,
+        needsBackgroundFetchPrune: true
+      };
+    }
+    const mrUrl = glabRes.mrUrl || await buildGitLabMrNewUrl(wtPath, tempBranch, targetEnv);
+    return {
+      ok: true,
+      usedMrFallback: true,
+      mrCreated: glabRes.created,
+      mrMerged: false,
+      mrIid: glabRes.mrIid,
+      mrError: String(glabRes.error || "").split(/\r?\n/)[0].slice(0, 140),
+      tempBranch,
+      syncedRemote,
+      targetEnv,
+      mrUrl
+    };
+  };
+  if (isKnownProtectedBranch(wtPath, targetEnv)) {
+    return await runProtectedMrFallback();
+  }
   for (let attempt = 0; attempt <= MAX_SYNC_RETRIES; attempt += 1) {
     try {
       await runGit(wtPath, ["push", "origin", `HEAD:refs/heads/${targetEnv}`], 6e4);
@@ -1125,55 +1199,8 @@ async function pushConflictWorktreeWithMrFallback(wtPath, targetEnv) {
       if (!/not allowed to push code to protected branches/i.test(rawMsg)) {
         throw pushErr;
       }
-      const preSync = await syncConflictWorktreeWithRemote(wtPath, targetEnv).catch((syncErr) => {
-        if (syncErr?.isNewConflict) throw syncErr;
-        return { alreadyMerged: false, mergedRemote: false };
-      });
-      if (preSync.alreadyMerged) {
-        return { ok: true, alreadyMerged: true, usedMrFallback: false, mrMerged: false, syncedRemote, targetEnv };
-      }
-      if (preSync.mergedRemote) syncedRemote = true;
-      const tempBranch = basename(wtPath) || `resolve-${targetEnv}-${Date.now()}`;
-      const canForceTemp = tempBranch !== targetEnv && !PROTECTED_REMOTE_BRANCHES.has(tempBranch);
-      const pushTempArgs = canForceTemp ? ["push", "--force", "origin", `HEAD:refs/heads/${tempBranch}`] : ["push", "origin", `HEAD:refs/heads/${tempBranch}`];
-      await runGit(wtPath, pushTempArgs, 6e4);
-      const meta = await readWorktreeConflictMeta(wtPath).catch(() => null);
-      const mrTitle = meta?.sourceBranch ? `Merge branch '${meta.sourceBranch}' into ${targetEnv}` : `Merge ${tempBranch} into ${targetEnv}`;
-      const glabRes = await tryAutoCreateAndMergeGlabMr(wtPath, tempBranch, targetEnv, mrTitle).catch((e) => ({
-        created: false,
-        merged: false,
-        mrUrl: "",
-        mrIid: "",
-        error: String(e?.message || "")
-      }));
-      if (glabRes.merged) {
-        await runGit(wtPath, ["fetch", "origin", "--prune"], 3e4).catch(() => {
-        });
-        return {
-          ok: true,
-          usedMrFallback: true,
-          mrCreated: true,
-          mrMerged: true,
-          mrIid: glabRes.mrIid,
-          mrUrl: glabRes.mrUrl,
-          tempBranch,
-          syncedRemote,
-          targetEnv
-        };
-      }
-      const mrUrl = glabRes.mrUrl || await buildGitLabMrNewUrl(wtPath, tempBranch, targetEnv);
-      return {
-        ok: true,
-        usedMrFallback: true,
-        mrCreated: glabRes.created,
-        mrMerged: false,
-        mrIid: glabRes.mrIid,
-        mrError: String(glabRes.error || "").split(/\r?\n/)[0].slice(0, 140),
-        tempBranch,
-        syncedRemote,
-        targetEnv,
-        mrUrl
-      };
+      rememberProtectedBranch(wtPath, targetEnv);
+      return await runProtectedMrFallback();
     }
   }
   throw new Error(`推送到 origin/${targetEnv} 失败：远端分支持续有新提交，请稍后重试`);
@@ -3225,7 +3252,7 @@ async function initWorktreeSubmodules(mainRepoRoot, wtPath) {
   }
 }
 async function cleanupConflictWorktreeAfterMerge(wtPath, options = {}) {
-  const worktrees = await getWorktreesState(wtPath);
+  const worktrees = await getWorktreesBasic(wtPath);
   const mainRepoRoot = worktrees[0]?.path || inferMainRepoFromWorktreePath(wtPath);
   if (!mainRepoRoot || samePath(wtPath, mainRepoRoot)) return null;
   const meta = await readWorktreeConflictMeta(wtPath).catch(() => null);
@@ -3254,10 +3281,11 @@ async function cleanupConflictWorktreeAfterMerge(wtPath, options = {}) {
       remoteDeleteBranches.push(tempBranch);
     }
   }
-  if (remoteDeleteBranches.length) {
-    setTimeout(() => {
+  const needBackgroundFetchPrune = Boolean(options.fetchPruneInBackground);
+  if (remoteDeleteBranches.length || needBackgroundFetchPrune) {
+    const bgTimer = setTimeout(() => {
       (async () => {
-        let deletedAnyRemote = false;
+        let shouldFetchPrune = needBackgroundFetchPrune;
         for (const tempBranch of remoteDeleteBranches) {
           const remoteExists = await runGit(mainRepoRoot, ["ls-remote", "--heads", "origin", tempBranch], 15e3).then((r) => Boolean(String(r?.stdout || "").trim())).catch(() => true);
           if (remoteExists) {
@@ -3270,15 +3298,16 @@ async function cleanupConflictWorktreeAfterMerge(wtPath, options = {}) {
           }
           await runGit(mainRepoRoot, ["update-ref", "-d", `refs/remotes/origin/${tempBranch}`]).catch(() => {
           });
-          deletedAnyRemote = true;
+          shouldFetchPrune = true;
         }
-        if (deletedAnyRemote) {
+        if (shouldFetchPrune) {
           await runGit(mainRepoRoot, ["fetch", "origin", "--prune"], 3e4).catch(() => {
           });
         }
       })().catch(() => {
       });
     }, 1500);
+    if (typeof bgTimer.unref === "function") bgTimer.unref();
   }
   let finishEventId = "";
   if (typeof options.beforeSessionSwitch === "function") {
@@ -3302,13 +3331,18 @@ async function cleanupConflictWorktreeAfterMerge(wtPath, options = {}) {
     });
   }, process.platform === "win32" ? 2500 : 1800);
   if (typeof deleteTimer.unref === "function") deleteTimer.unref();
-  const state = await getRepoState(returnWs);
+  const currentConvId = String(options.currentConversationId || "").trim();
+  const willSwitchConversation = Boolean(
+    options.canSwitchConversation && returnConversationId && returnConversationId !== currentConvId
+  );
+  const state = willSwitchConversation ? null : await getRepoState(returnWs, "", { reuseOtherCache: true }).catch(() => null);
   return {
     switchedTo: returnWs,
     mainRepoRoot,
     returnConversationId,
     finishEventId,
     deletedConversationIds: [],
+    skippedStateForSwitch: willSwitchConversation,
     state
   };
 }
@@ -5074,6 +5108,74 @@ function isZentaoItemInProgress(item) {
   const status = String(item.status || "").trim().toLowerCase();
   return type === "bug" ? status === "active" : status === "doing" || status === "wait";
 }
+var DEVCOLLAB_ATTACHMENT_CACHE_TTL_MS = 10 * 60 * 1e3;
+var DEVCOLLAB_ATTACHMENT_CACHE_MAX = 30;
+var DEVCOLLAB_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
+var devCollabAttachmentCache = /* @__PURE__ */ new Map();
+function detectImageMimeFromBuffer(buf) {
+  if (!buf || buf.length < 4) return "";
+  if (buf[0] === 137 && buf[1] === 80 && buf[2] === 78 && buf[3] === 71) return "image/png";
+  if (buf[0] === 255 && buf[1] === 216 && buf[2] === 255) return "image/jpeg";
+  if (buf[0] === 71 && buf[1] === 73 && buf[2] === 70 && buf[3] === 56) return "image/gif";
+  if (buf.length >= 12 && buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WEBP") {
+    return "image/webp";
+  }
+  return "";
+}
+async function fetchDevCollabAttachmentImage(dcCfg, attachmentId) {
+  const cleanId = String(attachmentId || "").trim();
+  if (!/^[a-zA-Z0-9_-]{4,128}$/.test(cleanId)) {
+    return { ok: false, error: "无效的附件 ID" };
+  }
+  const baseUrl = String(dcCfg?.baseUrl || "").trim().replace(/\/+$/, "");
+  const token = String(dcCfg?.token || "").trim();
+  if (!baseUrl || !token) {
+    return { ok: false, error: "尚未配置研发协作平台访问令牌" };
+  }
+  const cacheKey = `${baseUrl}|${cleanId}`;
+  const cached = devCollabAttachmentCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < DEVCOLLAB_ATTACHMENT_CACHE_TTL_MS) {
+    return { ok: true, dataUrl: cached.dataUrl, mimeType: cached.mimeType, size: cached.size };
+  }
+  try {
+    const res = await fetch(`${baseUrl}/open/v1/attachments/${encodeURIComponent(cleanId)}/content`, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "image/*,*/*;q=0.8"
+      },
+      signal: AbortSignal.timeout(12e3)
+    });
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: `拉取附件图片失败 (HTTP ${res.status})` };
+    }
+    const contentLen = Number(res.headers.get("content-length") || 0);
+    if (contentLen > DEVCOLLAB_ATTACHMENT_MAX_BYTES) {
+      return { ok: false, error: "图片体积超过 10MB，暂不支持预览" };
+    }
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length === 0) {
+      return { ok: false, error: "附件内容为空" };
+    }
+    if (buf.length > DEVCOLLAB_ATTACHMENT_MAX_BYTES) {
+      return { ok: false, error: "图片体积超过 10MB，暂不支持预览" };
+    }
+    const headerMime = String(res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    const mimeType = headerMime.startsWith("image/") ? headerMime : detectImageMimeFromBuffer(buf);
+    if (!mimeType) {
+      return { ok: false, error: "该附件不是可预览的图片格式" };
+    }
+    const dataUrl = `data:${mimeType};base64,${buf.toString("base64")}`;
+    if (devCollabAttachmentCache.size >= DEVCOLLAB_ATTACHMENT_CACHE_MAX) {
+      const oldestKey = devCollabAttachmentCache.keys().next().value;
+      if (oldestKey) devCollabAttachmentCache.delete(oldestKey);
+    }
+    devCollabAttachmentCache.set(cacheKey, { at: Date.now(), dataUrl, mimeType, size: buf.length });
+    return { ok: true, dataUrl, mimeType, size: buf.length };
+  } catch (err) {
+    return { ok: false, error: err?.message || "拉取附件图片超时或网络异常" };
+  }
+}
 async function devCollabApiRequest(dcCfg, apiPath, { method = "GET", body = void 0, timeoutMs = 8e3 } = {}) {
   const baseUrl = String(dcCfg?.baseUrl || "").trim().replace(/\/+$/, "");
   const token = String(dcCfg?.token || "").trim();
@@ -5316,12 +5418,13 @@ async function fetchDevCollabItems(dcCfg, { forceRefresh = false } = {}) {
   }
   const cacheKey = `${baseUrl}|${token.slice(0, 12)}|${assigneeId}|${selectedIds.join(",")}`;
   const now = Date.now();
-  if (!forceRefresh && devCollabLiveCache.cacheKey === cacheKey && devCollabLiveCache.items.length > 0 && now - devCollabLiveCache.at < 6e4) {
-    await syncDevCollabBoundStoreItems(
+  if (!forceRefresh && devCollabLiveCache.cacheKey === cacheKey && devCollabLiveCache.items.length > 0 && now - devCollabLiveCache.at < 9e4) {
+    void syncDevCollabBoundStoreItems(
       dcCfg,
       new Map(devCollabLiveCache.items.map((it) => [it.key, it])),
       { forceRefresh: false }
-    );
+    ).catch(() => {
+    });
     return {
       items: devCollabLiveCache.items,
       projects: devCollabLiveCache.projects,
@@ -5329,7 +5432,10 @@ async function fetchDevCollabItems(dcCfg, { forceRefresh = false } = {}) {
       warning: devCollabLiveCache.warning
     };
   }
-  const projRes = await fetchDevCollabPaged(dcCfg, "/open/v1/projects?limit=50", { maxPages: 3, timeoutMs: 1e4 });
+  const [projRes, myWorkRes] = await Promise.all([
+    fetchDevCollabPaged(dcCfg, "/open/v1/projects?limit=50", { maxPages: 3, timeoutMs: 1e4 }),
+    fetchDevCollabPaged(dcCfg, "/open/v1/my-work?limit=50", { maxPages: 2, timeoutMs: 6e3 }).catch(() => ({ ok: false, items: [] }))
+  ]);
   if (!projRes.ok) {
     return {
       items: devCollabLiveCache.cacheKey === cacheKey ? devCollabLiveCache.items : [],
@@ -5339,13 +5445,14 @@ async function fetchDevCollabItems(dcCfg, { forceRefresh = false } = {}) {
     };
   }
   const allProjects = projRes.items.filter((p) => p?.id);
+  const projById = new Map(allProjects.map((p) => [String(p.id), p]));
   const selectedSet = new Set(selectedIds);
   const targetProjects = selectedSet.size > 0 ? allProjects.filter((p) => selectedSet.has(String(p.id))) : allProjects.filter((p) => p.active !== false).slice(0, 12);
   const peopleMap = /* @__PURE__ */ new Map();
   const reqList = [];
   const reqMap = /* @__PURE__ */ new Map();
   const defectPairs = [];
-  await runWithConcurrency(targetProjects, 5, async (proj) => {
+  await runWithConcurrency(targetProjects, 6, async (proj) => {
     const pid = encodeURIComponent(String(proj.id));
     const [rRes, dRes, pRes] = await Promise.all([
       fetchDevCollabPaged(dcCfg, `/open/v1/projects/${pid}/requirements?limit=50`, { maxPages: 4, timeoutMs: 8e3 }),
@@ -5371,7 +5478,39 @@ async function fetchDevCollabItems(dcCfg, { forceRefresh = false } = {}) {
       }
     }
   });
+  const myWorkActiveReqIds = /* @__PURE__ */ new Set();
+  const seenDefectIds = new Set(defectPairs.map((p) => String(p.defect?.id || "")));
+  const extraMyWorkDefects = [];
+  if (myWorkRes?.ok && Array.isArray(myWorkRes.items)) {
+    for (const mw of myWorkRes.items) {
+      if (!mw?.id) continue;
+      const mwAid = String(mw.assignee_id || mw.assigneeId || "").trim();
+      if (assigneeId && mwAid && mwAid !== assigneeId) continue;
+      const mwPid = String(mw.project_id || mw.projectId || "").trim();
+      const mwProj = projById.get(mwPid) || { id: mwPid, name: String(mw.project_name || mw.projectName || mwPid) };
+      if (mw.kind === "defect") {
+        const did = String(mw.id);
+        if (!seenDefectIds.has(did)) {
+          seenDefectIds.add(did);
+          extraMyWorkDefects.push({ id: did, project: mwProj });
+        }
+      } else if (mw.kind === "task") {
+        const rid = String(mw.requirement_id || mw.requirementId || "").trim();
+        if (rid) {
+          myWorkActiveReqIds.add(rid);
+          if (!reqMap.has(rid)) {
+            const stubReq = { id: rid, code: "", status: "developing", updatedAt: mw.updated_at || "" };
+            reqMap.set(rid, stubReq);
+            reqList.push({ req: stubReq, project: mwProj });
+          }
+        }
+      }
+    }
+  }
   const sortedReqs = reqList.sort((a, b) => {
+    const aMine = myWorkActiveReqIds.has(String(a.req.id)) ? 0 : 1;
+    const bMine = myWorkActiveReqIds.has(String(b.req.id)) ? 0 : 1;
+    if (aMine !== bMine) return aMine - bMine;
     const aDone = ["online", "cancelled"].includes(a.req.status) || a.req.holdState === "cancelled" ? 1 : 0;
     const bDone = ["online", "cancelled"].includes(b.req.status) || b.req.holdState === "cancelled" ? 1 : 0;
     if (aDone !== bDone) return aDone - bDone;
@@ -5379,31 +5518,39 @@ async function fetchDevCollabItems(dcCfg, { forceRefresh = false } = {}) {
   }).slice(0, 60);
   const collected = [];
   const reqBackendMap = /* @__PURE__ */ new Map();
-  await runWithConcurrency(sortedReqs, 6, async ({ req, project }) => {
-    const tRes = await fetchDevCollabPaged(dcCfg, `/open/v1/requirements/${encodeURIComponent(String(req.id))}/local-tasks?limit=100`, { maxPages: 3, timeoutMs: 8e3 });
-    if (!tRes.ok) return;
-    const backendPeople = [];
-    const seenBackend = /* @__PURE__ */ new Set();
-    for (const t of tRes.items) {
-      if (!isBackendTaskTitle(t?.content?.title)) continue;
-      const aid = String(t?.content?.assigneeId || "").trim();
-      const aname = peopleMap.get(aid)?.name || "";
-      const dedupKey = aid || aname;
-      if (aname && !seenBackend.has(dedupKey)) {
-        seenBackend.add(dedupKey);
-        backendPeople.push({ id: aid, name: aname });
+  await Promise.all([
+    runWithConcurrency(sortedReqs, 12, async ({ req, project }) => {
+      const tRes = await fetchDevCollabPaged(dcCfg, `/open/v1/requirements/${encodeURIComponent(String(req.id))}/local-tasks?limit=100`, { maxPages: 3, timeoutMs: 8e3 });
+      if (!tRes.ok) return;
+      const backendPeople = [];
+      const seenBackend = /* @__PURE__ */ new Set();
+      for (const t of tRes.items) {
+        if (!isBackendTaskTitle(t?.content?.title)) continue;
+        const aid = String(t?.content?.assigneeId || "").trim();
+        const aname = peopleMap.get(aid)?.name || "";
+        const dedupKey = aid || aname;
+        if (aname && !seenBackend.has(dedupKey)) {
+          seenBackend.add(dedupKey);
+          backendPeople.push({ id: aid, name: aname });
+        }
       }
-    }
-    const reqBackendFull = backendPeople.map((p) => p.name).join("、");
-    if (reqBackendFull) reqBackendMap.set(String(req.id), reqBackendFull);
-    for (const t of tRes.items) {
-      const taskAid = String(t?.content?.assigneeId || "").trim();
-      const selfIsBackend = isBackendTaskTitle(t?.content?.title);
-      const taskBackendName = selfIsBackend ? backendPeople.filter((p) => p.id !== taskAid).map((p) => p.name).join("、") : reqBackendFull;
-      const it = mapDevCollabTaskToItem(t, { req, project, peopleMap, baseUrl, assigneeId, backendName: taskBackendName });
-      if (it) collected.push(it);
-    }
-  });
+      const reqBackendFull = backendPeople.map((p) => p.name).join("、");
+      if (reqBackendFull) reqBackendMap.set(String(req.id), reqBackendFull);
+      for (const t of tRes.items) {
+        const taskAid = String(t?.content?.assigneeId || "").trim();
+        const selfIsBackend = isBackendTaskTitle(t?.content?.title);
+        const taskBackendName = selfIsBackend ? backendPeople.filter((p) => p.id !== taskAid).map((p) => p.name).join("、") : reqBackendFull;
+        const it = mapDevCollabTaskToItem(t, { req, project, peopleMap, baseUrl, assigneeId, backendName: taskBackendName });
+        if (it) collected.push(it);
+      }
+    }),
+    extraMyWorkDefects.length ? runWithConcurrency(extraMyWorkDefects, 6, async ({ id, project }) => {
+      const dRes = await devCollabApiRequest(dcCfg, `/open/v1/defects/${encodeURIComponent(id)}`, { timeoutMs: 6e3 });
+      if (dRes.ok && dRes.data?.id) {
+        defectPairs.push({ defect: dRes.data, project });
+      }
+    }) : Promise.resolve()
+  ]);
   for (const { defect, project } of defectPairs) {
     const defectBackendName = defect.requirementId ? reqBackendMap.get(String(defect.requirementId)) || "" : "";
     const it = mapDevCollabDefectToItem(defect, { reqMap, project, peopleMap, baseUrl, assigneeId, backendName: defectBackendName });
@@ -8938,8 +9085,19 @@ function registerBranchRoutes(app2) {
                 state: state3
               };
             }
-            const cleaned = isCleanForCleanup ? await cleanupConflictWorktreeAfterMerge(repoRoot, { tempBranch: pushRes.tempBranch || "", deleteRemoteTemp: true }) : null;
-            const state2 = cleaned ? cleaned.state : await getRepoState(repoRoot);
+            const cleaned = isCleanForCleanup ? await cleanupConflictWorktreeAfterMerge(repoRoot, {
+              tempBranch: pushRes.tempBranch || "",
+              deleteRemoteTemp: true,
+              fetchPruneInBackground: Boolean(pushRes.needsBackgroundFetchPrune)
+            }) : null;
+            if (!cleaned && pushRes.needsBackgroundFetchPrune) {
+              const t = setTimeout(() => {
+                runGit(repoRoot, ["fetch", "origin", "--prune"], 3e4).catch(() => {
+                });
+              }, 1500);
+              if (typeof t.unref === "function") t.unref();
+            }
+            const state2 = cleaned ? cleaned.state : await getRepoState(repoRoot, "", { reuseOtherCache: true });
             const cleanTip = cleaned ? " 并销毁工作树" : isCleanForCleanup ? "" : "（有未提交改动，已保留工作树）";
             const msg = pushRes.alreadyMerged ? `提交已在 origin/${targetEnv} 中${cleaned ? "，已销毁工作树" : ""}` : pushRes.usedMrFallback ? `已自动建 MR 合入 ${targetEnv}${cleanTip}` : `已合入 origin/${targetEnv}${cleanTip}`;
             return {
@@ -9926,6 +10084,47 @@ function registerChangesRoutes(app2) {
   app2.api("/api/discard", async (data) => {
     try {
       const repoRoot = await resolveRepoRoot(data.workspace);
+      const discardAll = Boolean(data.all);
+      if (discardAll) {
+        const curState = await getRepoState(repoRoot);
+        const unstaged = Array.isArray(curState?.changes?.unstagedFiles) ? curState.changes.unstagedFiles : [];
+        if (!unstaged.length) {
+          return { ok: true, message: "当前没有未暂存更改", state: curState };
+        }
+        const subPaths = await getSubmodulePaths(repoRoot);
+        const subSet = new Set(subPaths.map((p) => String(p || "").replace(/\\/g, "/").replace(/\/+$/, "")));
+        const { stdout: unmergedOut } = await runGit(repoRoot, ["diff", "--name-only", "--diff-filter=U"]).catch(() => ({ stdout: "" }));
+        const unmergedSet = new Set(unmergedOut.split(/\r?\n/).map((s) => s.trim().replace(/\\/g, "/")).filter(Boolean));
+        const untrackedList = [];
+        const trackedList = [];
+        const conflictList = [];
+        for (const item of unstaged) {
+          const f = String(item?.file || "").trim();
+          if (!f) continue;
+          const norm = f.replace(/\\/g, "/").replace(/\/+$/, "");
+          if (subSet.has(norm)) continue;
+          if (item.isUntracked) {
+            untrackedList.push(f);
+          } else if (unmergedSet.has(norm)) {
+            conflictList.push(f);
+          } else {
+            trackedList.push(f);
+          }
+        }
+        const chunkSize = 50;
+        for (let i = 0; i < trackedList.length; i += chunkSize) {
+          await runGit(repoRoot, ["checkout", "--", ...trackedList.slice(i, i + chunkSize)]);
+        }
+        for (let i = 0; i < conflictList.length; i += chunkSize) {
+          await runGit(repoRoot, ["checkout", "-m", "--", ...conflictList.slice(i, i + chunkSize)]);
+        }
+        for (let i = 0; i < untrackedList.length; i += chunkSize) {
+          await runGit(repoRoot, ["clean", "-fd", "--", ...untrackedList.slice(i, i + chunkSize)]);
+        }
+        const totalCount = trackedList.length + conflictList.length + untrackedList.length;
+        const state2 = await getRepoState(repoRoot);
+        return { ok: true, message: `已放弃全部 ${totalCount} 项更改`, state: state2 };
+      }
       const file = String(data.file || "").trim();
       const untracked = Boolean(data.untracked);
       if (!file) return { ok: false, error: "未指定文件" };
@@ -10030,8 +10229,9 @@ function registerChangesRoutes(app2) {
       let msg = isMerging ? "合并提交成功" : "提交成功";
       let extraResult = {};
       if (andPush) {
-        const curState = await getRepoState(repoRoot);
-        if (curState.detached) {
+        const headInfo = await readHeadAndGitDir(repoRoot).catch(() => ({ currentBranch: "" }));
+        const isDetachedHead = !headInfo.currentBranch;
+        if (isDetachedHead) {
           const conflictMeta = await readWorktreeConflictMeta(repoRoot).catch(() => null);
           if (conflictMeta?.targetEnv) {
             const targetEnv = conflictMeta.targetEnv;
@@ -10082,6 +10282,9 @@ function registerChangesRoutes(app2) {
                 const cleaned = isCleanForCleanup ? await cleanupConflictWorktreeAfterMerge(repoRoot, {
                   tempBranch: pushRes.tempBranch || "",
                   deleteRemoteTemp: true,
+                  fetchPruneInBackground: Boolean(pushRes.needsBackgroundFetchPrune),
+                  canSwitchConversation: Boolean(data.canSwitchConversation),
+                  currentConversationId: String(data.currentConversationId || "").trim(),
                   beforeSessionSwitch: (mainRoot) => setConflictFinishEvent(mainRoot || repoRoot, targetEnv, {
                     phase: "done",
                     detail: doneMsg(true),
@@ -10090,6 +10293,14 @@ function registerChangesRoutes(app2) {
                     tempBranch: pushRes.tempBranch || ""
                   })
                 }) : null;
+                if (!cleaned && pushRes.needsBackgroundFetchPrune) {
+                  const fetchCwd = inferMainRepoFromWorktreePath(repoRoot) || repoRoot;
+                  const t = setTimeout(() => {
+                    runGit(fetchCwd, ["fetch", "origin", "--prune"], 3e4).catch(() => {
+                    });
+                  }, 1500);
+                  if (typeof t.unref === "function") t.unref();
+                }
                 msg = doneMsg(Boolean(cleaned));
                 let finishEventId = cleaned?.finishEventId || "";
                 if (!cleaned) {
@@ -10115,7 +10326,8 @@ function registerChangesRoutes(app2) {
                     mainRepoRoot: cleaned.mainRepoRoot,
                     returnConversationId: cleaned.returnConversationId || "",
                     deletedConversationIds: cleaned.deletedConversationIds,
-                    _cleanedState: cleaned.state
+                    _cleanedState: cleaned.state,
+                    _skipFinalState: Boolean(cleaned.skippedStateForSwitch)
                   } : {}
                 };
               }
@@ -10127,7 +10339,7 @@ function registerChangesRoutes(app2) {
                 detail: errMsg,
                 error: errMsg
               });
-              const state = await getRepoState(repoRoot).catch(() => null);
+              const state = await getRepoState(repoRoot, "", { reuseOtherCache: true }).catch(() => null);
               return {
                 ok: false,
                 error: errMsg,
@@ -10136,7 +10348,7 @@ function registerChangesRoutes(app2) {
               };
             }
           } else {
-            const state = await getRepoState(repoRoot).catch(() => null);
+            const state = await getRepoState(repoRoot, "", { reuseOtherCache: true }).catch(() => null);
             return {
               ok: false,
               error: `${isMerging ? "合并提交" : "提交"}已完成，但当前处于 detached HEAD，无法直接推送，请先新建或切换到分支`,
@@ -10144,13 +10356,17 @@ function registerChangesRoutes(app2) {
             };
           }
         } else {
+          const curState = await getRepoState(repoRoot, "", { reuseOtherCache: true });
           const { needsPublish, args } = resolvePushArgs(curState);
           await runGit(repoRoot, args, 6e4);
           msg = needsPublish ? `已提交并发布分支到远端 (origin/${curState.currentBranch})` : `已提交并推送到远端 (${curState.currentBranch})`;
         }
       }
-      const finalState = extraResult._cleanedState || await getRepoState(repoRoot);
+      const skipFinalState = Boolean(extraResult._skipFinalState);
+      const cleanedState = extraResult._cleanedState;
       delete extraResult._cleanedState;
+      delete extraResult._skipFinalState;
+      const finalState = skipFinalState ? null : cleanedState || await getRepoState(repoRoot, "", { reuseOtherCache: true });
       return { ok: true, message: msg, ...extraResult, state: finalState };
     } catch (err) {
       const errMsg = formatPushError(err.message);
@@ -11441,6 +11657,9 @@ function registerWorktreeRoutes(app2) {
       const cleaned = await cleanupConflictWorktreeAfterMerge(wtPath, {
         tempBranch: pushRes.tempBranch || "",
         deleteRemoteTemp: Boolean(!pushRes.usedMrFallback || pushRes.mrMerged),
+        fetchPruneInBackground: Boolean(pushRes.needsBackgroundFetchPrune),
+        canSwitchConversation: Boolean(data.canSwitchConversation),
+        currentConversationId: String(data.currentConversationId || "").trim(),
         beforeSessionSwitch: (mainRoot) => setConflictFinishEvent(mainRoot || wtPath, targetEnv, {
           phase: isMrFallbackOnly ? "mr_fallback" : "done",
           detail: buildFinalMsg(true),
@@ -11450,6 +11669,14 @@ function registerWorktreeRoutes(app2) {
           error: pushRes.mrError || ""
         })
       });
+      if (!cleaned && pushRes.needsBackgroundFetchPrune) {
+        const fetchCwd = inferMainRepoFromWorktreePath(wtPath) || wtPath;
+        const t = setTimeout(() => {
+          runGit(fetchCwd, ["fetch", "origin", "--prune"], 3e4).catch(() => {
+          });
+        }, 1500);
+        if (typeof t.unref === "function") t.unref();
+      }
       if (cleaned) {
         return {
           ok: true,
@@ -12298,6 +12525,19 @@ function registerZentaoRoutes(app2) {
       };
     } catch (err) {
       return { ok: false, error: err?.message || "获取任务明细失败" };
+    }
+  }, "POST");
+  app2.api("/api/zentao/attachment", async (data) => {
+    try {
+      const attachmentId = String(data?.attachmentId || "").trim();
+      if (!attachmentId) return { ok: false, error: "缺少附件 ID" };
+      const cfg = readTaskSourceConfig();
+      if (cfg.provider !== "devcollab" && !cfg.devcollab?.token) {
+        return { ok: false, error: "未配置研发协作平台任务源" };
+      }
+      return await fetchDevCollabAttachmentImage(cfg.devcollab, attachmentId);
+    } catch (err) {
+      return { ok: false, error: err?.message || "拉取附件图片失败" };
     }
   }, "POST");
   app2.api("/api/zentao/bind", async (data) => {

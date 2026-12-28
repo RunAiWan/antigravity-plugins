@@ -224,6 +224,8 @@ async function finishConflict(wt: WorktreeItem): Promise<void> {
       workspace: wt.path,
       worktreePath: wt.path,
       targetEnv: wt.conflictTarget.targetEnv,
+      canSwitchConversation: Boolean(wt.isActive && window.sidecar?.ui?.toggleConversation),
+      currentConversationId: window.sidecar?.conversationId || '',
     });
     if (res.ok) {
       const canSwitchBackConv = Boolean(

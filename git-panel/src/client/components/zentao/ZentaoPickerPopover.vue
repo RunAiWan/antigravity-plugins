@@ -233,6 +233,8 @@ async function loadTasks(force = false, moreFinished = false): Promise<void> {
   }
 }
 
+let lastLoadedProvider = '';
+
 watch(
   () => [repoStore.ztPicker.open, repoStore.ztPicker.branch, repoStore.ztPicker.anchorRect] as const,
   async ([open]) => {
@@ -240,7 +242,11 @@ watch(
     initialBoundKeys.value = new Set(currentBoundKeySet.value);
     query.value = '';
     scope.value = 'assigned';
-    items.value = [];
+    const curProvider = String(repoStore.repo?.taskSource?.activeProvider || '');
+    if (lastLoadedProvider && curProvider && lastLoadedProvider !== curProvider) {
+      items.value = [];
+    }
+    lastLoadedProvider = curProvider;
     warning.value = '';
     computePosition();
     await nextTick();

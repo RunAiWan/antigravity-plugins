@@ -256,6 +256,8 @@ async function finishMerge(pushAfter: boolean): Promise<void> {
       message: msg,
       stageAll: true,
       push: pushAfter,
+      canSwitchConversation: Boolean(window.sidecar?.ui?.toggleConversation),
+      currentConversationId: window.sidecar?.conversationId || '',
     });
     if (res.ok) {
       showConflictDetail.value = false;

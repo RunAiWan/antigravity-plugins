@@ -259,9 +259,19 @@ app.api('/api/push', async (data) => {
             };
           }
           const cleaned = isCleanForCleanup
-            ? await cleanupConflictWorktreeAfterMerge(repoRoot, { tempBranch: pushRes.tempBranch || '', deleteRemoteTemp: true })
+            ? await cleanupConflictWorktreeAfterMerge(repoRoot, {
+                tempBranch: pushRes.tempBranch || '',
+                deleteRemoteTemp: true,
+                fetchPruneInBackground: Boolean(pushRes.needsBackgroundFetchPrune),
+              })
             : null;
-          const state = cleaned ? cleaned.state : await getRepoState(repoRoot);
+          if (!cleaned && pushRes.needsBackgroundFetchPrune) {
+            const t = setTimeout(() => {
+              runGit(repoRoot, ['fetch', 'origin', '--prune'], 30000).catch(() => {});
+            }, 1500);
+            if (typeof t.unref === 'function') t.unref();
+          }
+          const state = cleaned ? cleaned.state : await getRepoState(repoRoot, '', { reuseOtherCache: true });
           const cleanTip = cleaned ? ' 并销毁工作树' : (isCleanForCleanup ? '' : '（有未提交改动，已保留工作树）');
           const msg = pushRes.alreadyMerged
             ? `提交已在 origin/${targetEnv} 中${cleaned ? '，已销毁工作树' : ''}`

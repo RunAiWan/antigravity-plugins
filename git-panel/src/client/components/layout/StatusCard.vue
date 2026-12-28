@@ -110,6 +110,8 @@ async function handleFinishConflictWorktree(): Promise<void> {
     const res = await apiPost('/api/worktree/conflict-finish', {
       workspace: r.repoRoot,
       worktreePath: r.repoRoot,
+      canSwitchConversation: Boolean(window.sidecar?.ui?.toggleConversation),
+      currentConversationId: window.sidecar?.conversationId || '',
     });
     if (res.ok) {
       const canSwitchBackConv = Boolean(

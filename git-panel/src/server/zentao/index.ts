@@ -1121,6 +1121,81 @@ export function isZentaoItemInProgress(item) {
   return type === 'bug' ? status === 'active' : (status === 'doing' || status === 'wait');
 }
 
+const DEVCOLLAB_ATTACHMENT_CACHE_TTL_MS = 10 * 60 * 1000;
+const DEVCOLLAB_ATTACHMENT_CACHE_MAX = 30;
+const DEVCOLLAB_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
+const devCollabAttachmentCache = new Map<string, { at: number; dataUrl: string; mimeType: string; size: number }>();
+
+function detectImageMimeFromBuffer(buf: Buffer): string {
+  if (!buf || buf.length < 4) return '';
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) return 'image/gif';
+  if (
+    buf.length >= 12
+    && buf.toString('ascii', 0, 4) === 'RIFF'
+    && buf.toString('ascii', 8, 12) === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return '';
+}
+
+export async function fetchDevCollabAttachmentImage(dcCfg: any, attachmentId: string): Promise<any> {
+  const cleanId = String(attachmentId || '').trim();
+  if (!/^[a-zA-Z0-9_-]{4,128}$/.test(cleanId)) {
+    return { ok: false, error: '无效的附件 ID' };
+  }
+  const baseUrl = String(dcCfg?.baseUrl || '').trim().replace(/\/+$/, '');
+  const token = String(dcCfg?.token || '').trim();
+  if (!baseUrl || !token) {
+    return { ok: false, error: '尚未配置研发协作平台访问令牌' };
+  }
+  const cacheKey = `${baseUrl}|${cleanId}`;
+  const cached = devCollabAttachmentCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < DEVCOLLAB_ATTACHMENT_CACHE_TTL_MS) {
+    return { ok: true, dataUrl: cached.dataUrl, mimeType: cached.mimeType, size: cached.size };
+  }
+  try {
+    const res = await fetch(`${baseUrl}/open/v1/attachments/${encodeURIComponent(cleanId)}/content`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'image/*,*/*;q=0.8',
+      },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: `拉取附件图片失败 (HTTP ${res.status})` };
+    }
+    const contentLen = Number(res.headers.get('content-length') || 0);
+    if (contentLen > DEVCOLLAB_ATTACHMENT_MAX_BYTES) {
+      return { ok: false, error: '图片体积超过 10MB，暂不支持预览' };
+    }
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length === 0) {
+      return { ok: false, error: '附件内容为空' };
+    }
+    if (buf.length > DEVCOLLAB_ATTACHMENT_MAX_BYTES) {
+      return { ok: false, error: '图片体积超过 10MB，暂不支持预览' };
+    }
+    const headerMime = String(res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    const mimeType = headerMime.startsWith('image/') ? headerMime : detectImageMimeFromBuffer(buf);
+    if (!mimeType) {
+      return { ok: false, error: '该附件不是可预览的图片格式' };
+    }
+    const dataUrl = `data:${mimeType};base64,${buf.toString('base64')}`;
+    if (devCollabAttachmentCache.size >= DEVCOLLAB_ATTACHMENT_CACHE_MAX) {
+      const oldestKey = devCollabAttachmentCache.keys().next().value;
+      if (oldestKey) devCollabAttachmentCache.delete(oldestKey);
+    }
+    devCollabAttachmentCache.set(cacheKey, { at: Date.now(), dataUrl, mimeType, size: buf.length });
+    return { ok: true, dataUrl, mimeType, size: buf.length };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || '拉取附件图片超时或网络异常' };
+  }
+}
+
 export async function devCollabApiRequest(dcCfg, apiPath, { method = 'GET', body = undefined, timeoutMs = 8000 }: any = {}): Promise<any> {
   const baseUrl = String(dcCfg?.baseUrl || '').trim().replace(/\/+$/, '');
   const token = String(dcCfg?.token || '').trim();
@@ -1380,12 +1455,13 @@ export async function fetchDevCollabItems(dcCfg, { forceRefresh = false } = {}) 
   }
   const cacheKey = `${baseUrl}|${token.slice(0, 12)}|${assigneeId}|${selectedIds.join(',')}`;
   const now = Date.now();
-  if (!forceRefresh && devCollabLiveCache.cacheKey === cacheKey && devCollabLiveCache.items.length > 0 && now - devCollabLiveCache.at < 60000) {
-    await syncDevCollabBoundStoreItems(
+  if (!forceRefresh && devCollabLiveCache.cacheKey === cacheKey && devCollabLiveCache.items.length > 0 && now - devCollabLiveCache.at < 90000) {
+    // 命中短期缓存时直接秒返列表，已绑定项状态补查转为后台静默执行
+    void syncDevCollabBoundStoreItems(
       dcCfg,
       new Map(devCollabLiveCache.items.map((it) => [it.key, it])),
       { forceRefresh: false },
-    );
+    ).catch(() => {});
     return {
       items: devCollabLiveCache.items,
       projects: devCollabLiveCache.projects,
@@ -1394,7 +1470,10 @@ export async function fetchDevCollabItems(dcCfg, { forceRefresh = false } = {}) 
     };
   }
 
-  const projRes = await fetchDevCollabPaged(dcCfg, '/open/v1/projects?limit=50', { maxPages: 3, timeoutMs: 10000 });
+  const [projRes, myWorkRes] = await Promise.all([
+    fetchDevCollabPaged(dcCfg, '/open/v1/projects?limit=50', { maxPages: 3, timeoutMs: 10000 }),
+    fetchDevCollabPaged(dcCfg, '/open/v1/my-work?limit=50', { maxPages: 2, timeoutMs: 6000 }).catch(() => ({ ok: false, items: [] })),
+  ]);
   if (!projRes.ok) {
     return {
       items: devCollabLiveCache.cacheKey === cacheKey ? devCollabLiveCache.items : [],
@@ -1404,6 +1483,7 @@ export async function fetchDevCollabItems(dcCfg, { forceRefresh = false } = {}) 
     };
   }
   const allProjects = projRes.items.filter((p) => p?.id);
+  const projById = new Map(allProjects.map((p) => [String(p.id), p]));
   const selectedSet = new Set(selectedIds);
   const targetProjects = selectedSet.size > 0
     ? allProjects.filter((p) => selectedSet.has(String(p.id)))
@@ -1414,7 +1494,7 @@ export async function fetchDevCollabItems(dcCfg, { forceRefresh = false } = {}) 
   const reqMap = new Map();
   const defectPairs = [];
 
-  await runWithConcurrency(targetProjects, 5, async (proj) => {
+  await runWithConcurrency(targetProjects, 6, async (proj) => {
     const pid = encodeURIComponent(String(proj.id));
     const [rRes, dRes, pRes] = await Promise.all([
       fetchDevCollabPaged(dcCfg, `/open/v1/projects/${pid}/requirements?limit=50`, { maxPages: 4, timeoutMs: 8000 }),
@@ -1441,9 +1521,43 @@ export async function fetchDevCollabItems(dcCfg, { forceRefresh = false } = {}) 
     }
   });
 
-  // 优先拉取活跃/近期更新的需求下属任务，并严格仅保留指派给本人的任务
+  // 从 /open/v1/my-work 补齐指派给本人的活跃任务与缺陷（即使所属项目未被手动勾选也不漏检）
+  const myWorkActiveReqIds = new Set<string>();
+  const seenDefectIds = new Set(defectPairs.map((p) => String(p.defect?.id || '')));
+  const extraMyWorkDefects: Array<{ id: string; project: any }> = [];
+  if (myWorkRes?.ok && Array.isArray(myWorkRes.items)) {
+    for (const mw of myWorkRes.items) {
+      if (!mw?.id) continue;
+      const mwAid = String(mw.assignee_id || mw.assigneeId || '').trim();
+      if (assigneeId && mwAid && mwAid !== assigneeId) continue;
+      const mwPid = String(mw.project_id || mw.projectId || '').trim();
+      const mwProj = projById.get(mwPid) || { id: mwPid, name: String(mw.project_name || mw.projectName || mwPid) };
+      if (mw.kind === 'defect') {
+        const did = String(mw.id);
+        if (!seenDefectIds.has(did)) {
+          seenDefectIds.add(did);
+          extraMyWorkDefects.push({ id: did, project: mwProj });
+        }
+      } else if (mw.kind === 'task') {
+        const rid = String(mw.requirement_id || mw.requirementId || '').trim();
+        if (rid) {
+          myWorkActiveReqIds.add(rid);
+          if (!reqMap.has(rid)) {
+            const stubReq = { id: rid, code: '', status: 'developing', updatedAt: mw.updated_at || '' };
+            reqMap.set(rid, stubReq);
+            reqList.push({ req: stubReq, project: mwProj });
+          }
+        }
+      }
+    }
+  }
+
+  // 优先拉取命中 my-work 活跃任务的需求，其次拉取活跃/近期更新需求，并发度提升至 12 缩短轮次耗时
   const sortedReqs = reqList
     .sort((a, b) => {
+      const aMine = myWorkActiveReqIds.has(String(a.req.id)) ? 0 : 1;
+      const bMine = myWorkActiveReqIds.has(String(b.req.id)) ? 0 : 1;
+      if (aMine !== bMine) return aMine - bMine;
       const aDone = ['online', 'cancelled'].includes(a.req.status) || a.req.holdState === 'cancelled' ? 1 : 0;
       const bDone = ['online', 'cancelled'].includes(b.req.status) || b.req.holdState === 'cancelled' ? 1 : 0;
       if (aDone !== bDone) return aDone - bDone;
@@ -1453,35 +1567,45 @@ export async function fetchDevCollabItems(dcCfg, { forceRefresh = false } = {}) 
 
   const collected = [];
   const reqBackendMap = new Map();
-  await runWithConcurrency(sortedReqs, 6, async ({ req, project }) => {
-    const tRes = await fetchDevCollabPaged(dcCfg, `/open/v1/requirements/${encodeURIComponent(String(req.id))}/local-tasks?limit=100`, { maxPages: 3, timeoutMs: 8000 });
-    if (!tRes.ok) return;
-    // 从同需求全量任务中直接提取对应后端负责人（零额外请求）
-    const backendPeople = [];
-    const seenBackend = new Set();
-    for (const t of tRes.items) {
-      if (!isBackendTaskTitle(t?.content?.title)) continue;
-      const aid = String(t?.content?.assigneeId || '').trim();
-      const aname = peopleMap.get(aid)?.name || '';
-      const dedupKey = aid || aname;
-      if (aname && !seenBackend.has(dedupKey)) {
-        seenBackend.add(dedupKey);
-        backendPeople.push({ id: aid, name: aname });
+  await Promise.all([
+    runWithConcurrency(sortedReqs, 12, async ({ req, project }) => {
+      const tRes = await fetchDevCollabPaged(dcCfg, `/open/v1/requirements/${encodeURIComponent(String(req.id))}/local-tasks?limit=100`, { maxPages: 3, timeoutMs: 8000 });
+      if (!tRes.ok) return;
+      // 从同需求全量任务中直接提取对应后端负责人（零额外请求）
+      const backendPeople = [];
+      const seenBackend = new Set();
+      for (const t of tRes.items) {
+        if (!isBackendTaskTitle(t?.content?.title)) continue;
+        const aid = String(t?.content?.assigneeId || '').trim();
+        const aname = peopleMap.get(aid)?.name || '';
+        const dedupKey = aid || aname;
+        if (aname && !seenBackend.has(dedupKey)) {
+          seenBackend.add(dedupKey);
+          backendPeople.push({ id: aid, name: aname });
+        }
       }
-    }
-    const reqBackendFull = backendPeople.map((p) => p.name).join('、');
-    if (reqBackendFull) reqBackendMap.set(String(req.id), reqBackendFull);
+      const reqBackendFull = backendPeople.map((p) => p.name).join('、');
+      if (reqBackendFull) reqBackendMap.set(String(req.id), reqBackendFull);
 
-    for (const t of tRes.items) {
-      const taskAid = String(t?.content?.assigneeId || '').trim();
-      const selfIsBackend = isBackendTaskTitle(t?.content?.title);
-      const taskBackendName = selfIsBackend
-        ? backendPeople.filter((p) => p.id !== taskAid).map((p) => p.name).join('、')
-        : reqBackendFull;
-      const it = mapDevCollabTaskToItem(t, { req, project, peopleMap, baseUrl, assigneeId, backendName: taskBackendName });
-      if (it) collected.push(it);
-    }
-  });
+      for (const t of tRes.items) {
+        const taskAid = String(t?.content?.assigneeId || '').trim();
+        const selfIsBackend = isBackendTaskTitle(t?.content?.title);
+        const taskBackendName = selfIsBackend
+          ? backendPeople.filter((p) => p.id !== taskAid).map((p) => p.name).join('、')
+          : reqBackendFull;
+        const it = mapDevCollabTaskToItem(t, { req, project, peopleMap, baseUrl, assigneeId, backendName: taskBackendName });
+        if (it) collected.push(it);
+      }
+    }),
+    extraMyWorkDefects.length
+      ? runWithConcurrency(extraMyWorkDefects, 6, async ({ id, project }) => {
+          const dRes = await devCollabApiRequest(dcCfg, `/open/v1/defects/${encodeURIComponent(id)}`, { timeoutMs: 6000 });
+          if (dRes.ok && dRes.data?.id) {
+            defectPairs.push({ defect: dRes.data, project });
+          }
+        })
+      : Promise.resolve(),
+  ]);
 
   for (const { defect, project } of defectPairs) {
     const defectBackendName = defect.requirementId ? (reqBackendMap.get(String(defect.requirementId)) || '') : '';

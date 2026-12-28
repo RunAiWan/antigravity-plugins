@@ -2,12 +2,33 @@ import { execFile, execFileSync, spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
-import { NO_HOOKS_ARGS, fetchRemoteBranch, inferMainRepoFromWorktreePath, runGit } from '../git/core.js';
+import { NO_HOOKS_ARGS, fetchRemoteBranch, getWorktreesBasic, inferMainRepoFromWorktreePath, runGit } from '../git/core.js';
 import { buildExtraPath, findGlabBin, killChildTree, WIN_HIDE_PRELOAD_PATH } from '../platform/runtime.js';
-import { getWorktreesState } from '../git/state.js';
-import { readWorktreeConflictMeta } from '../worktree/deps.js';
+import { readWorktreeConflictMeta, wtPathKey } from '../worktree/deps.js';
 
 export const PROTECTED_REMOTE_BRANCHES = new Set(['master', 'main', 'uat', 'test', 'demo', 'stage', 'pre_prod']);
+const PROTECTED_BRANCH_CACHE_TTL_MS = 30 * 60 * 1000;
+const protectedBranchCache = new Map<string, number>();
+
+function getProtectedBranchCacheKey(wtPath: string, targetEnv: string): string {
+  const mainRoot = inferMainRepoFromWorktreePath(wtPath) || wtPath;
+  return `${wtPathKey(mainRoot)}|${String(targetEnv || '').trim()}`;
+}
+
+function isKnownProtectedBranch(wtPath: string, targetEnv: string): boolean {
+  const key = getProtectedBranchCacheKey(wtPath, targetEnv);
+  const at = protectedBranchCache.get(key);
+  if (!at) return false;
+  if (Date.now() - at > PROTECTED_BRANCH_CACHE_TTL_MS) {
+    protectedBranchCache.delete(key);
+    return false;
+  }
+  return true;
+}
+
+function rememberProtectedBranch(wtPath: string, targetEnv: string): void {
+  protectedBranchCache.set(getProtectedBranchCacheKey(wtPath, targetEnv), Date.now());
+}
 
 export function formatPushError(errMsg, targetBranch = '') {
   const raw = String(errMsg || '');
@@ -590,8 +611,8 @@ export async function resolveConflictAutoMergeFlow(
   deps: ConflictAutoMergeDeps,
 ): Promise<any> {
   const sleep = deps.sleepFn || ((ms: number) => new Promise((r) => setTimeout(r, ms)));
-  const initialDelayMs = deps.initialDelayMs ?? 1500;
-  const maxRetries = deps.maxRetries ?? 7;
+  const initialDelayMs = deps.initialDelayMs ?? 700;
+  const maxRetries = deps.maxRetries ?? 8;
   const glabCwd = await deps.resolveGlabCwdFn(wtPath);
 
   let glabOpts: { stripEnvToken?: boolean } = {};
@@ -761,10 +782,12 @@ export async function tryAutoCreateAndMergeGlabMr(wtPath, tempBranch, targetEnv,
     runGlabFn: runGlab,
     runApiFn: tryAutoCreateAndMergeGitLabApi,
     resolveGlabCwdFn: async (p) => {
-      const worktrees = await getWorktreesState(p).catch(() => []);
+      const inferred = inferMainRepoFromWorktreePath(p);
+      if (inferred && existsSync(inferred)) return inferred;
+      const worktrees = await getWorktreesBasic(p).catch(() => []);
       return (worktrees[0]?.path && existsSync(worktrees[0].path))
         ? worktrees[0].path
-        : (inferMainRepoFromWorktreePath(p) || p);
+        : p;
     },
     hasEnvTokenFn: () => Boolean(
       String(process.env.GITLAB_TOKEN || process.env.GL_TOKEN || process.env.GITLAB_PRIVATE_TOKEN || '').trim(),
@@ -822,9 +845,92 @@ export async function syncConflictWorktreeWithRemote(wtPath, targetEnv) {
   }
 }
 
-export async function pushConflictWorktreeWithMrFallback(wtPath, targetEnv) {
+export interface ConflictPushResult {
+  ok: boolean;
+  alreadyMerged?: boolean;
+  usedMrFallback: boolean;
+  mrCreated?: boolean;
+  mrMerged: boolean;
+  mrIid?: string;
+  mrUrl?: string;
+  mrError?: string;
+  tempBranch?: string;
+  syncedRemote: boolean;
+  targetEnv: string;
+  needsBackgroundFetchPrune?: boolean;
+}
+
+export async function pushConflictWorktreeWithMrFallback(wtPath, targetEnv): Promise<ConflictPushResult> {
   const MAX_SYNC_RETRIES = 2;
   let syncedRemote = false;
+
+  const runProtectedMrFallback = async (): Promise<ConflictPushResult> => {
+    // 受保护分支走临时分支建 MR 前，先检查远端目标分支是否前进并自动合入，避免推上去的 MR 因新提交冲突失败
+    const preSync = await syncConflictWorktreeWithRemote(wtPath, targetEnv).catch((syncErr) => {
+      if (syncErr?.isNewConflict) throw syncErr;
+      return { alreadyMerged: false, mergedRemote: false };
+    });
+    if (preSync.alreadyMerged) {
+      return { ok: true, alreadyMerged: true, usedMrFallback: false, mrMerged: false, syncedRemote, targetEnv };
+    }
+    if (preSync.mergedRemote) syncedRemote = true;
+
+    const tempBranch = basename(wtPath) || `resolve-${targetEnv}-${Date.now()}`;
+    const canForceTemp = tempBranch !== targetEnv && !PROTECTED_REMOTE_BRANCHES.has(tempBranch);
+    const pushTempArgs = canForceTemp
+      ? ['push', '--force', 'origin', `HEAD:refs/heads/${tempBranch}`]
+      : ['push', 'origin', `HEAD:refs/heads/${tempBranch}`];
+    await runGit(wtPath, pushTempArgs, 60000);
+    const meta = await readWorktreeConflictMeta(wtPath).catch(() => null);
+    const mrTitle = meta?.sourceBranch
+      ? `Merge branch '${meta.sourceBranch}' into ${targetEnv}`
+      : `Merge ${tempBranch} into ${targetEnv}`;
+
+    const glabRes = await tryAutoCreateAndMergeGlabMr(wtPath, tempBranch, targetEnv, mrTitle).catch((e) => ({
+      created: false,
+      merged: false,
+      mrUrl: '',
+      mrIid: '',
+      error: String(e?.message || ''),
+    }));
+
+    if (glabRes.merged) {
+      // 不在即将销毁的临时工作树里同步阻塞执行全仓 fetch --prune（避免 2~4s 卡顿与 Windows 目录句柄锁冲突），
+      // 交由主仓后台异步任务错峰刷新远端引用
+      return {
+        ok: true,
+        usedMrFallback: true,
+        mrCreated: true,
+        mrMerged: true,
+        mrIid: glabRes.mrIid,
+        mrUrl: glabRes.mrUrl,
+        tempBranch,
+        syncedRemote,
+        targetEnv,
+        needsBackgroundFetchPrune: true,
+      };
+    }
+
+    const mrUrl = glabRes.mrUrl || await buildGitLabMrNewUrl(wtPath, tempBranch, targetEnv);
+    // 不再后台强行拉起浏览器（避免打断工作流与 Windows 闪窗），前端横幅已提供「打开 GitLab 建/合并 MR」按钮
+    return {
+      ok: true,
+      usedMrFallback: true,
+      mrCreated: glabRes.created,
+      mrMerged: false,
+      mrIid: glabRes.mrIid,
+      mrError: String(glabRes.error || '').split(/\r?\n/)[0].slice(0, 140),
+      tempBranch,
+      syncedRemote,
+      targetEnv,
+      mrUrl,
+    };
+  };
+
+  // 若近期已确认该环境分支受保护，跳过必然被拒的直推往返，直接走受保护分支 MR 合入链路
+  if (isKnownProtectedBranch(wtPath, targetEnv)) {
+    return await runProtectedMrFallback();
+  }
 
   for (let attempt = 0; attempt <= MAX_SYNC_RETRIES; attempt += 1) {
     try {
@@ -850,64 +956,8 @@ export async function pushConflictWorktreeWithMrFallback(wtPath, targetEnv) {
         throw pushErr;
       }
 
-      // 受保护分支走临时分支建 MR 前，先检查远端目标分支是否前进并自动合入，避免推上去的 MR 因新提交冲突失败
-      const preSync = await syncConflictWorktreeWithRemote(wtPath, targetEnv).catch((syncErr) => {
-        if (syncErr?.isNewConflict) throw syncErr;
-        return { alreadyMerged: false, mergedRemote: false };
-      });
-      if (preSync.alreadyMerged) {
-        return { ok: true, alreadyMerged: true, usedMrFallback: false, mrMerged: false, syncedRemote, targetEnv };
-      }
-      if (preSync.mergedRemote) syncedRemote = true;
-
-      const tempBranch = basename(wtPath) || `resolve-${targetEnv}-${Date.now()}`;
-      const canForceTemp = tempBranch !== targetEnv && !PROTECTED_REMOTE_BRANCHES.has(tempBranch);
-      const pushTempArgs = canForceTemp
-        ? ['push', '--force', 'origin', `HEAD:refs/heads/${tempBranch}`]
-        : ['push', 'origin', `HEAD:refs/heads/${tempBranch}`];
-      await runGit(wtPath, pushTempArgs, 60000);
-      const meta = await readWorktreeConflictMeta(wtPath).catch(() => null);
-      const mrTitle = meta?.sourceBranch
-        ? `Merge branch '${meta.sourceBranch}' into ${targetEnv}`
-        : `Merge ${tempBranch} into ${targetEnv}`;
-
-      const glabRes = await tryAutoCreateAndMergeGlabMr(wtPath, tempBranch, targetEnv, mrTitle).catch((e) => ({
-        created: false,
-        merged: false,
-        mrUrl: '',
-        mrIid: '',
-        error: String(e?.message || ''),
-      }));
-
-      if (glabRes.merged) {
-        await runGit(wtPath, ['fetch', 'origin', '--prune'], 30000).catch(() => {});
-        return {
-          ok: true,
-          usedMrFallback: true,
-          mrCreated: true,
-          mrMerged: true,
-          mrIid: glabRes.mrIid,
-          mrUrl: glabRes.mrUrl,
-          tempBranch,
-          syncedRemote,
-          targetEnv,
-        };
-      }
-
-      const mrUrl = glabRes.mrUrl || await buildGitLabMrNewUrl(wtPath, tempBranch, targetEnv);
-      // 不再后台强行拉起浏览器（避免打断工作流与 Windows 闪窗），前端横幅已提供「打开 GitLab 建/合并 MR」按钮
-      return {
-        ok: true,
-        usedMrFallback: true,
-        mrCreated: glabRes.created,
-        mrMerged: false,
-        mrIid: glabRes.mrIid,
-        mrError: String(glabRes.error || '').split(/\r?\n/)[0].slice(0, 140),
-        tempBranch,
-        syncedRemote,
-        targetEnv,
-        mrUrl,
-      };
+      rememberProtectedBranch(wtPath, targetEnv);
+      return await runProtectedMrFallback();
     }
   }
   throw new Error(`推送到 origin/${targetEnv} 失败：远端分支持续有新提交，请稍后重试`);

@@ -18,6 +18,7 @@ const props = defineProps<{
 const activeRepo = computed(() => props.repoData ?? repoStore.repo);
 const activeWorkspace = computed(() => props.workspace || activeRepo.value?.repoRoot || activeRepo.value?.path || '');
 const pendingDiscardKey = (file: string) => (props.isSubmodule ? `${activeWorkspace.value}:${file}` : file);
+const pendingDiscardAllKey = computed(() => (props.isSubmodule ? `sub:${activeWorkspace.value}` : 'main'));
 
 const draftKey = computed(() => normalizeWsPath(activeWorkspace.value) || '__default__');
 const commitMsg = computed<string>({
@@ -215,6 +216,30 @@ async function confirmDiscardFile(item: FileChangeItem): Promise<void> {
       showToast(`已撤销：${item.name}`, 'ok');
     } else {
       showToast(res.error || '撤销失败', 'err');
+    }
+  } finally {
+    endMutation();
+    busyDiscardFile.value = '';
+  }
+}
+
+async function confirmDiscardAll(): Promise<void> {
+  const ws = activeWorkspace.value;
+  if (!ws || busyDiscardFile.value) return;
+  clearPendingAction();
+  busyDiscardFile.value = '__all__';
+  beginMutation();
+  try {
+    const res = await apiPost('/api/discard', {
+      workspace: ws,
+      all: true,
+    });
+    if (res.ok) {
+      expandedDiffKey.value = '';
+      await syncStateAfterAction(res.state, props.isSubmodule);
+      showToast(res.message || '已放弃所有未暂存更改', 'ok');
+    } else {
+      showToast(res.error || '放弃更改失败', 'err');
     }
   } finally {
     endMutation();
@@ -500,7 +525,38 @@ async function handleCommit(pushAfter = false): Promise<void> {
           <span class="group-title" style="cursor:pointer" @click="collapsedGroups.unstaged = !collapsedGroups.unstaged">
             {{ collapsedGroups.unstaged ? '▸' : '▾' }} 更改 ({{ changes.unstagedFiles.length }})
           </span>
-          <button class="btn btn-xs" data-tip="暂存全部更改" :class="{ 'is-loading': busyFile === 'stage-all' }" :disabled="Boolean(busyFile)" @click="stageFiles([], 'stage-all')">+ 全部暂存</button>
+          <div class="group-actions">
+            <template v-if="isPendingAction('discard-all', pendingDiscardAllKey)">
+              <button
+                class="btn btn-xs btn-danger"
+                :class="{ 'is-loading': busyDiscardFile === '__all__' }"
+                :disabled="Boolean(busyDiscardFile)"
+                @click="confirmDiscardAll"
+              >
+                {{ busyDiscardFile === '__all__' ? '放弃中…' : `确认放弃 (${changes.unstagedFiles.length})` }}
+              </button>
+              <button class="btn btn-xs" :disabled="Boolean(busyDiscardFile)" @click="clearPendingAction">取消</button>
+            </template>
+            <template v-else>
+              <button
+                class="btn btn-xs btn-danger"
+                data-tip="放弃所有未暂存更改（含删除未跟踪新文件，不影响已暂存）"
+                :disabled="Boolean(busyFile || busyDiscardFile)"
+                @click="setPendingAction('discard-all', pendingDiscardAllKey)"
+              >
+                ↺ 放弃所有更改
+              </button>
+              <button
+                class="btn btn-xs"
+                data-tip="暂存全部更改"
+                :class="{ 'is-loading': busyFile === 'stage-all' }"
+                :disabled="Boolean(busyFile || busyDiscardFile)"
+                @click="stageFiles([], 'stage-all')"
+              >
+                + 全部暂存
+              </button>
+            </template>
+          </div>
         </div>
         <template v-if="!collapsedGroups.unstaged">
           <div v-for="item in changes.unstagedFiles" :key="`u:${item.file}`" class="file-wrap">
@@ -666,7 +722,14 @@ async function handleCommit(pushAfter = false): Promise<void> {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
   padding: 0 2px;
+}
+.group-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
 }
 .group-title {
   font-size: 11.5px;

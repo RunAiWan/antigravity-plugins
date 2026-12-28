@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import type { SidecarApp } from 'sidecar_sdk';
-import { fileHasConflictMarkers, getSubmodulePaths, resolveRepoRoot, runGit, stageAllExcludingSubmodules } from '../git/core.js';
+import { fileHasConflictMarkers, getSubmodulePaths, inferMainRepoFromWorktreePath, readHeadAndGitDir, resolveRepoRoot, runGit, stageAllExcludingSubmodules } from '../git/core.js';
 import { getRepoState } from '../git/state.js';
 import { aiResolveJobs, generateAiCommitMessage, normalizeWsJobKey } from '../ai/index.js';
 import { activeConflictFinishes, cleanupConflictWorktreeAfterMerge, readWorktreeConflictMeta, setConflictFinishEvent, wtPathKey } from '../worktree/deps.js';
@@ -29,6 +29,52 @@ app.api('/api/gen-msg', async (data) => {
 app.api('/api/discard', async (data) => {
   try {
     const repoRoot = await resolveRepoRoot(data.workspace);
+    const discardAll = Boolean(data.all);
+
+    if (discardAll) {
+      const curState = await getRepoState(repoRoot);
+      const unstaged = Array.isArray(curState?.changes?.unstagedFiles) ? curState.changes.unstagedFiles : [];
+      if (!unstaged.length) {
+        return { ok: true, message: '当前没有未暂存更改', state: curState };
+      }
+      const subPaths = await getSubmodulePaths(repoRoot);
+      const subSet = new Set(subPaths.map((p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '')));
+      const { stdout: unmergedOut } = await runGit(repoRoot, ['diff', '--name-only', '--diff-filter=U']).catch(() => ({ stdout: '' }));
+      const unmergedSet = new Set(unmergedOut.split(/\r?\n/).map((s) => s.trim().replace(/\\/g, '/')).filter(Boolean));
+
+      const untrackedList: string[] = [];
+      const trackedList: string[] = [];
+      const conflictList: string[] = [];
+      for (const item of unstaged) {
+        const f = String(item?.file || '').trim();
+        if (!f) continue;
+        const norm = f.replace(/\\/g, '/').replace(/\/+$/, '');
+        if (subSet.has(norm)) continue;
+        if (item.isUntracked) {
+          untrackedList.push(f);
+        } else if (unmergedSet.has(norm)) {
+          conflictList.push(f);
+        } else {
+          trackedList.push(f);
+        }
+      }
+
+      const chunkSize = 50;
+      for (let i = 0; i < trackedList.length; i += chunkSize) {
+        await runGit(repoRoot, ['checkout', '--', ...trackedList.slice(i, i + chunkSize)]);
+      }
+      for (let i = 0; i < conflictList.length; i += chunkSize) {
+        await runGit(repoRoot, ['checkout', '-m', '--', ...conflictList.slice(i, i + chunkSize)]);
+      }
+      for (let i = 0; i < untrackedList.length; i += chunkSize) {
+        await runGit(repoRoot, ['clean', '-fd', '--', ...untrackedList.slice(i, i + chunkSize)]);
+      }
+
+      const totalCount = trackedList.length + conflictList.length + untrackedList.length;
+      const state = await getRepoState(repoRoot);
+      return { ok: true, message: `已放弃全部 ${totalCount} 项更改`, state };
+    }
+
     const file = String(data.file || '').trim();
     const untracked = Boolean(data.untracked);
     if (!file) return { ok: false, error: '未指定文件' };
@@ -140,8 +186,10 @@ app.api('/api/commit', async (data) => {
     let msg = isMerging ? '合并提交成功' : '提交成功';
     let extraResult: any = {};
     if (andPush) {
-      const curState = await getRepoState(repoRoot);
-      if (curState.detached) {
+      // 轻量读取 HEAD 判断是否 detached，避免每次 commit+push 先做一次全量工作树扫描
+      const headInfo = await readHeadAndGitDir(repoRoot).catch(() => ({ currentBranch: '' }));
+      const isDetachedHead = !headInfo.currentBranch;
+      if (isDetachedHead) {
         const conflictMeta = await readWorktreeConflictMeta(repoRoot).catch(() => null);
         if (conflictMeta?.targetEnv) {
           const targetEnv = conflictMeta.targetEnv;
@@ -195,6 +243,9 @@ app.api('/api/commit', async (data) => {
                 ? await cleanupConflictWorktreeAfterMerge(repoRoot, {
                     tempBranch: pushRes.tempBranch || '',
                     deleteRemoteTemp: true,
+                    fetchPruneInBackground: Boolean(pushRes.needsBackgroundFetchPrune),
+                    canSwitchConversation: Boolean(data.canSwitchConversation),
+                    currentConversationId: String(data.currentConversationId || '').trim(),
                     beforeSessionSwitch: (mainRoot) => setConflictFinishEvent(mainRoot || repoRoot, targetEnv, {
                       phase: 'done',
                       detail: doneMsg(true),
@@ -204,6 +255,13 @@ app.api('/api/commit', async (data) => {
                     }),
                   })
                 : null;
+              if (!cleaned && pushRes.needsBackgroundFetchPrune) {
+                const fetchCwd = inferMainRepoFromWorktreePath(repoRoot) || repoRoot;
+                const t = setTimeout(() => {
+                  runGit(fetchCwd, ['fetch', 'origin', '--prune'], 30000).catch(() => {});
+                }, 1500);
+                if (typeof t.unref === 'function') t.unref();
+              }
               msg = doneMsg(Boolean(cleaned));
               let finishEventId = cleaned?.finishEventId || '';
               if (!cleaned) {
@@ -230,6 +288,7 @@ app.api('/api/commit', async (data) => {
                   returnConversationId: cleaned.returnConversationId || '',
                   deletedConversationIds: cleaned.deletedConversationIds,
                   _cleanedState: cleaned.state,
+                  _skipFinalState: Boolean(cleaned.skippedStateForSwitch),
                 } : {}),
               };
             }
@@ -243,7 +302,7 @@ app.api('/api/commit', async (data) => {
               detail: errMsg,
               error: errMsg,
             });
-            const state = await getRepoState(repoRoot).catch(() => null);
+            const state = await getRepoState(repoRoot, '', { reuseOtherCache: true }).catch(() => null);
             return {
               ok: false,
               error: errMsg,
@@ -252,7 +311,7 @@ app.api('/api/commit', async (data) => {
             };
           }
         } else {
-          const state = await getRepoState(repoRoot).catch(() => null);
+          const state = await getRepoState(repoRoot, '', { reuseOtherCache: true }).catch(() => null);
           return {
             ok: false,
             error: `${isMerging ? '合并提交' : '提交'}已完成，但当前处于 detached HEAD，无法直接推送，请先新建或切换到分支`,
@@ -260,6 +319,7 @@ app.api('/api/commit', async (data) => {
           };
         }
       } else {
+        const curState = await getRepoState(repoRoot, '', { reuseOtherCache: true });
         const { needsPublish, args } = resolvePushArgs(curState);
         await runGit(repoRoot, args, 60000);
         msg = needsPublish
@@ -267,8 +327,13 @@ app.api('/api/commit', async (data) => {
           : `已提交并推送到远端 (${curState.currentBranch})`;
       }
     }
-    const finalState = extraResult._cleanedState || await getRepoState(repoRoot);
+    const skipFinalState = Boolean(extraResult._skipFinalState);
+    const cleanedState = extraResult._cleanedState;
     delete extraResult._cleanedState;
+    delete extraResult._skipFinalState;
+    const finalState = skipFinalState
+      ? null
+      : (cleanedState || await getRepoState(repoRoot, '', { reuseOtherCache: true }));
     return { ok: true, message: msg, ...extraResult, state: finalState };
   } catch (err) {
     const errMsg = formatPushError(err.message);

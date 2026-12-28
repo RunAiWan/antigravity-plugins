@@ -1200,6 +1200,9 @@ app.api('/api/worktree/conflict-finish', async (data) => {
     const cleaned = await cleanupConflictWorktreeAfterMerge(wtPath, {
       tempBranch: pushRes.tempBranch || '',
       deleteRemoteTemp: Boolean(!pushRes.usedMrFallback || pushRes.mrMerged),
+      fetchPruneInBackground: Boolean(pushRes.needsBackgroundFetchPrune),
+      canSwitchConversation: Boolean(data.canSwitchConversation),
+      currentConversationId: String(data.currentConversationId || '').trim(),
       beforeSessionSwitch: (mainRoot) => setConflictFinishEvent(mainRoot || wtPath, targetEnv, {
         phase: isMrFallbackOnly ? 'mr_fallback' : 'done',
         detail: buildFinalMsg(true),
@@ -1209,6 +1212,13 @@ app.api('/api/worktree/conflict-finish', async (data) => {
         error: pushRes.mrError || '',
       }),
     });
+    if (!cleaned && pushRes.needsBackgroundFetchPrune) {
+      const fetchCwd = inferMainRepoFromWorktreePath(wtPath) || wtPath;
+      const t = setTimeout(() => {
+        runGit(fetchCwd, ['fetch', 'origin', '--prune'], 30000).catch(() => {});
+      }, 1500);
+      if (typeof t.unref === 'function') t.unref();
+    }
     if (cleaned) {
       return {
         ok: true,

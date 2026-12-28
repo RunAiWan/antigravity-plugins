@@ -6,13 +6,144 @@ import { showToast } from '@/stores/toast';
 
 const CACHE_TTL_MS = 30 * 1000;
 const cache = new Map<string, { detail: any; at: number }>();
+const attachmentDataUrlCache = new Map<string, string>();
+
+type RichSegment =
+  | { type: 'text'; text: string }
+  | { type: 'image'; alt: string; src: string; attachmentId?: string };
 
 const bodyRef = ref<HTMLElement | null>(null);
 const loading = ref(false);
 const detail = ref<any>(null);
 const errorMsg = ref('');
+const attachmentState = ref<Record<string, { status: 'loading' | 'ok' | 'error'; dataUrl?: string; error?: string }>>({});
+const lightboxImg = ref<{ src: string; alt: string } | null>(null);
 
 let loadSeq = 0;
+
+function sanitizePlainText(text: string): string {
+  return String(text || '')
+    .replace(/\{color(?::[^}]*)?\}/gi, '')
+    .replace(/\{\/color\}/gi, '');
+}
+
+function parseRichSegments(raw: any): RichSegment[] {
+  const str = String(raw ?? '');
+  if (!str) return [];
+  const segs: RichSegment[] = [];
+  const imgRe = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
+  let lastIdx = 0;
+  let m: RegExpExecArray | null;
+  while ((m = imgRe.exec(str)) !== null) {
+    if (m.index > lastIdx) {
+      const t = sanitizePlainText(str.slice(lastIdx, m.index));
+      if (t) segs.push({ type: 'text', text: t });
+    }
+    const alt = String(m[1] || '').trim();
+    const rawSrc = String(m[2] || '').trim();
+    if (/^attachment:[a-zA-Z0-9_-]{4,128}$/i.test(rawSrc)) {
+      const attachmentId = rawSrc.slice('attachment:'.length);
+      segs.push({ type: 'image', alt: alt || '附件图片', src: rawSrc, attachmentId });
+    } else if (/^https?:\/\//i.test(rawSrc)) {
+      segs.push({ type: 'image', alt: alt || '图片', src: rawSrc });
+    } else {
+      segs.push({ type: 'text', text: m[0] });
+    }
+    lastIdx = m.index + m[0].length;
+  }
+  if (lastIdx < str.length) {
+    const tail = sanitizePlainText(str.slice(lastIdx));
+    if (tail) segs.push({ type: 'text', text: tail });
+  }
+  return segs;
+}
+
+function collectAttachmentIds(d: any): string[] {
+  if (!d) return [];
+  const texts: string[] = [];
+  const add = (v: any) => {
+    if (typeof v === 'string' && v.includes('attachment:')) texts.push(v);
+  };
+  add(d.description);
+  add(d.actualResult);
+  add(d.expectedResult);
+  add(d.acceptance);
+  add(d.parent?.description);
+  if (Array.isArray(d.requirement?.sections)) {
+    for (const sec of d.requirement.sections) add(sec?.body);
+  }
+  add(d.pool?.description);
+  add(d.pool?.acceptance);
+  if (Array.isArray(d.pool?.analyses)) {
+    for (const an of d.pool.analyses) {
+      add(an?.summary);
+      add(an?.prdMarkdown);
+    }
+  }
+  const ids = new Set<string>();
+  const re = /!\[[^\]]*\]\(attachment:([a-zA-Z0-9_-]{4,128})\)/gi;
+  for (const t of texts) {
+    let m: RegExpExecArray | null;
+    re.lastIndex = 0;
+    while ((m = re.exec(t)) !== null) {
+      ids.add(m[1]);
+    }
+  }
+  return Array.from(ids);
+}
+
+async function fetchAttachmentImage(attachmentId: string, force = false): Promise<void> {
+  if (!attachmentId) return;
+  if (!force) {
+    const cached = attachmentDataUrlCache.get(attachmentId);
+    if (cached) {
+      attachmentState.value = { ...attachmentState.value, [attachmentId]: { status: 'ok', dataUrl: cached } };
+      return;
+    }
+    if (attachmentState.value[attachmentId]?.status === 'loading') return;
+  }
+  attachmentState.value = { ...attachmentState.value, [attachmentId]: { status: 'loading' } };
+  try {
+    const res = await apiPost('/api/zentao/attachment', { attachmentId });
+    if (res.ok && res.dataUrl) {
+      attachmentDataUrlCache.set(attachmentId, res.dataUrl);
+      attachmentState.value = { ...attachmentState.value, [attachmentId]: { status: 'ok', dataUrl: res.dataUrl } };
+    } else {
+      attachmentState.value = {
+        ...attachmentState.value,
+        [attachmentId]: { status: 'error', error: res.error || '图片加载失败' },
+      };
+    }
+  } catch (err: any) {
+    attachmentState.value = {
+      ...attachmentState.value,
+      [attachmentId]: { status: 'error', error: err?.message || '图片加载失败' },
+    };
+  }
+}
+
+function hydrateAttachments(d: any, force = false): void {
+  const ids = collectAttachmentIds(d);
+  for (const id of ids) {
+    void fetchAttachmentImage(id, force);
+  }
+}
+
+function resolveSegmentImgSrc(seg: RichSegment): string {
+  if (seg.type !== 'image') return '';
+  if (!seg.attachmentId) return seg.src;
+  const st = attachmentState.value[seg.attachmentId];
+  return st?.status === 'ok' && st.dataUrl ? st.dataUrl : '';
+}
+
+function openLightbox(src: string, alt: string): void {
+  if (!src) return;
+  lightboxImg.value = { src, alt };
+}
+
+function closeLightbox(): void {
+  lightboxImg.value = null;
+}
 
 async function loadDetail(force = false): Promise<void> {
   const item = repoStore.taskDetailItem;
@@ -25,6 +156,7 @@ async function loadDetail(force = false): Promise<void> {
   const cached = cache.get(key);
   if (!force && cached && Date.now() - cached.at < CACHE_TTL_MS) {
     detail.value = cached.detail;
+    hydrateAttachments(cached.detail, false);
     loading.value = false;
     errorMsg.value = '';
     return;
@@ -42,6 +174,7 @@ async function loadDetail(force = false): Promise<void> {
     if (res.ok && res.detail) {
       detail.value = res.detail;
       cache.set(key, { detail: res.detail, at: Date.now() });
+      hydrateAttachments(res.detail, force);
     } else {
       errorMsg.value = res.error || '拉取任务明细失败';
     }
@@ -66,10 +199,16 @@ watch(
 );
 
 function close(): void {
+  lightboxImg.value = null;
   repoStore.taskDetailItem = null;
 }
 
 function onKeydown(e: KeyboardEvent): void {
+  if (lightboxImg.value && e.key === 'Escape') {
+    e.stopPropagation();
+    closeLightbox();
+    return;
+  }
   if (repoStore.taskDetailItem && e.key === 'Escape') {
     e.stopPropagation();
     close();
@@ -205,25 +344,140 @@ function externalUrl(): string {
             <template v-if="detail.type === 'bug'">
               <div v-if="detail.description || detail.actualResult || detail.expectedResult" class="td-section">
                 <div class="td-section-head"><span>缺陷详情与复现</span></div>
-                <div v-if="detail.description" class="td-pre">{{ detail.description }}</div>
+                <div v-if="detail.description" class="td-rich">
+                  <template v-for="(seg, si) in parseRichSegments(detail.description)" :key="`desc-${si}`">
+                    <div v-if="seg.type === 'text'" class="td-pre">{{ seg.text }}</div>
+                    <div v-else class="td-img-card">
+                      <template v-if="resolveSegmentImgSrc(seg)">
+                        <img
+                          class="td-img"
+                          :src="resolveSegmentImgSrc(seg)"
+                          :alt="seg.alt"
+                          @click="openLightbox(resolveSegmentImgSrc(seg), seg.alt)"
+                        />
+                        <div class="td-img-caption">{{ seg.alt }} · 点击放大</div>
+                      </template>
+                      <div v-else-if="seg.attachmentId && attachmentState[seg.attachmentId]?.status === 'error'" class="td-img-err">
+                        <span>图片加载失败（{{ seg.alt }}）：{{ attachmentState[seg.attachmentId]?.error }}</span>
+                        <button type="button" class="btn btn-xs" @click="fetchAttachmentImage(seg.attachmentId, true)">重试</button>
+                      </div>
+                      <div v-else class="td-img-loading">
+                        <span class="zt-spin"></span>
+                        <span>正在加载图片：{{ seg.alt }}…</span>
+                      </div>
+                    </div>
+                  </template>
+                </div>
                 <template v-if="detail.actualResult">
                   <div class="td-subhead">实际结果</div>
-                  <div class="td-pre">{{ detail.actualResult }}</div>
+                  <div class="td-rich">
+                    <template v-for="(seg, si) in parseRichSegments(detail.actualResult)" :key="`act-${si}`">
+                      <div v-if="seg.type === 'text'" class="td-pre">{{ seg.text }}</div>
+                      <div v-else class="td-img-card">
+                        <template v-if="resolveSegmentImgSrc(seg)">
+                          <img
+                            class="td-img"
+                            :src="resolveSegmentImgSrc(seg)"
+                            :alt="seg.alt"
+                            @click="openLightbox(resolveSegmentImgSrc(seg), seg.alt)"
+                          />
+                          <div class="td-img-caption">{{ seg.alt }} · 点击放大</div>
+                        </template>
+                        <div v-else-if="seg.attachmentId && attachmentState[seg.attachmentId]?.status === 'error'" class="td-img-err">
+                          <span>图片加载失败（{{ seg.alt }}）：{{ attachmentState[seg.attachmentId]?.error }}</span>
+                          <button type="button" class="btn btn-xs" @click="fetchAttachmentImage(seg.attachmentId, true)">重试</button>
+                        </div>
+                        <div v-else class="td-img-loading">
+                          <span class="zt-spin"></span>
+                          <span>正在加载图片：{{ seg.alt }}…</span>
+                        </div>
+                      </div>
+                    </template>
+                  </div>
                 </template>
                 <template v-if="detail.expectedResult">
                   <div class="td-subhead">预期结果</div>
-                  <div class="td-pre">{{ detail.expectedResult }}</div>
+                  <div class="td-rich">
+                    <template v-for="(seg, si) in parseRichSegments(detail.expectedResult)" :key="`exp-${si}`">
+                      <div v-if="seg.type === 'text'" class="td-pre">{{ seg.text }}</div>
+                      <div v-else class="td-img-card">
+                        <template v-if="resolveSegmentImgSrc(seg)">
+                          <img
+                            class="td-img"
+                            :src="resolveSegmentImgSrc(seg)"
+                            :alt="seg.alt"
+                            @click="openLightbox(resolveSegmentImgSrc(seg), seg.alt)"
+                          />
+                          <div class="td-img-caption">{{ seg.alt }} · 点击放大</div>
+                        </template>
+                        <div v-else-if="seg.attachmentId && attachmentState[seg.attachmentId]?.status === 'error'" class="td-img-err">
+                          <span>图片加载失败（{{ seg.alt }}）：{{ attachmentState[seg.attachmentId]?.error }}</span>
+                          <button type="button" class="btn btn-xs" @click="fetchAttachmentImage(seg.attachmentId, true)">重试</button>
+                        </div>
+                        <div v-else class="td-img-loading">
+                          <span class="zt-spin"></span>
+                          <span>正在加载图片：{{ seg.alt }}…</span>
+                        </div>
+                      </div>
+                    </template>
+                  </div>
                 </template>
               </div>
             </template>
             <template v-else>
               <div v-if="detail.description" class="td-section">
                 <div class="td-section-head"><span>任务描述</span></div>
-                <div class="td-pre">{{ detail.description }}</div>
+                <div class="td-rich">
+                  <template v-for="(seg, si) in parseRichSegments(detail.description)" :key="`tdesc-${si}`">
+                    <div v-if="seg.type === 'text'" class="td-pre">{{ seg.text }}</div>
+                    <div v-else class="td-img-card">
+                      <template v-if="resolveSegmentImgSrc(seg)">
+                        <img
+                          class="td-img"
+                          :src="resolveSegmentImgSrc(seg)"
+                          :alt="seg.alt"
+                          @click="openLightbox(resolveSegmentImgSrc(seg), seg.alt)"
+                        />
+                        <div class="td-img-caption">{{ seg.alt }} · 点击放大</div>
+                      </template>
+                      <div v-else-if="seg.attachmentId && attachmentState[seg.attachmentId]?.status === 'error'" class="td-img-err">
+                        <span>图片加载失败（{{ seg.alt }}）：{{ attachmentState[seg.attachmentId]?.error }}</span>
+                        <button type="button" class="btn btn-xs" @click="fetchAttachmentImage(seg.attachmentId, true)">重试</button>
+                      </div>
+                      <div v-else class="td-img-loading">
+                        <span class="zt-spin"></span>
+                        <span>正在加载图片：{{ seg.alt }}…</span>
+                      </div>
+                    </div>
+                  </template>
+                </div>
               </div>
               <div v-if="detail.acceptance" class="td-section">
                 <div class="td-section-head"><span>验收标准</span></div>
-                <div class="td-pre">{{ detail.acceptance }}</div>
+                <div class="td-rich">
+                  <template v-for="(seg, si) in parseRichSegments(detail.acceptance)" :key="`tacc-${si}`">
+                    <div v-if="seg.type === 'text'" class="td-pre">{{ seg.text }}</div>
+                    <div v-else class="td-img-card">
+                      <template v-if="resolveSegmentImgSrc(seg)">
+                        <img
+                          class="td-img"
+                          :src="resolveSegmentImgSrc(seg)"
+                          :alt="seg.alt"
+                          @click="openLightbox(resolveSegmentImgSrc(seg), seg.alt)"
+                        />
+                        <div class="td-img-caption">{{ seg.alt }} · 点击放大</div>
+                      </template>
+                      <div v-else-if="seg.attachmentId && attachmentState[seg.attachmentId]?.status === 'error'" class="td-img-err">
+                        <span>图片加载失败（{{ seg.alt }}）：{{ attachmentState[seg.attachmentId]?.error }}</span>
+                        <button type="button" class="btn btn-xs" @click="fetchAttachmentImage(seg.attachmentId, true)">重试</button>
+                      </div>
+                      <div v-else class="td-img-loading">
+                        <span class="zt-spin"></span>
+                        <span>正在加载图片：{{ seg.alt }}…</span>
+                      </div>
+                    </div>
+                  </template>
+                </div>
               </div>
               <div v-if="detail.children?.length" class="td-section">
                 <div class="td-section-head">
@@ -248,7 +502,30 @@ function externalUrl(): string {
               <template v-if="detail.requirement.sections?.length">
                 <template v-for="sec in detail.requirement.sections" :key="sec.heading">
                   <div class="td-subhead">{{ sec.heading }}</div>
-                  <div class="td-pre">{{ sec.body }}</div>
+                  <div class="td-rich">
+                    <template v-for="(seg, si) in parseRichSegments(sec.body)" :key="`req-${sec.heading}-${si}`">
+                      <div v-if="seg.type === 'text'" class="td-pre">{{ seg.text }}</div>
+                      <div v-else class="td-img-card">
+                        <template v-if="resolveSegmentImgSrc(seg)">
+                          <img
+                            class="td-img"
+                            :src="resolveSegmentImgSrc(seg)"
+                            :alt="seg.alt"
+                            @click="openLightbox(resolveSegmentImgSrc(seg), seg.alt)"
+                          />
+                          <div class="td-img-caption">{{ seg.alt }} · 点击放大</div>
+                        </template>
+                        <div v-else-if="seg.attachmentId && attachmentState[seg.attachmentId]?.status === 'error'" class="td-img-err">
+                          <span>图片加载失败（{{ seg.alt }}）：{{ attachmentState[seg.attachmentId]?.error }}</span>
+                          <button type="button" class="btn btn-xs" @click="fetchAttachmentImage(seg.attachmentId, true)">重试</button>
+                        </div>
+                        <div v-else class="td-img-loading">
+                          <span class="zt-spin"></span>
+                          <span>正在加载图片：{{ seg.alt }}…</span>
+                        </div>
+                      </div>
+                    </template>
+                  </div>
                 </template>
               </template>
               <div v-else class="td-note">该需求暂无正文内容</div>
@@ -305,6 +582,16 @@ function externalUrl(): string {
             <button type="button" class="btn btn-sm" :disabled="!detail?.markdown" @click="copyAll">复制 Markdown</button>
             <button type="button" class="btn btn-primary btn-sm" @click="close">关闭</button>
           </div>
+        </div>
+      </div>
+
+      <div v-if="lightboxImg" class="td-lightbox" @click.self="closeLightbox">
+        <div class="td-lightbox-inner">
+          <div class="td-lightbox-bar">
+            <span class="td-lightbox-title">{{ lightboxImg.alt }}</span>
+            <button type="button" class="btn btn-xs" @click="closeLightbox">关闭 (Esc)</button>
+          </div>
+          <img class="td-lightbox-img" :src="lightboxImg.src" :alt="lightboxImg.alt" />
         </div>
       </div>
     </div>
@@ -514,6 +801,92 @@ function externalUrl(): string {
   word-break: break-word;
   user-select: text;
   margin: 0;
+}
+.td-rich {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.td-img-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 6px;
+  border: 1px solid var(--gb-border);
+  background: color-mix(in srgb, var(--gb-bg) 65%, transparent);
+}
+.td-img {
+  display: block;
+  max-width: 100%;
+  max-height: 260px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 4px;
+  cursor: zoom-in;
+  background: color-mix(in srgb, var(--gb-fg) 4%, transparent);
+}
+.td-img-caption {
+  font-size: 10.5px;
+  color: var(--gb-muted);
+  word-break: break-all;
+}
+.td-img-loading,
+.td-img-err {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--gb-muted);
+  padding: 4px 2px;
+}
+.td-img-err {
+  color: color-mix(in srgb, var(--gb-red) 84%, var(--gb-fg));
+  justify-content: space-between;
+}
+.td-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 10030;
+  background: rgba(0, 0, 0, 0.78);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+.td-lightbox-inner {
+  max-width: min(92vw, 1100px);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--gb-bg);
+  border: 1px solid var(--gb-border);
+  border-radius: 10px;
+  padding: 10px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.48);
+}
+.td-lightbox-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.td-lightbox-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--gb-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.td-lightbox-img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(90vh - 64px);
+  object-fit: contain;
+  border-radius: 6px;
 }
 .td-children {
   display: flex;

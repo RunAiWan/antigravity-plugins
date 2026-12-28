@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { pathToFileURL } from 'node:url';
 import { fsPath, samePath, stripWinLongPrefix, uriToPath } from '../platform/runtime.js';
 import { NO_HOOKS_ARGS, detectMrModsName, getSubmodulePaths, getWorktreesBasic, inferMainRepoFromWorktreePath, readGitDirSyncFast, repoRootCache, runGit } from '../git/core.js';
-import { getRepoState, getWorktreesState } from '../git/state.js';
+import { getRepoState } from '../git/state.js';
 import { PROTECTED_REMOTE_BRANCHES } from '../gitlab/index.js';
 import { deleteWorkspaceProjectAndConversations, ensureConversationForWorkspace } from './session.js';
 
@@ -1030,7 +1030,7 @@ export async function initWorktreeSubmodules(mainRepoRoot, wtPath) {
 }
 
 export async function cleanupConflictWorktreeAfterMerge(wtPath, options: any = {}) {
-  const worktrees = await getWorktreesState(wtPath);
+  const worktrees = await getWorktreesBasic(wtPath);
   const mainRepoRoot = worktrees[0]?.path || inferMainRepoFromWorktreePath(wtPath);
   if (!mainRepoRoot || samePath(wtPath, mainRepoRoot)) return null;
   const meta = await readWorktreeConflictMeta(wtPath).catch(() => null);
@@ -1066,10 +1066,11 @@ export async function cleanupConflictWorktreeAfterMerge(wtPath, options: any = {
       remoteDeleteBranches.push(tempBranch);
     }
   }
-  if (remoteDeleteBranches.length) {
-    setTimeout(() => {
+  const needBackgroundFetchPrune = Boolean(options.fetchPruneInBackground);
+  if (remoteDeleteBranches.length || needBackgroundFetchPrune) {
+    const bgTimer = setTimeout(() => {
       (async () => {
-        let deletedAnyRemote = false;
+        let shouldFetchPrune = needBackgroundFetchPrune;
         for (const tempBranch of remoteDeleteBranches) {
           const remoteExists = await runGit(mainRepoRoot, ['ls-remote', '--heads', 'origin', tempBranch], 15000)
             .then((r) => Boolean(String(r?.stdout || '').trim()))
@@ -1084,13 +1085,14 @@ export async function cleanupConflictWorktreeAfterMerge(wtPath, options: any = {
             }
           }
           await runGit(mainRepoRoot, ['update-ref', '-d', `refs/remotes/origin/${tempBranch}`]).catch(() => {});
-          deletedAnyRemote = true;
+          shouldFetchPrune = true;
         }
-        if (deletedAnyRemote) {
+        if (shouldFetchPrune) {
           await runGit(mainRepoRoot, ['fetch', 'origin', '--prune'], 30000).catch(() => {});
         }
       })().catch(() => {});
     }, 1500);
+    if (typeof bgTimer.unref === 'function') bgTimer.unref();
   }
 
   // 在切回主会话之前先写入终态事件，确保主会话 MR 面板醒来的第一帧就能即时翻绿/弹提示
@@ -1118,13 +1120,24 @@ export async function cleanupConflictWorktreeAfterMerge(wtPath, options: any = {
   }, process.platform === 'win32' ? 2500 : 1800);
   if (typeof deleteTimer.unref === 'function') deleteTimer.unref();
 
-  const state = await getRepoState(returnWs);
+  const currentConvId = String(options.currentConversationId || '').trim();
+  const willSwitchConversation = Boolean(
+    options.canSwitchConversation
+    && returnConversationId
+    && returnConversationId !== currentConvId,
+  );
+  // 若前端即将直接 toggleConversation 切回主会话，当前解冲突窗口不会渲染 state，跳过耗时全量扫描；
+  // 留在本窗口时复用其他工作树缓存，显著缩短切换耗时
+  const state = willSwitchConversation
+    ? null
+    : await getRepoState(returnWs, '', { reuseOtherCache: true }).catch(() => null);
   return {
     switchedTo: returnWs,
     mainRepoRoot,
     returnConversationId,
     finishEventId,
     deletedConversationIds: [],
+    skippedStateForSwitch: willSwitchConversation,
     state,
   };
 }
