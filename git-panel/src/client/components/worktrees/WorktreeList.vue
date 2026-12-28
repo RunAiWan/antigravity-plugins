@@ -51,7 +51,11 @@ const worktrees = computed(() => {
   const list = allWts.value.filter((w) => {
     if (!q) return true;
     const zt = r?.zentaoBindings?.[w.branch];
-    const ztHay = zt ? `${zt.id || ''} ${zt.title || ''} ${zt.backendName || ''}`.toLowerCase() : '';
+    const ztItems = zt ? (Array.isArray(zt.items) && zt.items.length ? zt.items : [zt]) : [];
+    const ztHay = ztItems
+      .map((it: any) => `${it.id || ''} ${it.code || ''} ${it.displayId || ''} ${it.title || ''} ${it.backendName || ''}`)
+      .join(' ')
+      .toLowerCase();
     return (
       (w.branch || '').toLowerCase().includes(q)
       || (w.name || '').toLowerCase().includes(q)
@@ -579,6 +583,8 @@ onUnmounted(() => {
         :branch="wt.branch"
         :workspace="wt.path"
         :binding="repoStore.repo.zentaoBindings?.[wt.branch] || null"
+        :is-current-workspace="Boolean(wt.isActive)"
+        :can-fix-bug="wt.exists !== false"
         :show-unbound="true"
       />
 

@@ -24,6 +24,13 @@ const isSelectMode = computed(() => Boolean(repoStore.ztPicker.onSelect));
 const currentBinding = computed(() =>
   targetBranch.value ? repoStore.repo?.zentaoBindings?.[targetBranch.value] || null : null,
 );
+const currentBoundItems = computed<any[]>(() => {
+  const b = currentBinding.value;
+  if (!b) return [];
+  if (Array.isArray(b.items) && b.items.length) return b.items;
+  return [b];
+});
+const currentBoundKeySet = computed(() => new Set(currentBoundItems.value.map((x) => String(x.key || ''))));
 const selfAssigneeId = computed(() => repoStore.repo?.taskSource?.assigneeId || '');
 
 const branchNumbers = computed(() => {
@@ -92,13 +99,13 @@ const scopeCounts = computed(() => ({
 const filteredRows = computed(() => {
   const q = query.value.trim().toLowerCase();
   const branchLower = String(targetBranch.value || '').toLowerCase();
-  const curKey = currentBinding.value?.key || '';
+  const curKeys = currentBoundKeySet.value;
   const nums = branchNumbers.value;
 
   return items.value
     .filter((it) => matchScope(it, scope.value) && matchQuery(it, q))
     .map((it) => {
-      const isCur = Boolean(curKey && curKey === it.key);
+      const isCur = Boolean(it.key && curKeys.has(String(it.key)));
       const codeMatch = Boolean(
         (it.code && branchLower.includes(String(it.code).toLowerCase()))
         || (it.storyCode && branchLower.includes(String(it.storyCode).toLowerCase())),
@@ -222,7 +229,7 @@ watch(
   },
 );
 
-async function pickItem(item: any): Promise<void> {
+async function pickItem(item: any, action: 'toggle' | 'add' = 'toggle'): Promise<void> {
   if (busy.value) return;
   if (repoStore.ztPicker.onSelect) {
     repoStore.ztPicker.onSelect(item);
@@ -235,13 +242,23 @@ async function pickItem(item: any): Promise<void> {
   try {
     const res = await apiPost('/api/zentao/bind', {
       workspace: ws,
+      mainRepoRoot: repoStore.repo?.mainRepoRoot || '',
       branch: targetBranch.value,
       item,
+      action,
     });
     if (res.ok) {
-      showToast(`已关联：${formatTaskDisplayId(item)} ${item.title || ''}`, 'ok');
-      closeZentaoPicker();
-      await loadState(false);
+      if (res.bindings && repoStore.repo) {
+        repoStore.repo.zentaoBindings = res.bindings;
+      }
+      const idText = formatTaskDisplayId(item);
+      if (res.toggled === 'removed') {
+        showToast(`已取消关联：${idText}`, 'ok', 2200);
+      } else {
+        showToast(res.message || `已关联：${idText} ${item.title || ''}`, 'ok', 2200);
+      }
+      // 后台静默同步一次状态（触发新关联任务的 Bug 检测），保持弹窗打开方便连续多选
+      loadState(true);
     } else {
       showToast(res.error || '关联失败', 'err');
     }
@@ -258,7 +275,8 @@ async function lookupAndBind(type: 'task' | 'bug'): Promise<void> {
     const res = await apiPost<any>('/api/zentao/lookup', { id, type });
     if (res.ok && res.item) {
       busyTarget.value = '';
-      await pickItem(res.item);
+      await pickItem(res.item, 'add');
+      query.value = '';
     } else {
       showToast(res.error || `未找到 ${type === 'bug' ? 'Bug' : '任务'} ${id}`, 'err');
     }
@@ -349,6 +367,7 @@ onUnmounted(() => {
         <div class="zt-picker-branch">
           <template v-if="targetBranch">
             关联到分支 <strong>{{ targetBranch }}</strong>
+            <span v-if="!isSelectMode && currentBoundItems.length > 0" class="zt-selected-cnt">已选 {{ currentBoundItems.length }}</span>
           </template>
           <template v-else>选择要绑定的研发任务</template>
         </div>
@@ -407,6 +426,14 @@ onUnmounted(() => {
             @keydown.enter.prevent="pickItem(it)"
           >
             <div class="zt-opt-top">
+              <span
+                v-if="!isSelectMode"
+                class="zt-check-box"
+                :class="{ checked: isCur, 'is-bug': it.type === 'bug' }"
+                aria-hidden="true"
+              >
+                <svg v-if="isCur" viewBox="0 0 12 12" width="9" height="9" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="2 6.2 4.8 9 10 3.2" /></svg>
+              </span>
               <span class="zt-kind-tag" :class="it.type === 'bug' ? 'is-bug' : 'is-task'">
                 {{ it.type === 'bug' ? 'Bug' : '需求' }}
               </span>
@@ -428,7 +455,7 @@ onUnmounted(() => {
               <span v-if="it.assigneeName && (!selfAssigneeId || it.assigneeId !== selfAssigneeId)" class="zt-opt-meta">
                 {{ it.assigneeName }}
               </span>
-              <span v-if="isCur && busyTarget !== `pick:${it.key}`" class="zt-opt-meta is-cur">✓ 当前已绑</span>
+              <span v-if="isCur && busyTarget !== `pick:${it.key}`" class="zt-opt-meta is-cur">✓ 已关联</span>
               <span v-if="isRec && busyTarget !== `pick:${it.key}`" class="zt-opt-meta is-rec">推荐匹配</span>
               <span
                 v-if="!isCur && it.boundBranch && it.boundBranch !== targetBranch && busyTarget !== `pick:${it.key}`"
@@ -439,7 +466,7 @@ onUnmounted(() => {
               </span>
 
               <span v-if="busyTarget === `pick:${it.key}`" class="zt-opt-busy-tag">
-                <span class="zt-spin"></span>绑定中…
+                <span class="zt-spin"></span>{{ isCur ? '取消中…' : '绑定中…' }}
               </span>
               <span v-else class="zt-opt-actions" @click.stop>
                 <button
@@ -503,9 +530,9 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div v-if="currentBinding && !isSelectMode" class="zt-picker-foot">
+      <div v-if="!isSelectMode" class="zt-picker-foot">
         <button
-          v-if="currentBinding.url"
+          v-if="currentBinding?.url"
           type="button"
           class="btn btn-xs"
           :disabled="busy"
@@ -513,10 +540,21 @@ onUnmounted(() => {
         >
           打开平台页面 ↗
         </button>
-        <span v-else></span>
-        <button type="button" class="btn btn-xs btn-danger" :disabled="busy" @click="unbind">
-          {{ busyTarget === 'unbind' ? '解绑中…' : '解除绑定' }}
-        </button>
+        <span v-else class="zt-foot-hint">点击任务行可连续多选关联</span>
+        <div class="zt-foot-actions">
+          <button
+            v-if="currentBoundItems.length > 0"
+            type="button"
+            class="btn btn-xs btn-danger"
+            :disabled="busy"
+            @click="unbind"
+          >
+            {{ busyTarget === 'unbind' ? '解绑中…' : currentBoundItems.length > 1 ? `清空全部 (${currentBoundItems.length})` : '解除绑定' }}
+          </button>
+          <button type="button" class="btn btn-xs btn-primary" :disabled="busy" @click="closeZentaoPicker">
+            完成
+          </button>
+        </div>
       </div>
     </div>
   </Transition>
@@ -555,6 +593,48 @@ onUnmounted(() => {
   color: var(--gb-fg);
   font-family: var(--gb-font-mono);
   font-weight: 600;
+}
+.zt-selected-cnt {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.6;
+  background: color-mix(in srgb, #6366f1 18%, transparent);
+  color: color-mix(in srgb, #6366f1 84%, var(--gb-fg));
+}
+.zt-check-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 3.5px;
+  border: 1.4px solid color-mix(in srgb, var(--gb-fg) 26%, transparent);
+  background: transparent;
+  color: #fff;
+  flex-shrink: 0;
+  transition: all 0.12s var(--gb-ease);
+}
+.zt-check-box.checked {
+  border-color: #6366f1;
+  background: #6366f1;
+}
+.zt-check-box.checked.is-bug {
+  border-color: #f43f5e;
+  background: #f43f5e;
+}
+.zt-foot-hint {
+  font-size: 11px;
+  color: var(--gb-subtle);
+}
+.zt-foot-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .zt-picker-controls {
   padding: 7px 10px;

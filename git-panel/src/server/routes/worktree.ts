@@ -4,7 +4,7 @@ import type { SidecarApp } from 'sidecar_sdk';
 import { NO_HOOKS_ARGS, detectMrModsName, fastForwardLocalBranch, fetchRemoteBranch, fileHasConflictMarkers, getSubmodulePaths, getWorktreesBasic, inferMainRepoFromWorktreePath, readHeadAndGitDir, resolveRepoRoot, runGit, stageAllExcludingSubmodules, worktreeOtherCache } from '../git/core.js';
 import { activeConflictFinishes, activeDepsClones, activeWorktreeCreates, cleanupConflictWorktreeAfterMerge, cloneSingleNodeModules, detectMainBaseRef, discoverNodeModulesRelDirs, ensureExcludeNodeModules, evictDirInBackground, initWorktreeSubmodules, linkSharedNodeModules, pathEntryExists, pruneStaleWorktreeRegistration, readWorktreeConflictMeta, removeWorktreeFast, renameWithRetry, resolveAutoWorktreePath, resolveNodeModulesPath, resolveWorktreeGitDir, sanitizeSlug, setConflictFinishEvent, stageCloneNodeModules, syncLocalEnvAndAiConfigs, writeWorktreeConflictMeta, wtPathKey } from '../worktree/deps.js';
 import { PROTECTED_REMOTE_BRANCHES, formatPushError, pushConflictWorktreeWithMrFallback } from '../gitlab/index.js';
-import { resolveZentaoPromptForBranch, saveBranchZentaoBinding } from '../zentao/index.js';
+import { buildDevCollabFixBugPrompt, resolveZentaoPromptForBranch, saveBranchZentaoBinding } from '../zentao/index.js';
 import { deleteWorkspaceProjectAndConversations, ensureConversationForWorkspace, invalidateWorkspaceSessionCache, pruneOrphanWorktreeProjects } from '../worktree/session.js';
 import { getRepoState, getWorktreesState } from '../git/state.js';
 import { samePath } from '../platform/runtime.js';
@@ -688,6 +688,8 @@ app.api('/api/worktree/session', async (data) => {
     const forceNew = Boolean(data.forceNew);
     const bypassCache = Boolean(data.bypassCache);
     const triggerTaskPlan = Boolean(data.triggerTaskPlan);
+    const taskKey = String(data.taskKey || '').trim();
+    const promptOnly = Boolean(data.promptOnly);
     const hintedMain = String(data.mainRepoRoot || '').trim();
     let mainRepoRoot = hintedMain && existsSync(hintedMain) ? hintedMain : inferMainRepoFromWorktreePath(wtPath);
     if (!mainRepoRoot) {
@@ -703,13 +705,28 @@ app.api('/api/worktree/session', async (data) => {
         effectiveBranch = head.currentBranch;
       }
     }
+    if (promptOnly) {
+      const promptMeta = (triggerTaskPlan && effectiveBranch)
+        ? await resolveZentaoPromptForBranch(mainRepoRoot, effectiveBranch, wtPath, taskKey)
+        : null;
+      if (!promptMeta?.prompt) {
+        return { ok: false, error: '未能生成该任务的计划提示词（任务可能已完成或状态已变更）', timingMs: Date.now() - startedAt };
+      }
+      return {
+        ok: true,
+        prompt: promptMeta.prompt,
+        title: promptMeta.title,
+        item: promptMeta.item,
+        timingMs: Date.now() - startedAt,
+      };
+    }
     const info = await ensureConversationForWorkspace(wtPath, effectiveBranch, forceNew, {
       mainRepoName: basename(mainRepoRoot),
       isMain,
       isConflict: Boolean(cMeta),
       bypassCache,
       resolveInitialPrompt: (triggerTaskPlan && !cMeta && effectiveBranch)
-        ? () => resolveZentaoPromptForBranch(mainRepoRoot, effectiveBranch, wtPath)
+        ? () => resolveZentaoPromptForBranch(mainRepoRoot, effectiveBranch, wtPath, taskKey)
         : undefined,
     });
     const sessionMsg = info.zentaoPrompted && info.zentaoItem
@@ -720,6 +737,74 @@ app.api('/api/worktree/session', async (data) => {
       ...info,
       timingMs: Date.now() - startedAt,
       message: sessionMsg,
+    };
+  } catch (err) {
+    return { ok: false, error: err.message, timingMs: Date.now() - startedAt };
+  }
+}, 'POST');
+
+app.api('/api/worktree/fix-bug', async (data) => {
+  const startedAt = Date.now();
+  try {
+    const wtPath = String(data.worktreePath || data.workspace || '').trim();
+    const bugs = Array.isArray(data.bugs) ? data.bugs : (data.bug ? [data.bug] : []);
+    if (!bugs.length) {
+      return { ok: false, error: '未指定要修复的缺陷' };
+    }
+    const branch = String(data.branch || '').trim();
+    const taskBinding = data.taskBinding || null;
+    const promptOnly = Boolean(data.promptOnly);
+    let effectiveBranch = branch;
+    if (!effectiveBranch && wtPath && existsSync(wtPath)) {
+      const head = await readHeadAndGitDir(wtPath).catch(() => null);
+      if (head?.currentBranch && head.currentBranch !== 'HEAD') {
+        effectiveBranch = head.currentBranch;
+      }
+    }
+    const built = buildDevCollabFixBugPrompt({
+      bugs,
+      branch: effectiveBranch,
+      worktreePath: wtPath,
+      taskBinding,
+    });
+    if (promptOnly) {
+      return {
+        ok: true,
+        title: built.title,
+        prompt: built.prompt,
+        codes: built.codes,
+        timingMs: Date.now() - startedAt,
+      };
+    }
+    if (!wtPath || !existsSync(wtPath)) {
+      return { ok: false, error: '工作树目录不存在' };
+    }
+    const hintedMain = String(data.mainRepoRoot || '').trim();
+    let mainRepoRoot = hintedMain && existsSync(hintedMain) ? hintedMain : inferMainRepoFromWorktreePath(wtPath);
+    if (!mainRepoRoot) {
+      const worktrees = await getWorktreesBasic(wtPath).catch(() => []);
+      mainRepoRoot = worktrees[0]?.path || wtPath;
+    }
+    const isMain = typeof data.isMain === 'boolean' ? data.isMain : samePath(wtPath, mainRepoRoot);
+    const info = await ensureConversationForWorkspace(wtPath, effectiveBranch, true, {
+      mainRepoName: basename(mainRepoRoot),
+      isMain,
+      isConflict: false,
+      bypassCache: true,
+      resolveInitialPrompt: async () => ({
+        title: built.title,
+        prompt: built.prompt,
+        item: bugs[0],
+      }),
+    });
+    const codeLabel = built.codes.join('、');
+    return {
+      ok: true,
+      ...info,
+      codes: built.codes,
+      prompt: built.prompt,
+      timingMs: Date.now() - startedAt,
+      message: `已为该工作树新建会话并触发 ${codeLabel} 缺陷修复${built.skillName ? `（${built.skillName}）` : ''}`,
     };
   } catch (err) {
     return { ok: false, error: err.message, timingMs: Date.now() - startedAt };

@@ -125,6 +125,21 @@ export interface SubmoduleItem {
   commits: CommitItem[];
 }
 
+export interface RelatedBugItem {
+  id: string;
+  code: string;
+  displayId: string;
+  title: string;
+  status: string;
+  statusLabel: string;
+  rawState?: string;
+  assigneeId?: string;
+  assigneeName?: string;
+  story?: string;
+  projectId?: string;
+  url?: string;
+}
+
 export interface ZentaoBindingItem {
   key: string;
   id?: string | number;
@@ -134,7 +149,9 @@ export interface ZentaoBindingItem {
   statusLabel?: string;
   url?: string;
   backendName?: string;
-  boundAt?: number;
+  boundAt?: number | string;
+  relatedBugs?: RelatedBugItem[];
+  items?: ZentaoBindingItem[];
   [key: string]: any;
 }
 

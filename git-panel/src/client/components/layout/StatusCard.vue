@@ -271,6 +271,7 @@ async function handleDestroyAbandonedConflictWorktree(): Promise<void> {
       :branch="curBranch"
       :workspace="repoStore.repo.repoRoot"
       :binding="currentBinding"
+      :is-current-workspace="true"
       :show-unbound="true"
     />
 

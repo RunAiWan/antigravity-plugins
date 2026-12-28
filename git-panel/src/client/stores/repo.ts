@@ -200,7 +200,7 @@ export function applyRepoState(nextState: RepoState | null | undefined): void {
   repoStore.lastLoadAt = Date.now();
 }
 
-export async function loadState(silent = false, fast = false): Promise<void> {
+export async function loadState(silent = false, fast = false, refreshBugs = false): Promise<void> {
   if (silent && (repoStore.inFlightLoad || repoStore.pendingAction || repoStore.mutatingCount > 0)) return;
   const ws = repoStore.activeWorkspace || repoStore.workspaces[0] || '';
   if (!ws) {
@@ -215,6 +215,7 @@ export async function loadState(silent = false, fast = false): Promise<void> {
   params.set('workspace', ws);
   if (silent && repoStore.etag) params.set('etag', repoStore.etag);
   if (fast) params.set('fast', '1');
+  if (refreshBugs) params.set('refreshBugs', '1');
 
   let task: Promise<void>;
   const isStale = () => {
@@ -262,6 +263,7 @@ export async function openWorktreeSession(
   branchHint = '',
   forceNew = false,
   triggerTaskPlan = false,
+  taskKey = '',
 ): Promise<boolean> {
   if (!wtPath) return false;
   try {
@@ -282,6 +284,7 @@ export async function openWorktreeSession(
       forceNew,
       bypassCache,
       triggerTaskPlan: Boolean(triggerTaskPlan),
+      taskKey: String(taskKey || '').trim(),
       mainRepoRoot: repoStore.repo?.mainRepoRoot || '',
       isMain: matchedWt ? Boolean(matchedWt.isMain) : undefined,
     });
@@ -304,6 +307,108 @@ export async function openWorktreeSession(
     return true;
   } catch (err: any) {
     showToast(err?.message || '切换会话失败', 'err');
+    return false;
+  }
+}
+
+export async function sendTaskPlanToCurrentSession(
+  wtPath: string,
+  branchHint = '',
+  taskKey = '',
+): Promise<boolean> {
+  if (!wtPath) return false;
+  if (!window.sidecar?.agent?.sendMessage) {
+    return openWorktreeSession(wtPath, branchHint, true, true, taskKey);
+  }
+  try {
+    const res = await apiPost('/api/worktree/session', {
+      workspace: wtPath,
+      worktreePath: wtPath,
+      branch: branchHint,
+      triggerTaskPlan: true,
+      taskKey: String(taskKey || '').trim(),
+      promptOnly: true,
+      mainRepoRoot: repoStore.repo?.mainRepoRoot || '',
+    });
+    if (!res.ok || !res.prompt) {
+      showToast(res.error || '生成任务计划失败', 'err');
+      return false;
+    }
+    await window.sidecar.agent.sendMessage(res.prompt);
+    showToast(`已向当前对话发送任务计划：${res.title || res.item?.displayId || branchHint}`, 'ok', 4000);
+    return true;
+  } catch (err: any) {
+    showToast(err?.message || '发送任务计划失败', 'err');
+    return false;
+  }
+}
+
+export async function triggerFixBugWithSkill(opts: {
+  bugs: any[];
+  workspace: string;
+  branch: string;
+  binding?: any | null;
+  isCurrentWorkspace?: boolean;
+}): Promise<boolean> {
+  const bugs = Array.isArray(opts.bugs) ? opts.bugs.filter(Boolean) : [];
+  if (!bugs.length) return false;
+  const wtPath = String(opts.workspace || repoStore.repo?.repoRoot || repoStore.activeWorkspace || '').trim();
+  const branch = String(opts.branch || '').trim();
+  const activeWs = repoStore.repo?.repoRoot || repoStore.activeWorkspace || '';
+  const isCurrent = typeof opts.isCurrentWorkspace === 'boolean'
+    ? opts.isCurrentWorkspace
+    : Boolean(wtPath && activeWs && samePath(wtPath, activeWs) && (!branch || branch === repoStore.repo?.currentBranch));
+
+  try {
+    if (isCurrent && window.sidecar?.agent?.sendMessage) {
+      const res = await apiPost('/api/worktree/fix-bug', {
+        workspace: wtPath,
+        worktreePath: wtPath,
+        branch,
+        bugs,
+        taskBinding: opts.binding || null,
+        promptOnly: true,
+      });
+      if (!res.ok || !res.prompt) {
+        showToast(res.error || '生成修复指令失败', 'err');
+        return false;
+      }
+      await window.sidecar.agent.sendMessage(res.prompt);
+      const codeLabel = Array.isArray(res.codes) && res.codes.length
+        ? res.codes.join('、')
+        : bugs.map((b) => b.code || b.displayId || b.id).filter(Boolean).join('、');
+      showToast(`已向当前对话发送修复指令：${codeLabel}`, 'ok', 4000);
+      return true;
+    }
+
+    if (!wtPath) {
+      showToast('未找到对应工作区路径', 'err');
+      return false;
+    }
+    const matchedWt = (repoStore.repo?.worktrees || []).find((w) => samePath(w.path, wtPath));
+    const res = await apiPost('/api/worktree/fix-bug', {
+      workspace: wtPath,
+      worktreePath: wtPath,
+      branch,
+      bugs,
+      taskBinding: opts.binding || null,
+      mainRepoRoot: repoStore.repo?.mainRepoRoot || '',
+      isMain: matchedWt ? Boolean(matchedWt.isMain) : undefined,
+    });
+    if (!res.ok) {
+      showToast(res.error || '发起修复会话失败', 'err');
+      return false;
+    }
+    if (res.conversationId && window.sidecar?.ui?.toggleConversation) {
+      if (repoStore.tab === 'worktrees') markPendingTab('worktrees');
+      window.sidecar.ui.toggleConversation(res.conversationId);
+      showToast(res.message || '已为该工作树新建会话并触发修复', 'ok', 4000);
+      return true;
+    }
+    showToast(res.message || '已创建缺陷修复会话', 'ok', 4000);
+    return true;
+  } catch (err: any) {
+    showToast(err?.message || '触发缺陷修复失败', 'err');
     return false;
   }
 }

@@ -11,7 +11,11 @@ export function registerRepoRoutes(app: SidecarApp): void {
 app.api('/api/state', async (data) => {
   try {
     const fast = data.fast === '1' || data.fast === 'true';
-    return await getRepoState(data.workspace, data.etag || '', fast ? { reuseOtherCache: true } : {});
+    const refreshBugs = data.refreshBugs === '1' || data.refreshBugs === 'true';
+    return await getRepoState(data.workspace, data.etag || '', {
+      ...(fast ? { reuseOtherCache: true } : {}),
+      ...(refreshBugs ? { refreshBugs: true } : {}),
+    });
   } catch (err) {
     return { ok: false, error: err.message };
   }

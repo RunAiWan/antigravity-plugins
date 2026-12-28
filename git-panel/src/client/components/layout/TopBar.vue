@@ -238,8 +238,8 @@ function toggleMrPanel(): void {
           class="btn btn-sm"
           :class="{ 'is-loading': repoStore.loading || repoStore.checkingUpdate }"
           :disabled="repoStore.loading || repoStore.updatingPlugin"
-          data-tip="立即刷新状态并检测新版本"
-          @click="loadState(false).then(() => { if (mrStore.conflictEnvs.length) checkMrConflictStatus(true); }); checkPluginUpdate(true, true);"
+          data-tip="立即刷新状态、同步任务缺陷并检测新版本"
+          @click="loadState(false, false, true).then(() => { if (mrStore.conflictEnvs.length) checkMrConflictStatus(true); }); checkPluginUpdate(true, true);"
         >
           刷新
         </button>

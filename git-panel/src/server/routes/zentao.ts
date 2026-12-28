@@ -1,10 +1,12 @@
 import type { SidecarApp } from 'sidecar_sdk';
 import {
   buildDevCollabDetailView,
+  buildStoredBindingRecord,
   buildZentaoDetailView,
   completeDevCollabItem,
   completeZentaoItem,
   computeZentaoBindingsForRepo,
+  extractBindingItems,
   fetchDevCollabDetailForNewSession,
   fetchDevCollabItems,
   fetchZentaoDetailForNewSession,
@@ -195,8 +197,10 @@ app.api('/api/zentao/tasks', async (data) => {
       : await fetchDevCollabItems(cfg.devcollab, { forceRefresh });
     const boundBranchByTaskKey = new Map();
     for (const [bName, bItem] of Object.entries(bindings)) {
-      if (bItem?.key && !boundBranchByTaskKey.has(bItem.key)) {
-        boundBranchByTaskKey.set(bItem.key, bName);
+      for (const sub of extractBindingItems(bItem)) {
+        if (sub?.key && !boundBranchByTaskKey.has(sub.key)) {
+          boundBranchByTaskKey.set(sub.key, bName);
+        }
       }
     }
     const byKey = new Map();
@@ -204,8 +208,10 @@ app.api('/api/zentao/tasks', async (data) => {
       if (it?.key) byKey.set(it.key, it);
     }
     for (const bItem of Object.values(bindings)) {
-      if (bItem?.key && !byKey.has(bItem.key)) {
-        byKey.set(bItem.key, { ...bItem, scopeTag: 'bound' });
+      for (const sub of extractBindingItems(bItem)) {
+        if (sub?.key && !byKey.has(sub.key)) {
+          byKey.set(sub.key, { ...sub, scopeTag: 'bound' });
+        }
       }
     }
     const items = Array.from(byKey.values())
@@ -324,8 +330,9 @@ app.api('/api/zentao/bind', async (data) => {
     const store = readLocalZentaoBindingsStore();
     const bKey = ztBindingKey(mainRepoRoot, branch);
     const rawItem = data?.item;
+    const action = String(data?.action || (rawItem ? 'replace' : 'clear')).trim().toLowerCase();
 
-    if (!rawItem) {
+    if (!rawItem || action === 'clear') {
       const existing = computeZentaoBindingsForRepo(mainRepoRoot)[branch];
       delete store.bindings[bKey];
       if (existing?.key) {
@@ -335,7 +342,8 @@ app.api('/api/zentao/bind', async (data) => {
       const nextState = repoRoot ? await getRepoState(repoRoot, '', { reuseOtherCache: true }).catch(() => null) : null;
       return {
         ok: true,
-        message: `已解除分支 ${branch} 的任务绑定`,
+        toggled: 'cleared',
+        message: `已解除分支 ${branch} 的全部任务绑定`,
         bindings: computeZentaoBindingsForRepo(mainRepoRoot),
         state: nextState,
       };
@@ -354,22 +362,55 @@ app.api('/api/zentao/bind', async (data) => {
       return { ok: false, error: '无效的任务信息' };
     }
 
-    store.bindings[bKey] = {
-      ...normalized,
-      branchName: branch,
-      worktreePath,
-      boundAt: new Date().toISOString(),
-    };
-    delete store.unbound[bKey];
+    const existingItems = extractBindingItems(store.bindings[bKey]);
+    const alreadyExists = existingItems.some((x) => x.key === normalized.key);
+    let nextItems: any[] = [];
+    let toggled: 'added' | 'removed' | 'replaced' = 'replaced';
+
+    if (action === 'toggle') {
+      if (alreadyExists) {
+        nextItems = existingItems.filter((x) => x.key !== normalized.key);
+        toggled = 'removed';
+      } else {
+        nextItems = [...existingItems, normalized];
+        toggled = 'added';
+      }
+    } else if (action === 'remove') {
+      nextItems = existingItems.filter((x) => x.key !== normalized.key);
+      toggled = 'removed';
+    } else if (action === 'add') {
+      nextItems = alreadyExists
+        ? existingItems.map((x) => (x.key === normalized.key ? normalized : x))
+        : [...existingItems, normalized];
+      toggled = 'added';
+    } else {
+      nextItems = [normalized];
+      toggled = 'replaced';
+    }
+
+    const stored = buildStoredBindingRecord(nextItems, branch, worktreePath);
+    if (stored) {
+      store.bindings[bKey] = stored;
+      delete store.unbound[bKey];
+    } else {
+      delete store.bindings[bKey];
+      store.unbound[bKey] = { key: normalized.key, unboundAt: new Date().toISOString() };
+    }
     writeLocalZentaoBindingsStore(store);
 
+    const nextBindings = computeZentaoBindingsForRepo(mainRepoRoot);
     const nextState = repoRoot ? await getRepoState(repoRoot, '', { reuseOtherCache: true }).catch(() => null) : null;
+    const displayLabel = normalized.displayId || normalized.code || normalized.id;
+    const message = toggled === 'removed'
+      ? `已取消关联 ${displayLabel}`
+      : `已关联 ${displayLabel}（当前共 ${nextItems.length} 项）`;
     return {
       ok: true,
-      message: `已将 ${branch} 绑定到 ${normalized.displayId || normalized.id}`,
-      binding: normalized,
+      toggled,
+      message,
+      binding: nextBindings[branch] || null,
       item: normalized,
-      bindings: computeZentaoBindingsForRepo(mainRepoRoot),
+      bindings: nextBindings,
       state: nextState,
     };
   } catch (err) {
@@ -392,10 +433,11 @@ app.api('/api/zentao/start', async (data) => {
     if (!rawItem?.id) {
       return { ok: false, error: '缺少需要开始的任务信息' };
     }
+    const branch = String(data?.branch || '').trim();
     const useZentao = rawItem?.provider === 'zentao' || (cfg.provider === 'zentao' && rawItem?.provider !== 'devcollab');
     const res = useZentao
       ? await startZentaoItem(cfg.zentao, rawItem)
-      : await startDevCollabItem(cfg.devcollab, rawItem, data?.reason || '');
+      : await startDevCollabItem(cfg.devcollab, rawItem, data?.reason || '', { workspace, branch });
     if (!res.ok) return res;
 
     const updatedItem = { ...rawItem, ...res.patchedFields };
@@ -427,10 +469,11 @@ app.api('/api/zentao/complete', async (data) => {
     if (!rawItem?.id) {
       return { ok: false, error: '缺少需要完成的任务信息' };
     }
+    const branch = String(data?.branch || '').trim();
     const useZentao = rawItem?.provider === 'zentao' || (cfg.provider === 'zentao' && rawItem?.provider !== 'devcollab');
     const res = useZentao
       ? await completeZentaoItem(cfg.zentao, rawItem, data?.reason || '')
-      : await completeDevCollabItem(cfg.devcollab, rawItem, data?.reason || '');
+      : await completeDevCollabItem(cfg.devcollab, rawItem, data?.reason || '', { workspace, branch });
     if (!res.ok) return res;
 
     const updatedItem = { ...rawItem, ...res.patchedFields };

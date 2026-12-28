@@ -64,17 +64,25 @@ const filteredBranches = computed(() => {
   if (!q) return list;
   return list.filter((b: LocalBranchItem) => {
     const zt = !props.isSubmodule ? r?.zentaoBindings?.[b.name] : null;
-    const ztHay = zt ? `${zt.id || ''} ${zt.displayId || ''} ${zt.title || ''} ${zt.backendName || ''}`.toLowerCase() : '';
+    const ztItems = zt ? (Array.isArray(zt.items) && zt.items.length ? zt.items : [zt]) : [];
+    const ztHay = ztItems
+      .map((it: any) => `${it.id || ''} ${it.code || ''} ${it.displayId || ''} ${it.title || ''} ${it.backendName || ''}`)
+      .join(' ')
+      .toLowerCase();
     return b.name.toLowerCase().includes(q) || ztHay.includes(q);
   });
 });
 
 function formatTaskTag(item: any): string {
   if (!item) return '';
-  if (item.displayId) return String(item.displayId);
-  if (item.code) return String(item.code);
-  const type = String(item.type || item.itemType || 'task').toLowerCase() === 'bug' ? 'bug' : 'task';
-  return type === 'bug' ? `Bug #${item.id}` : `#${item.id}`;
+  const list = Array.isArray(item.items) && item.items.length ? item.items : [item];
+  const first = list[0];
+  const base = first.displayId
+    ? String(first.displayId)
+    : first.code
+      ? String(first.code)
+      : (String(first.type || first.itemType || 'task').toLowerCase() === 'bug' ? `Bug #${first.id}` : `#${first.id}`);
+  return list.length > 1 ? `${base} 等 ${list.length} 项` : base;
 }
 
 function needsPush(b: LocalBranchItem): boolean {
@@ -360,6 +368,8 @@ onUnmounted(() => {
           :branch="b.name"
           :workspace="b.worktreePath || activeWorkspace"
           :binding="repoStore.repo.zentaoBindings[b.name]"
+          :is-current-workspace="Boolean(b.isCurrent)"
+          :can-fix-bug="Boolean(b.isCurrent || b.worktreePath)"
           :show-unbound="false"
         />
       </div>

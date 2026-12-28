@@ -6,7 +6,7 @@ import { activeDepsClones, activeWorktreeCreates, detectMainBaseRef, discoverNod
 import { fsPath, samePath } from '../platform/runtime.js';
 import { PROTECTED_REMOTE_BRANCHES } from '../gitlab/index.js';
 import { schedulePrewarmWorktreeSessions } from '../worktree/session.js';
-import { computeZentaoBindingsForRepo, getTaskSourceSummary } from '../zentao/index.js';
+import { computeZentaoBindingsForRepo, getTaskSourceSummary, refreshDevCollabRelatedBugs, scheduleDevCollabRelatedBugsRefresh } from '../zentao/index.js';
 
 export async function getWorktreesState(repoRoot, opts: any = {}) {
   const { stdout } = await runGit(repoRoot, ['worktree', 'list', '--porcelain']).catch(() => ({ stdout: '' }));
@@ -257,8 +257,37 @@ export async function getRepoState(workspaceInput, prevEtag = '', opts: any = {}
   }
   const mainRepoRoot = worktrees[0]?.path || repoRoot;
   const taskSource = getTaskSourceSummary();
-  const ztBindings = computeZentaoBindingsForRepo(mainRepoRoot);
-  const ztSig = Object.keys(ztBindings).sort().map((k) => `${k}=${ztBindings[k].key}:${ztBindings[k].status || ''}:${ztBindings[k].title || ''}:${ztBindings[k].backendName || ''}`).join('|');
+  let ztBindings = computeZentaoBindingsForRepo(mainRepoRoot);
+  const activeBranches = new Set<string>();
+  if (currentBranch) activeBranches.add(currentBranch);
+  for (const wt of worktrees) {
+    if (wt?.branch) activeBranches.add(wt.branch);
+  }
+  if (refsInfo.localStdout) {
+    for (const line of String(refsInfo.localStdout).split(/\r?\n/)) {
+      const bn = line.split('\t')[0]?.trim();
+      if (bn) activeBranches.add(bn);
+    }
+  }
+  if (taskSource.activeProvider === 'devcollab') {
+    if (opts.refreshBugs) {
+      await refreshDevCollabRelatedBugs(ztBindings, activeBranches, { forceRefresh: true }).catch(() => {});
+      ztBindings = computeZentaoBindingsForRepo(mainRepoRoot);
+    } else {
+      scheduleDevCollabRelatedBugsRefresh(ztBindings, activeBranches);
+    }
+  }
+  const ztSig = Object.keys(ztBindings).sort().map((k) => {
+    const b = ztBindings[k];
+    const items = Array.isArray(b.items) && b.items.length ? b.items : [b];
+    const itemsSig = items.map((it: any) => {
+      const bugsSig = Array.isArray(it.relatedBugs)
+        ? it.relatedBugs.map((bug: any) => `${bug.id}:${bug.rawState || bug.status || ''}:${bug.assigneeId || ''}`).join(',')
+        : '';
+      return `${it.key}:${it.status || ''}:${it.title || ''}:${it.backendName || ''}:[${bugsSig}]`;
+    }).join(';');
+    return `${k}=(${itemsSig})`;
+  }).join('|');
   hash.update('\0').update(`${taskSource.activeProvider}|${taskSource.devcollabConfigured ? 1 : 0}|${taskSource.assigneeId || ''}|${ztSig}`);
   const etag = hash.digest('hex').slice(0, 16);
 
