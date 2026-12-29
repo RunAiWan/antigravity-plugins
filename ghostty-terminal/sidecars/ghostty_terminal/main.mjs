@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -196,10 +196,62 @@ function destroySession(session) {
     } catch {}
   }, 250);
   sessions.delete(session.id);
+  scheduleRegistrySync();
 }
 
 const sessions = new Map();
 let tabSeq = 0;
+
+const SESSIONS_REGISTRY_FILE = join(homedir(), '.gemini', 'ghostty-terminal-sessions.json');
+let registrySyncTimer = null;
+
+function flushSessionsRegistry() {
+  registrySyncTimer = null;
+  try {
+    const dir = dirname(SESSIONS_REGISTRY_FILE);
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    const list = [];
+    for (const s of sessions.values()) {
+      if (s.exited) continue;
+      list.push({
+        id: s.id,
+        seq: s.seq,
+        title: s.title,
+        cwd: s.cwd,
+        conversationId: s.conversationId || '',
+        bridgePid: s.proc?.pid || 0,
+        urls: Array.isArray(s.urls) ? [...s.urls] : [],
+      });
+    }
+    const payload = JSON.stringify({
+      updatedAt: Date.now(),
+      sidecarPid: process.pid,
+      sessions: list,
+    });
+    const tmp = `${SESSIONS_REGISTRY_FILE}.${process.pid}.tmp`;
+    writeFileSync(tmp, payload, 'utf-8');
+    try {
+      renameSync(tmp, SESSIONS_REGISTRY_FILE);
+    } catch {
+      writeFileSync(SESSIONS_REGISTRY_FILE, payload, 'utf-8');
+      try { rmSync(tmp, { force: true }); } catch {}
+    }
+  } catch {}
+}
+
+function scheduleRegistrySync(immediate = false) {
+  if (immediate) {
+    if (registrySyncTimer) {
+      clearTimeout(registrySyncTimer);
+      registrySyncTimer = null;
+    }
+    flushSessionsRegistry();
+    return;
+  }
+  if (registrySyncTimer) return;
+  registrySyncTimer = setTimeout(flushSessionsRegistry, 80);
+  if (typeof registrySyncTimer.unref === 'function') registrySyncTimer.unref();
+}
 
 function notifyWaiters(session) {
   if (!session.waiters.length) return;
@@ -223,6 +275,7 @@ function extractServiceUrls(session, base64Data) {
   }
   const matches = text.match(SERVICE_URL_RE);
   if (!matches) return;
+  const prevKey = session.urls.join('|');
   for (const raw of matches) {
     const cleaned = raw
       .replace(/[.,;:!?]+$/, '')
@@ -259,6 +312,9 @@ function extractServiceUrls(session, base64Data) {
   });
   if (session.urls.length > 4) {
     session.urls.length = 4;
+  }
+  if (session.urls.join('|') !== prevKey) {
+    scheduleRegistrySync();
   }
 }
 
@@ -317,6 +373,7 @@ async function createSession({ workspace, conversationId, cols = 80, rows = 24 }
         if (msg.hadChildren && session.urls.length) {
           session.urls = [];
           notifyWaiters(session);
+          scheduleRegistrySync();
         }
         const pending = msg.reqId ? session.pendingRequests.get(msg.reqId) : null;
         if (pending) {
@@ -350,12 +407,14 @@ async function createSession({ workspace, conversationId, cols = 80, rows = 24 }
     session.exited = true;
     if (session.exitCode === null) session.exitCode = code ?? 0;
     notifyWaiters(session);
+    scheduleRegistrySync();
     session.cleanupTimer = setTimeout(() => {
       sessions.delete(id);
     }, 60000);
   });
 
   sessions.set(id, session);
+  scheduleRegistrySync();
   return session;
 }
 

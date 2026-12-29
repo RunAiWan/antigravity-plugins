@@ -12,6 +12,7 @@ import {
   isPendingAction,
 } from '@/stores/repo';
 import { showToast } from '@/stores/toast';
+import { computeFloatingPosition, type FloatingMenuStyle } from '@/utils/popups';
 
 const props = defineProps<{
   repoData?: any;
@@ -37,7 +38,14 @@ const busyAction = ref('');
 // 更多悬浮菜单状态
 const activeMoreBranch = ref<RemoteBranchItem | null>(null);
 const moreMenuRef = ref<HTMLElement | null>(null);
-const moreMenuPos = ref<{ left: string; top: string }>({ left: '0px', top: '0px' });
+const moreMenuPos = ref<FloatingMenuStyle>({
+  left: '0px',
+  top: '0px',
+  bottom: 'auto',
+  maxHeight: '320px',
+  maxWidth: 'calc(100vw - 16px)',
+  transformOrigin: 'right top',
+});
 const confirmingKey = ref('');
 const menuLoadingKey = ref('');
 
@@ -78,14 +86,13 @@ async function openMoreMenu(b: RemoteBranchItem, ev: MouseEvent): Promise<void> 
   activeMoreBranch.value = b;
   await nextTick();
   if (btn) {
-    const rect = btn.getBoundingClientRect();
-    const menuW = moreMenuRef.value?.offsetWidth || 204;
-    const menuH = moreMenuRef.value?.offsetHeight || 150;
-    const pad = 8;
-    const left = Math.max(pad, Math.min(rect.right - menuW, window.innerWidth - menuW - pad));
-    const spaceBelow = window.innerHeight - rect.bottom - pad;
-    const top = spaceBelow >= menuH + 4 ? rect.bottom + 4 : Math.max(pad, rect.top - menuH - 4);
-    moreMenuPos.value = { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` };
+    moreMenuPos.value = computeFloatingPosition(btn, moreMenuRef.value, {
+      align: 'right',
+      fallbackWidth: 204,
+      fallbackHeight: 150,
+      maxHeight: 320,
+      minMaxHeight: 110,
+    });
   }
 }
 

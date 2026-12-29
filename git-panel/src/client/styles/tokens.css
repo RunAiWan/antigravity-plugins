@@ -501,7 +501,7 @@ select option {
   z-index: 10060;
   min-width: 150px;
   max-width: min(360px, calc(100vw - 16px));
-  background: color-mix(in srgb, var(--gb-bg) 96%, var(--gb-fg));
+  background: color-mix(in srgb, var(--gb-bg) 98%, var(--gb-fg));
   color: var(--gb-fg);
   border: 1px solid color-mix(in srgb, var(--gb-fg) 16%, transparent);
   border-radius: var(--gb-radius);
@@ -510,10 +510,12 @@ select option {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  overflow: hidden;
   backdrop-filter: blur(10px);
 }
 .gb-cselect-search {
   width: 100%;
+  flex-shrink: 0;
   background: var(--gb-bg);
   color: var(--gb-fg);
   border: 1px solid var(--gb-border);
@@ -529,6 +531,8 @@ select option {
   box-shadow: 0 0 0 2px rgba(32, 128, 240, 0.22);
 }
 .gb-cselect-list {
+  flex: 1 1 auto;
+  min-height: 0;
   max-height: 220px;
   overflow-y: auto;
   display: flex;
@@ -937,8 +941,12 @@ select option {
   position: fixed;
   z-index: 9999;
   min-width: 220px;
-  background: color-mix(in srgb, var(--gb-bg) 96%, var(--gb-fg));
-  border: 1px solid color-mix(in srgb, var(--gb-fg) 14%, transparent);
+  max-width: calc(100vw - 16px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  background: color-mix(in srgb, var(--gb-bg) 98%, var(--gb-fg));
+  color: var(--gb-fg);
+  border: 1px solid color-mix(in srgb, var(--gb-fg) 16%, transparent);
   border-radius: var(--gb-radius);
   box-shadow: var(--gb-shadow-pop);
   padding: 4px;
@@ -1035,8 +1043,8 @@ select option {
   background: color-mix(in srgb, var(--gb-primary) 12%, transparent);
 }
 @keyframes gb-pop-in {
-  from { opacity: 0; transform: translateY(-4px) scale(0.97); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
+  from { opacity: 0; transform: scale(0.97); }
+  to { opacity: 1; transform: scale(1); }
 }
 @keyframes gb-spin {
   to { transform: rotate(360deg); }

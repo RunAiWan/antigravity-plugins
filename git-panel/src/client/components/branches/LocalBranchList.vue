@@ -16,6 +16,7 @@ import {
 } from '@/stores/repo';
 import { showToast } from '@/stores/toast';
 import { isWinPlatform, samePath } from '@/utils/path';
+import { computeFloatingPosition, type FloatingMenuStyle } from '@/utils/popups';
 import ZentaoTaskStrip from '@/components/zentao/ZentaoTaskStrip.vue';
 import NewSessionButton from '@/components/common/NewSessionButton.vue';
 
@@ -43,7 +44,14 @@ const PROTECTED = new Set(['master', 'main', 'uat', 'test', 'demo', 'stage', 'pr
 const activeMoreBranch = ref<LocalBranchItem | null>(null);
 const moreAnchorEl = ref<HTMLElement | null>(null);
 const moreMenuRef = ref<HTMLElement | null>(null);
-const moreMenuPos = ref<{ left: string; top: string }>({ left: '0px', top: '0px' });
+const moreMenuPos = ref<FloatingMenuStyle>({
+  left: '0px',
+  top: '0px',
+  bottom: 'auto',
+  maxHeight: '360px',
+  maxWidth: 'calc(100vw - 16px)',
+  transformOrigin: 'right top',
+});
 const confirmingKey = ref('');
 const menuLoadingKey = ref('');
 
@@ -110,14 +118,13 @@ async function openMoreMenu(b: LocalBranchItem, ev: MouseEvent): Promise<void> {
   moreAnchorEl.value = btn;
   await nextTick();
   if (btn) {
-    const rect = btn.getBoundingClientRect();
-    const menuW = moreMenuRef.value?.offsetWidth || 210;
-    const menuH = moreMenuRef.value?.offsetHeight || 180;
-    const pad = 8;
-    const left = Math.max(pad, Math.min(rect.right - menuW, window.innerWidth - menuW - pad));
-    const spaceBelow = window.innerHeight - rect.bottom - pad;
-    const top = spaceBelow >= menuH + 4 ? rect.bottom + 4 : Math.max(pad, rect.top - menuH - 4);
-    moreMenuPos.value = { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` };
+    moreMenuPos.value = computeFloatingPosition(btn, moreMenuRef.value, {
+      align: 'right',
+      fallbackWidth: 210,
+      fallbackHeight: 180,
+      maxHeight: 360,
+      minMaxHeight: 120,
+    });
   }
 }
 

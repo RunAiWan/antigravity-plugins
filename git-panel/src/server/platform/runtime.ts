@@ -24,7 +24,8 @@ export function buildWinWorktreeTerminalEnv(baseEnv = process.env) {
 
 export function uriToPath(input) {
   if (!input || typeof input !== 'string') return '';
-  let p = input.trim();
+  const raw = input.replace(/^[\r\n]+|[\r\n]+$/g, '');
+  let p = raw.trim();
   if (p.startsWith('file://')) {
     try {
       p = fileURLToPath(p);
@@ -34,6 +35,11 @@ export function uriToPath(input) {
         p = p.slice(1);
       }
     }
+    return p;
+  }
+  // 保留真实目录名自带的尾随空格（如 macOS 目录名末尾含空格），仅在原路径不存在时回退 trim 结果
+  if (raw !== p && existsSync(raw)) {
+    return raw;
   }
   return p;
 }

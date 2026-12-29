@@ -4,6 +4,7 @@ import type { RelatedBugItem, ZentaoBindingItem } from '@shared/types';
 import { openExternalUrl } from '@/api/client';
 import { repoStore, openZentaoPicker, triggerFixBugWithSkill } from '@/stores/repo';
 import { samePath } from '@/utils/path';
+import { computeFloatingPosition, type FloatingMenuStyle } from '@/utils/popups';
 import ChevronIcon from '@/components/common/ChevronIcon.vue';
 
 const props = withDefaults(
@@ -32,12 +33,26 @@ const bugMenuOpen = ref(false);
 const activeBugRow = ref<{ item: ZentaoBindingItem; bugs: RelatedBugItem[] } | null>(null);
 const fixingBugKey = ref('');
 const bugMenuRef = ref<HTMLElement | null>(null);
-const bugMenuPos = ref<{ left: string; top: string }>({ left: '0px', top: '0px' });
+const bugMenuPos = ref<FloatingMenuStyle>({
+  left: '0px',
+  top: '0px',
+  bottom: 'auto',
+  maxHeight: '340px',
+  maxWidth: 'calc(100vw - 16px)',
+  transformOrigin: 'right top',
+});
 
 const multiMenuOpen = ref(false);
 const multiBtnRef = ref<HTMLElement | null>(null);
 const multiMenuRef = ref<HTMLElement | null>(null);
-const multiMenuPos = ref<{ left: string; top: string }>({ left: '0px', top: '0px' });
+const multiMenuPos = ref<FloatingMenuStyle>({
+  left: '0px',
+  top: '0px',
+  bottom: 'auto',
+  maxHeight: '380px',
+  maxWidth: 'calc(100vw - 16px)',
+  transformOrigin: 'right top',
+});
 const triggerBtnRef = ref<HTMLElement | null>(null);
 
 const isPickerOpen = computed(
@@ -310,15 +325,13 @@ async function toggleMultiMenu(): Promise<void> {
   const anchor = multiBtnRef.value;
   const menu = multiMenuRef.value;
   if (anchor) {
-    const rect = anchor.getBoundingClientRect();
-    const menuW = menu?.offsetWidth || 350;
-    const menuH = menu?.offsetHeight || 200;
-    const pad = 8;
-    const left = Math.min(Math.max(pad, rect.right - menuW), window.innerWidth - menuW - pad);
-    const top = rect.bottom + 4 + menuH <= window.innerHeight - pad
-      ? rect.bottom + 4
-      : Math.max(pad, rect.top - menuH - 4);
-    multiMenuPos.value = { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` };
+    multiMenuPos.value = computeFloatingPosition(anchor, menu, {
+      align: 'right',
+      fallbackWidth: 360,
+      fallbackHeight: 200,
+      maxHeight: 380,
+      minMaxHeight: 140,
+    });
   }
 }
 
@@ -447,15 +460,13 @@ async function handleFixBugClick(item: ZentaoBindingItem, bugs: RelatedBugItem[]
   await nextTick();
   const menu = bugMenuRef.value;
   if (anchor) {
-    const rect = anchor.getBoundingClientRect();
-    const menuW = menu?.offsetWidth || 300;
-    const menuH = menu?.offsetHeight || 160;
-    const pad = 8;
-    const left = Math.min(Math.max(pad, rect.right - menuW), window.innerWidth - menuW - pad);
-    const top = rect.bottom + 4 + menuH <= window.innerHeight - pad
-      ? rect.bottom + 4
-      : Math.max(pad, rect.top - menuH - 4);
-    bugMenuPos.value = { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` };
+    bugMenuPos.value = computeFloatingPosition(anchor, menu, {
+      align: 'right',
+      fallbackWidth: 300,
+      fallbackHeight: 160,
+      maxHeight: 340,
+      minMaxHeight: 140,
+    });
   }
 }
 

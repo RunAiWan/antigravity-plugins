@@ -13,6 +13,7 @@ import {
   notifyConflictFinishDone,
 } from '@/stores/mr';
 import { isWinPlatform, samePath } from '@/utils/path';
+import { computeFloatingPosition, type FloatingMenuStyle } from '@/utils/popups';
 import ZentaoTaskStrip from '@/components/zentao/ZentaoTaskStrip.vue';
 import NewSessionButton from '@/components/common/NewSessionButton.vue';
 
@@ -25,11 +26,25 @@ const pruning = ref(false);
 // 悬浮菜单状态（IDE 下拉 & 更多操作下拉，Teleport 到 body，避免被裁切）
 const activeIdeWt = ref<WorktreeItem | null>(null);
 const ideMenuRef = ref<HTMLElement | null>(null);
-const ideMenuPos = ref<{ left: string; top: string }>({ left: '0px', top: '0px' });
+const ideMenuPos = ref<FloatingMenuStyle>({
+  left: '0px',
+  top: '0px',
+  bottom: 'auto',
+  maxHeight: '360px',
+  maxWidth: 'calc(100vw - 16px)',
+  transformOrigin: 'right top',
+});
 
 const activeMoreWt = ref<WorktreeItem | null>(null);
 const moreMenuRef = ref<HTMLElement | null>(null);
-const moreMenuPos = ref<{ left: string; top: string }>({ left: '0px', top: '0px' });
+const moreMenuPos = ref<FloatingMenuStyle>({
+  left: '0px',
+  top: '0px',
+  bottom: 'auto',
+  maxHeight: '360px',
+  maxWidth: 'calc(100vw - 16px)',
+  transformOrigin: 'right top',
+});
 const confirmingKey = ref('');
 const menuLoadingKey = ref('');
 
@@ -121,15 +136,14 @@ function closeMenus(force = false): void {
   if (force) menuLoadingKey.value = '';
 }
 
-function positionFloatingMenu(anchor: HTMLElement, menuEl: HTMLElement | null): { left: string; top: string } {
-  const rect = anchor.getBoundingClientRect();
-  const menuW = menuEl?.offsetWidth || 210;
-  const menuH = menuEl?.offsetHeight || 160;
-  const pad = 8;
-  const left = Math.max(pad, Math.min(rect.right - menuW, window.innerWidth - menuW - pad));
-  const spaceBelow = window.innerHeight - rect.bottom - pad;
-  const top = spaceBelow >= menuH + 4 ? rect.bottom + 4 : Math.max(pad, rect.top - menuH - 4);
-  return { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` };
+function positionFloatingMenu(anchor: HTMLElement, menuEl: HTMLElement | null): FloatingMenuStyle {
+  return computeFloatingPosition(anchor, menuEl, {
+    align: 'right',
+    fallbackWidth: 210,
+    fallbackHeight: 160,
+    maxHeight: 360,
+    minMaxHeight: 120,
+  });
 }
 
 async function handleIdeButtonClick(wt: WorktreeItem, ev: MouseEvent): Promise<void> {

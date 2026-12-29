@@ -176,6 +176,24 @@ export async function resolveRepoRoot(workspaceInput) {
       if (root) repoRootCache.set(cacheKey, { root, ts: Date.now() });
       return root;
     }
+    // 兼容外层包装目录（例如目录内仅包含唯一一个 Git 子仓库目录）
+    try {
+      const childRepos: string[] = [];
+      for (const name of readdirSync(target)) {
+        if (name.startsWith('.')) continue;
+        const sub = join(target, name);
+        try {
+          if (statSync(sub).isDirectory() && readGitDirSyncFast(sub)) {
+            childRepos.push(resolve(sub));
+            if (childRepos.length > 1) break;
+          }
+        } catch {}
+      }
+      if (childRepos.length === 1) {
+        repoRootCache.set(cacheKey, { root: childRepos[0], ts: Date.now() });
+        return childRepos[0];
+      }
+    } catch {}
     throw err;
   }
 }

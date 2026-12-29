@@ -21,6 +21,7 @@ import {
 } from '@/stores/mr';
 import { loadAiModels } from '@/stores/ai';
 import { compareStore, loadCompareData } from '@/stores/compare';
+import { servicesStore, loadServices, startServicesPolling, stopServicesPolling } from '@/stores/services';
 import { samePath } from '@/utils/path';
 import { initCustomSelectPopups, initGlobalTooltip, initAutoClearButtons, initAutoHideScrollbars } from '@/utils/popups';
 import { animateMainRepoToggle } from '@/utils/collapse';
@@ -38,6 +39,7 @@ import WorktreeConflictPanel from '@/components/worktrees/WorktreeConflictPanel.
 import WorktreeList from '@/components/worktrees/WorktreeList.vue';
 import CommitList from '@/components/history/CommitList.vue';
 import StashList from '@/components/history/StashList.vue';
+import ServiceList from '@/components/services/ServiceList.vue';
 import MrPanel from '@/components/mr/MrPanel.vue';
 import CompareModal from '@/components/compare/CompareModal.vue';
 import AiSettingsModal from '@/components/modals/AiSettingsModal.vue';
@@ -48,10 +50,32 @@ import ZentaoPickerPopover from '@/components/zentao/ZentaoPickerPopover.vue';
 import ToastContainer from '@/components/common/ToastContainer.vue';
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue';
 
-// 严格对齐原版 6 个 Tab 计数规则（index.html L5758-5766）：
-// 本地/远程恒带计数；工作树仅 >1 带；提交/贮藏仅 >0 带；日志永不带
-const tabs = computed<Array<{ id: MainTab; label: string; count?: number }>>(() => {
+// 严格对齐原版 6 个 Tab 计数规则 + 新增「服务」Tab（有当前项目运行中服务时带数量）
+const currentRepoServicesCount = computed(() => {
   const r = repoStore.repo;
+  if (r?.worktrees?.length) {
+    const wts = r.worktrees.filter((w) => w.exists !== false);
+    return servicesStore.items.filter((s) =>
+      s.cwd && wts.some((w) => {
+        const a = s.cwd.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+        const b = w.path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+        return a === b || a.startsWith(`${b}/`);
+      }),
+    ).length;
+  }
+  if (repoStore.activeWorkspace) {
+    const ws = repoStore.activeWorkspace.replace(/^file:\/\//i, '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    return servicesStore.items.filter((s) => {
+      const a = (s.cwd || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      return Boolean(a && ws && (a === ws || a.startsWith(`${ws}/`)));
+    }).length;
+  }
+  return servicesStore.items.length;
+});
+
+const tabs = computed<Array<{ id: MainTab; label: string; count?: number; dot?: boolean }>>(() => {
+  const r = repoStore.repo;
+  const svcCount = currentRepoServicesCount.value;
   return [
     { id: 'local', label: '本地', count: r?.localBranches.length },
     { id: 'remote', label: '远程', count: r?.remoteBranches.length },
@@ -59,12 +83,14 @@ const tabs = computed<Array<{ id: MainTab; label: string; count?: number }>>(() 
     { id: 'changes', label: '提交', count: r?.changes?.total ? r.changes.total : undefined },
     { id: 'stash', label: '贮藏', count: r?.stashes.length ? r.stashes.length : undefined },
     { id: 'commits', label: '日志' },
+    { id: 'services', label: '服务', count: svcCount > 0 ? svcCount : undefined, dot: svcCount > 0 },
   ];
 });
 
 const searchPlaceholder = computed(() => {
   if (repoStore.tab === 'commits') return '搜索提交说明 / Hash / 作者…';
   if (repoStore.tab === 'worktrees') return '搜索工作树或分支名…';
+  if (repoStore.tab === 'services') return '搜索项目名 / 会话 / 端口 / 命令…';
   return '搜索分支名…';
 });
 
@@ -114,6 +140,9 @@ function handleWindowFocus(): void {
       checkMrConflictStatus(false);
     }
   }
+  if (Date.now() - servicesStore.lastLoadedAt >= 2500) {
+    loadServices(true);
+  }
 }
 
 let disposeConflictSyncListener: (() => void) | null = null;
@@ -124,6 +153,13 @@ watch(
     if (Array.isArray(events) && events.length) {
       applyConflictFinishEvents(events);
     }
+  },
+);
+
+watch(
+  () => repoStore.activeWorkspace,
+  () => {
+    loadServices(true);
   },
 );
 
@@ -181,6 +217,8 @@ onMounted(async () => {
 
   loadInstalledIdes();
   loadAiModels(true);
+  loadServices(true);
+  startServicesPolling();
   checkPluginUpdate(false);
   startRepoPolling(() => {
     if (mrStore.conflictEnvs.length && repoStore.showMrPanel) {
@@ -208,6 +246,7 @@ onUnmounted(() => {
   window.removeEventListener('focus', handleWindowFocus);
   disposeConflictSyncListener?.();
   disposeConflictSyncListener = null;
+  stopServicesPolling();
 });
 </script>
 
@@ -240,15 +279,16 @@ onUnmounted(() => {
     <!-- 主仓库可折叠主体区（.hidden 由折叠动画工具管理，不用 v-show）
          对齐旧版：加载期即渲染主体壳（tabs 栏 + 搜索框），计数待首帧数据后再出现 -->
     <div ref="mainBodyRef" class="mainrepo-body">
-        <!-- 顶部 6 标签栏：本地 | 远程 | 工作树 | 提交 | 贮藏 | 日志 -->
+        <!-- 顶部标签栏：本地 | 远程 | 工作树 | 提交 | 贮藏 | 日志 | 服务 -->
         <div class="tabs-bar">
           <button
             v-for="t in tabs"
             :key="t.id"
             class="tab-btn"
             :class="{ 'is-active': repoStore.tab === t.id }"
-            @click="setTab(t.id)"
+            @click="setTab(t.id); if (t.id === 'services') loadServices(servicesStore.loaded);"
           >
+            <span v-if="t.dot" class="tab-live-dot" aria-hidden="true"></span>
             <span>{{ t.label }}</span>
             <span v-if="t.count !== undefined" class="tab-cnt">({{ t.count }})</span>
           </button>
@@ -278,9 +318,10 @@ onUnmounted(() => {
           </button>
         </div>
 
-        <!-- 主滚动列表区：空态提示只替换列表内容，不影响上方 tabs 栏（对齐旧版） -->
+        <!-- 主滚动列表区：空态提示只替换列表内容，不影响上方 tabs 栏（对齐旧版）；「服务」Tab 在非 Git 会话下也可用 -->
         <main class="main-scroll">
-          <template v-if="repoStore.repo">
+          <ServiceList v-if="repoStore.tab === 'services'" />
+          <template v-else-if="repoStore.repo">
             <LocalBranchList v-if="repoStore.tab === 'local'" />
             <RemoteBranchList v-else-if="repoStore.tab === 'remote'" />
             <WorktreeList v-else-if="repoStore.tab === 'worktrees'" />
@@ -400,6 +441,15 @@ onUnmounted(() => {
 .tab-cnt {
   font-size: 11px;
   opacity: 0.78;
+}
+.tab-live-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 4px;
+  border-radius: 50%;
+  background: var(--gb-green);
+  vertical-align: 1px;
 }
 .search-wrap {
   flex-shrink: 0;

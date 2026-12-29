@@ -4,7 +4,7 @@ import { apiGet, apiPost, copyToClipboard } from '@/api/client';
 import { isWinPlatform, normalizeWsPath, samePath } from '@/utils/path';
 import { showToast } from '@/stores/toast';
 
-export type MainTab = 'local' | 'remote' | 'worktrees' | 'changes' | 'stash' | 'commits';
+export type MainTab = 'local' | 'remote' | 'worktrees' | 'changes' | 'stash' | 'commits' | 'services';
 
 const PENDING_TAB_KEY = 'gp_pending_tab';
 let loadStateSeq = 0;
@@ -263,10 +263,26 @@ export function syncFromHostWorkspaces(uris: string[]): void {
   const cleaned = (uris || []).map((u) => String(u || '').trim()).filter(Boolean);
   repoStore.workspaces = cleaned;
   const primary = cleaned[0] || '';
-  if (!primary) return;
+  if (!primary) {
+    if (repoStore.activeWorkspace || repoStore.repo) {
+      repoStore.activeWorkspace = '';
+      repoStore.repo = null;
+      repoStore.etag = '';
+      repoStore.error = '';
+    }
+    return;
+  }
   if (!repoStore.activeWorkspace || !samePath(repoStore.activeWorkspace, primary)) {
+    const belongsToSameRepo = Boolean(
+      repoStore.repo?.worktrees?.some((w) => samePath(w.path, primary))
+      || (repoStore.repo?.repoRoot && samePath(repoStore.repo.repoRoot, primary)),
+    );
     repoStore.activeWorkspace = primary;
     repoStore.etag = '';
+    if (!belongsToSameRepo) {
+      repoStore.repo = null;
+      repoStore.error = '';
+    }
     loadState(false);
   }
 }

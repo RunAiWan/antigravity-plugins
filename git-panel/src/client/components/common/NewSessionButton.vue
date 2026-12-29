@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import { openWorktreeSession, sendTaskPlanToCurrentSession } from '@/stores/repo';
+import { computeFloatingPosition, type FloatingMenuStyle } from '@/utils/popups';
 
 const props = defineProps<{
   worktreePath: string;
@@ -13,7 +14,14 @@ const busy = ref(false);
 const planTarget = ref<'new' | 'current'>('new');
 const menuRef = ref<HTMLElement | null>(null);
 const btnRef = ref<HTMLElement | null>(null);
-const menuPos = ref<{ left: string; top: string }>({ left: '0px', top: '0px' });
+const menuPos = ref<FloatingMenuStyle>({
+  left: '0px',
+  top: '0px',
+  bottom: 'auto',
+  maxHeight: '360px',
+  maxWidth: 'calc(100vw - 16px)',
+  transformOrigin: 'right top',
+});
 
 const eligibleItems = computed<any[]>(() => {
   const b = props.binding;
@@ -68,15 +76,13 @@ async function handleButtonClick(): Promise<void> {
   const anchor = btnRef.value;
   const menu = menuRef.value;
   if (anchor) {
-    const rect = anchor.getBoundingClientRect();
-    const menuW = menu?.offsetWidth || (isMultiEligible.value ? 310 : 220);
-    const menuH = menu?.offsetHeight || (isMultiEligible.value ? 220 : 76);
-    const pad = 8;
-    const left = Math.min(Math.max(pad, rect.right - menuW), window.innerWidth - menuW - pad);
-    const top = rect.bottom + 4 + menuH <= window.innerHeight - pad
-      ? rect.bottom + 4
-      : Math.max(pad, rect.top - menuH - 4);
-    menuPos.value = { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` };
+    menuPos.value = computeFloatingPosition(anchor, menu, {
+      align: 'right',
+      fallbackWidth: isMultiEligible.value ? 316 : 220,
+      fallbackHeight: isMultiEligible.value ? 220 : 76,
+      maxHeight: 360,
+      minMaxHeight: 110,
+    });
   }
 }
 

@@ -11,6 +11,7 @@ import { registerMrRoutes } from './routes/mr.js';
 import { registerAiRoutes } from './routes/ai.js';
 import { registerZentaoRoutes } from './routes/zentao.js';
 import { registerUpdaterRoutes } from './routes/updater.js';
+import { registerServiceRoutes } from './routes/services.js';
 import { ensureIdeWorktreeDetectionDisabled } from './platform/ide.js';
 
 ensureIdeWorktreeDetectionDisabled();
@@ -31,5 +32,6 @@ registerMrRoutes(app);
 registerAiRoutes(app);
 registerZentaoRoutes(app);
 registerUpdaterRoutes(app);
+registerServiceRoutes(app);
 
 app.run();

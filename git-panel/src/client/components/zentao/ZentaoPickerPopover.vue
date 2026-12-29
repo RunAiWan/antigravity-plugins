@@ -181,20 +181,23 @@ function computePosition(): void {
   const rect = repoStore.ztPicker.anchorRect;
   const pad = 8;
   const gap = 4;
-  const maxW = Math.max(260, window.innerWidth - pad * 2);
+  const vw = Math.min(window.innerWidth || 0, document.documentElement.clientWidth || window.innerWidth || 0) || window.innerWidth;
+  const vh = Math.min(window.innerHeight || 0, document.documentElement.clientHeight || window.innerHeight || 0) || window.innerHeight;
+  const maxW = Math.max(260, vw - pad * 2);
   const desiredW = Math.min(600, maxW);
   if (!rect) {
     posStyle.value = {
       width: `${desiredW}px`,
-      left: `${Math.max(pad, Math.round((window.innerWidth - desiredW) / 2))}px`,
+      left: `${Math.max(pad, Math.round((vw - desiredW) / 2))}px`,
       top: '64px',
+      maxHeight: `${Math.max(120, Math.min(390, vh - 72))}px`,
     };
     return;
   }
-  const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - pad - gap);
+  const spaceBelow = Math.max(0, vh - rect.bottom - pad - gap);
   const spaceAbove = Math.max(0, rect.top - pad - gap);
   const openBelow = spaceBelow >= 260 || spaceBelow >= spaceAbove;
-  const maxLeft = Math.max(pad, window.innerWidth - desiredW - pad);
+  const maxLeft = Math.max(pad, vw - desiredW - pad);
   let left = rect.left;
   if (left > maxLeft) left = Math.max(pad, rect.right - desiredW);
   left = Math.min(Math.max(pad, left), maxLeft);
@@ -205,15 +208,19 @@ function computePosition(): void {
       width: `${desiredW}px`,
       left: `${Math.round(left)}px`,
       top: `${Math.round(rect.bottom + gap)}px`,
+      bottom: 'auto',
       maxHeight: `${Math.round(maxH)}px`,
+      transformOrigin: 'left top',
     };
   } else {
     const maxH = Math.max(120, Math.min(390, spaceAbove));
     posStyle.value = {
       width: `${desiredW}px`,
       left: `${Math.round(left)}px`,
-      bottom: `${Math.round(window.innerHeight - rect.top + gap)}px`,
+      top: 'auto',
+      bottom: `${Math.round(Math.max(pad, vh - rect.top + gap))}px`,
       maxHeight: `${Math.round(maxH)}px`,
+      transformOrigin: 'left bottom',
     };
   }
 }

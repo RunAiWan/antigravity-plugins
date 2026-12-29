@@ -312,3 +312,66 @@ export interface FileHistoryCommit {
   authorMail?: string;
   fileAtCommit?: string;
 }
+
+export type DevServiceSource = 'ghostty' | 'panel' | 'agent' | 'external';
+
+export interface DevServicePort {
+  port: number;
+  host: string;
+  url: string;
+}
+
+export interface DevServiceItem {
+  id: string;
+  rootPid: number;
+  pgid: number;
+  pids: number[];
+  command: string;
+  fullCommand: string;
+  cwd: string;
+  projectName: string;
+  ports: DevServicePort[];
+  source: DevServiceSource;
+  sourceLabel: string;
+  hasLogs?: boolean;
+  conversationId?: string;
+  conversationTitle?: string;
+  isCurrentWorkspace?: boolean;
+  uptime: string;
+  memoryMb: number;
+}
+
+export interface DevServicesResult {
+  ok: boolean;
+  services: DevServiceItem[];
+  totalMemoryMb: number;
+  scannedAt: number;
+  error?: string;
+}
+
+export interface DevScriptItem {
+  name: string;
+  command: string;
+  isDev: boolean;
+}
+
+export interface DevScriptsResult {
+  ok: boolean;
+  cwd: string;
+  runCwd: string;
+  subDir?: string;
+  packageDirs?: string[];
+  packageManager: 'npm' | 'pnpm' | 'yarn' | 'bun';
+  scripts: DevScriptItem[];
+  error?: string;
+}
+
+export interface DevServiceLogsResult {
+  ok: boolean;
+  rootPid: number;
+  lines: string[];
+  exited: boolean;
+  exitCode: number | null;
+  urls: string[];
+  error?: string;
+}

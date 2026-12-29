@@ -6,6 +6,123 @@
  *  - 全局 [data-tip] 悬浮提示（原版 #gbTooltip / .gb-tooltip）
  */
 
+export interface FloatingMenuStyle {
+  left: string;
+  top?: string;
+  bottom?: string;
+  maxHeight: string;
+  maxWidth: string;
+  transformOrigin: string;
+}
+
+export interface FloatingPositionOptions {
+  /** 相对锚点水平对齐方式，默认 right（右对齐触发按钮） */
+  align?: 'left' | 'right';
+  /** 与视口边缘的安全边距（px） */
+  pad?: number;
+  /** 与触发锚点之间的间距（px） */
+  gap?: number;
+  /** 尚未测量到宽度时的回退宽度（px） */
+  fallbackWidth?: number;
+  /** 尚未测量到高度时的回退高度（px） */
+  fallbackHeight?: number;
+  /** 弹层自身期望的最大高度上限（px） */
+  maxHeight?: number;
+  /** 极端矮视口下的最小可用高度兜底（px） */
+  minMaxHeight?: number;
+}
+
+/**
+ * 通用悬浮下拉面板视口边界定位（兼容 macOS / Windows 滚动条与 DPI 缩放）：
+ * - 水平方向：优先按 align 对齐，越界自动尝试反侧对齐，最终硬钳制在视口内；
+ * - 垂直方向：下方完整放得下则向下，否则上方完整放得下则向上，否则取空间更大一侧；
+ * - 向上展开时使用 bottom 锚定，内容动态增高（如异步加载/展开更多）会平滑向上生长，绝不遮挡按钮或超出边界。
+ */
+export function computeFloatingPosition(
+  anchor: HTMLElement,
+  menuEl: HTMLElement | null,
+  opts: FloatingPositionOptions = {},
+): FloatingMenuStyle {
+  const align = opts.align ?? 'right';
+  const pad = opts.pad ?? 8;
+  const gap = opts.gap ?? 4;
+  const maxHeightCap = opts.maxHeight ?? 420;
+  const minMaxHeight = opts.minMaxHeight ?? 120;
+  const fallbackWidth = opts.fallbackWidth ?? 220;
+  const fallbackHeight = opts.fallbackHeight ?? 180;
+
+  const vw =
+    Math.min(
+      window.innerWidth || 0,
+      document.documentElement.clientWidth || window.innerWidth || 0,
+    ) || window.innerWidth;
+  const vh =
+    Math.min(
+      window.innerHeight || 0,
+      document.documentElement.clientHeight || window.innerHeight || 0,
+    ) || window.innerHeight;
+
+  const rect = anchor.getBoundingClientRect();
+  const maxAllowedW = Math.max(120, vw - pad * 2);
+  const rawW = menuEl?.offsetWidth || fallbackWidth;
+  const effectiveW = Math.min(rawW, maxAllowedW);
+
+  let measuredH = fallbackHeight;
+  if (menuEl) {
+    const prevMaxH = menuEl.style.maxHeight;
+    menuEl.style.maxHeight = `${maxHeightCap}px`;
+    measuredH = Math.max(menuEl.offsetHeight, menuEl.scrollHeight) || fallbackHeight;
+    menuEl.style.maxHeight = prevMaxH;
+  }
+  const desiredH = Math.min(maxHeightCap, measuredH);
+
+  let left = align === 'left' ? rect.left : rect.right - effectiveW;
+  let originX: 'left' | 'right' = align;
+  if (align === 'right' && left < pad && rect.left + effectiveW <= vw - pad) {
+    left = rect.left;
+    originX = 'left';
+  } else if (align === 'left' && left + effectiveW > vw - pad && rect.right - effectiveW >= pad) {
+    left = rect.right - effectiveW;
+    originX = 'right';
+  }
+  left = Math.max(pad, Math.min(left, vw - effectiveW - pad));
+
+  const spaceBelow = Math.max(0, vh - rect.bottom - pad - gap);
+  const spaceAbove = Math.max(0, rect.top - pad - gap);
+  const openBelow =
+    spaceBelow >= desiredH
+      ? true
+      : spaceAbove >= desiredH
+        ? false
+        : spaceBelow >= spaceAbove;
+
+  const viewportMaxH = Math.max(80, vh - pad * 2);
+
+  if (openBelow) {
+    const availH = Math.min(maxHeightCap, viewportMaxH, Math.max(minMaxHeight, spaceBelow));
+    const top = Math.max(pad, Math.min(rect.bottom + gap, vh - pad - availH));
+    return {
+      left: `${Math.round(left)}px`,
+      top: `${Math.round(top)}px`,
+      bottom: 'auto',
+      maxHeight: `${Math.round(availH)}px`,
+      maxWidth: `${Math.round(maxAllowedW)}px`,
+      transformOrigin: `${originX} top`,
+    };
+  }
+
+  const availH = Math.min(maxHeightCap, viewportMaxH, Math.max(minMaxHeight, spaceAbove));
+  const bottom = Math.max(pad, Math.min(vh - rect.top + gap, vh - pad - availH));
+  return {
+    left: `${Math.round(left)}px`,
+    top: 'auto',
+    bottom: `${Math.round(bottom)}px`,
+    maxHeight: `${Math.round(availH)}px`,
+    maxWidth: `${Math.round(maxAllowedW)}px`,
+    transformOrigin: `${originX} bottom`,
+  };
+}
+
 function escapeHtml(s: string): string {
   return String(s)
     .replace(/&/g, '&amp;')
@@ -89,12 +206,19 @@ export function initCustomSelectPopups(): void {
     document.body.appendChild(pop);
     const r = sel.getBoundingClientRect();
     pop.style.width = `${Math.max(r.width, 150)}px`;
-    const pr = pop.getBoundingClientRect();
-    const left = Math.max(8, Math.min(r.left, window.innerWidth - pr.width - 8));
-    const spaceBelow = window.innerHeight - r.bottom - 8;
-    const top = spaceBelow >= pr.height || spaceBelow >= r.top ? r.bottom + 4 : Math.max(8, r.top - pr.height - 4);
-    pop.style.left = `${left}px`;
-    pop.style.top = `${top}px`;
+    const pos = computeFloatingPosition(sel, pop, {
+      align: 'left',
+      fallbackWidth: Math.max(r.width, 150),
+      fallbackHeight: 220,
+      maxHeight: 280,
+      minMaxHeight: 110,
+    });
+    pop.style.left = pos.left;
+    pop.style.top = pos.top || 'auto';
+    pop.style.bottom = pos.bottom || 'auto';
+    pop.style.maxHeight = pos.maxHeight;
+    pop.style.maxWidth = pos.maxWidth;
+    pop.style.transformOrigin = pos.transformOrigin;
     const activeItem = listEl.querySelector('.active');
     if (activeItem) activeItem.scrollIntoView({ block: 'nearest' });
   });
@@ -171,12 +295,15 @@ export function initGlobalTooltip(): void {
       t.classList.add('show');
       const r = el.getBoundingClientRect();
       const tr = t.getBoundingClientRect();
+      const vw = Math.min(window.innerWidth, document.documentElement.clientWidth || window.innerWidth);
+      const vh = Math.min(window.innerHeight, document.documentElement.clientHeight || window.innerHeight);
       let left = r.left + r.width / 2 - tr.width / 2;
-      left = Math.max(8, Math.min(left, window.innerWidth - tr.width - 8));
+      left = Math.max(8, Math.min(left, vw - tr.width - 8));
       let top = r.top - tr.height - 6;
       if (top < 8) top = r.bottom + 6;
-      t.style.left = `${left}px`;
-      t.style.top = `${top}px`;
+      top = Math.max(8, Math.min(top, vh - tr.height - 8));
+      t.style.left = `${Math.round(left)}px`;
+      t.style.top = `${Math.round(top)}px`;
     }, 350);
   });
   document.addEventListener('mouseout', (e) => {
