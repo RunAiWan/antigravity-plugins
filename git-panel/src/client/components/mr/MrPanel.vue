@@ -1227,6 +1227,8 @@ function sendJenkinsChoice(): void {
   flex-wrap: wrap;
   align-items: stretch;
   gap: 6px;
+  padding-left: 25px;
+  box-sizing: border-box;
 }
 .mr-jenkins-row {
   display: flex;
@@ -1247,6 +1249,9 @@ function sendJenkinsChoice(): void {
   font-family: var(--gb-font-mono);
   font-size: 11px;
   color: var(--gb-muted);
+}
+.mr-jenkins-chip .mr-spinner {
+  flex-shrink: 0;
 }
 .mr-jenkins-chip-text {
   flex: 1;

@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## git-panel v2.0.36 (2026-12-29)
+- 工作台启动服务改用磁盘日志脱离 sidecar 防止 SIGPIPE 意外退出，并增加 Antigravity 宿主退出看门狗自动清理
+
 ## git-panel v2.0.35 / ghostty-terminal v2.0.16 (2026-12-29)
 - 统一悬浮下拉面板视口边界自适应定位与深浅色/Windows 兼容，修复启动脚本菜单截断
 

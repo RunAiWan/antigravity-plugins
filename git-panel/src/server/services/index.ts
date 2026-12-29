@@ -1,5 +1,17 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  readSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, delimiter, isAbsolute, join, relative, resolve } from 'node:path';
 import tls from 'node:tls';
@@ -43,6 +55,10 @@ interface GhosttySessionRecord {
 }
 
 const GHOSTTY_REGISTRY_FILE = join(homedir(), '.gemini', 'ghostty-terminal-sessions.json');
+const PANEL_SERVICES_DIR = join(homedir(), '.gemini', 'git-panel-services');
+const PANEL_REGISTRY_FILE = join(PANEL_SERVICES_DIR, 'registry.json');
+const HOST_WATCHDOG_SCRIPT_FILE = join(PANEL_SERVICES_DIR, 'host-watchdog.cjs');
+const MAX_INCREMENTAL_LOG_READ_BYTES = 128 * 1024;
 const tlsProbeCache = new Map<string, { ts: number; https: boolean; certHost?: string }>();
 const devConfigCache = new Map<string, { ts: number; host?: string; https?: boolean; basePort?: number }>();
 
@@ -53,24 +69,426 @@ const SOURCE_LABELS: Record<DevServiceSource, string> = {
   external: '外部终端',
 };
 
-interface ManagedServiceRecord {
+interface PersistedManagedService {
   rootPid: number;
+  hostPid?: number;
   cwd: string;
   runCwd: string;
   script: string;
   packageManager: 'npm' | 'pnpm' | 'yarn' | 'bun';
   command: string;
   startedAt: number;
+  logFile: string;
+  urls?: string[];
+  exited?: boolean;
+  exitCode?: number | null;
+  exitedAt?: number;
+}
+
+interface ManagedServiceRecord {
+  rootPid: number;
+  hostPid: number;
+  cwd: string;
+  runCwd: string;
+  script: string;
+  packageManager: 'npm' | 'pnpm' | 'yarn' | 'bun';
+  command: string;
+  startedAt: number;
+  logFile: string;
+  logReadOffset: number;
   urls: string[];
   logs: string[];
   partialLine: string;
   exited: boolean;
   exitCode: number | null;
   exitedAt?: number;
-  proc: ChildProcess;
+  proc?: ChildProcess;
 }
 
 const managedServices = new Map<number, ManagedServiceRecord>();
+let registryHydrated = false;
+let cachedHostPid: number | null = null;
+let hostPidPromise: Promise<number> | null = null;
+
+function ensurePanelServicesDir(): void {
+  try {
+    mkdirSync(PANEL_SERVICES_DIR, { recursive: true });
+  } catch {}
+}
+
+function safeUnlinkFile(filePath: string): void {
+  if (!filePath) return;
+  try {
+    if (existsSync(filePath)) unlinkSync(filePath);
+  } catch {}
+}
+
+function persistManagedServicesRegistry(): void {
+  try {
+    ensurePanelServicesDir();
+    const list: PersistedManagedService[] = [];
+    for (const rec of managedServices.values()) {
+      list.push({
+        rootPid: rec.rootPid,
+        hostPid: rec.hostPid || undefined,
+        cwd: rec.cwd,
+        runCwd: rec.runCwd,
+        script: rec.script,
+        packageManager: rec.packageManager,
+        command: rec.command,
+        startedAt: rec.startedAt,
+        logFile: rec.logFile,
+        urls: rec.urls,
+        exited: rec.exited,
+        exitCode: rec.exitCode,
+        exitedAt: rec.exitedAt,
+      });
+    }
+    writeFileSync(PANEL_REGISTRY_FILE, JSON.stringify({ updatedAt: Date.now(), services: list }, null, 2), 'utf-8');
+  } catch {}
+}
+
+/**
+ * 向上追溯当前 sidecar 的宿主 Antigravity 主进程 PID（macOS / Linux / Windows 通用）：
+ * - 优先定位最顶层 Antigravity 主进程（区别于插件 sidecar 重载/重开）；
+ * - 找不到时退回 language_server，再退回 process.ppid。
+ */
+async function resolveAntigravityHostPid(): Promise<number> {
+  if (cachedHostPid !== null && cachedHostPid > 1 && isPidAlive(cachedHostPid)) {
+    return cachedHostPid;
+  }
+  if (hostPidPromise) return hostPidPromise;
+
+  hostPidPromise = (async () => {
+    try {
+      const parentMap = new Map<number, { ppid: number; cmd: string }>();
+      if (process.platform === 'win32') {
+        const ps = '[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);'
+          + 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress';
+        const out = await execOut('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], 4000);
+        if (out.trim()) {
+          const parsed = JSON.parse(out.trim());
+          const rows: any[] = Array.isArray(parsed) ? parsed : [parsed];
+          for (const r of rows) {
+            const pid = Number(r?.ProcessId) || 0;
+            const ppid = Number(r?.ParentProcessId) || 0;
+            const cmd = String(r?.CommandLine || r?.Name || '').trim();
+            if (pid > 0) parentMap.set(pid, { ppid, cmd });
+          }
+        }
+      } else {
+        const out = await execOut('ps', ['-axo', 'pid=,ppid=,command='], 3000);
+        for (const line of out.split(/\r?\n/)) {
+          const m = line.match(/^\s*(\d+)\s+(\d+)\s+(.*)$/);
+          if (!m) continue;
+          const pid = Number(m[1]) || 0;
+          const ppid = Number(m[2]) || 0;
+          if (pid > 0) parentMap.set(pid, { ppid, cmd: (m[3] || '').trim() });
+        }
+      }
+
+      let cur = process.ppid;
+      let guard = 0;
+      let topAntigravityPid = 0;
+      let lsPid = 0;
+      while (cur && cur > 1 && guard++ < 16) {
+        const info = parentMap.get(cur);
+        if (!info) break;
+        const cmd = info.cmd;
+        const isMainHost = process.platform === 'win32'
+          ? /Antigravity\.exe/i.test(cmd) && !/--type=/i.test(cmd)
+          : /Antigravity\.app\/Contents\/MacOS\/Antigravity(?:\s|$)/i.test(cmd)
+            || (/Antigravity/i.test(cmd) && !/Helper|language_server|sidecar/i.test(cmd));
+        if (isMainHost) {
+          topAntigravityPid = cur;
+        } else if (/language_server/i.test(cmd) && !lsPid) {
+          lsPid = cur;
+        }
+        if (info.ppid === cur || info.ppid <= 1) break;
+        cur = info.ppid;
+      }
+
+      const resolved = topAntigravityPid || lsPid || (process.ppid > 1 ? process.ppid : 0);
+      if (resolved > 1) cachedHostPid = resolved;
+      return resolved;
+    } catch {
+      const fallback = process.ppid > 1 ? process.ppid : 0;
+      if (fallback > 1) cachedHostPid = fallback;
+      return fallback;
+    } finally {
+      hostPidPromise = null;
+    }
+  })();
+
+  return hostPidPromise;
+}
+
+const HOST_WATCHDOG_SOURCE = `'use strict';
+const fs = require('node:fs');
+const { spawnSync } = require('node:child_process');
+
+const hostPid = Number(process.argv[2]) || 0;
+const registryFile = String(process.argv[3] || '');
+const pidFile = String(process.argv[4] || '');
+
+if (hostPid <= 1 || !registryFile) process.exit(0);
+
+function isAlive(pid) {
+  if (!pid || pid <= 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && err.code === 'EPERM');
+  }
+}
+
+function readRegistry() {
+  try {
+    if (!fs.existsSync(registryFile)) return [];
+    const raw = JSON.parse(fs.readFileSync(registryFile, 'utf-8'));
+    return Array.isArray(raw && raw.services) ? raw.services : [];
+  } catch {
+    return [];
+  }
+}
+
+function cleanupPidFile() {
+  if (!pidFile) return;
+  try {
+    if (fs.existsSync(pidFile) && Number(fs.readFileSync(pidFile, 'utf-8').trim()) === process.pid) {
+      fs.unlinkSync(pidFile);
+    }
+  } catch {}
+}
+
+function sleepSync(ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(80, end - Date.now())); } catch {}
+  }
+}
+
+function terminateTree(rootPid) {
+  if (!isAlive(rootPid)) return;
+  if (process.platform === 'win32') {
+    try { spawnSync('taskkill', ['/T', '/PID', String(rootPid)], { windowsHide: true, timeout: 3000 }); } catch {}
+    sleepSync(800);
+    if (isAlive(rootPid)) {
+      try { spawnSync('taskkill', ['/F', '/T', '/PID', String(rootPid)], { windowsHide: true, timeout: 3500 }); } catch {}
+    }
+    return;
+  }
+  const sendSig = (sig) => {
+    try { process.kill(-rootPid, sig); } catch {}
+    try { process.kill(rootPid, sig); } catch {}
+  };
+  sendSig('SIGTERM');
+  const deadline = Date.now() + 1200;
+  while (Date.now() < deadline && isAlive(rootPid)) {
+    sleepSync(80);
+  }
+  if (isAlive(rootPid)) {
+    sendSig('SIGKILL');
+  }
+}
+
+function shutdownHostServices() {
+  const list = readRegistry();
+  const now = Date.now();
+  let changed = false;
+  for (const item of list) {
+    if (!item || item.exited) continue;
+    if (Number(item.hostPid) !== hostPid) continue;
+    const pid = Number(item.rootPid) || 0;
+    if (pid > 1 && isAlive(pid)) {
+      terminateTree(pid);
+    }
+    item.exited = true;
+    item.exitedAt = now;
+    changed = true;
+    if (item.logFile) {
+      try { if (fs.existsSync(item.logFile)) fs.unlinkSync(item.logFile); } catch {}
+    }
+  }
+  if (changed) {
+    try {
+      fs.writeFileSync(registryFile, JSON.stringify({ updatedAt: now, services: list }, null, 2), 'utf-8');
+    } catch {}
+  }
+  cleanupPidFile();
+  process.exit(0);
+}
+
+try {
+  if (pidFile) fs.writeFileSync(pidFile, String(process.pid), 'utf-8');
+} catch {}
+
+let idleTicks = 0;
+const timer = setInterval(() => {
+  if (!isAlive(hostPid)) {
+    clearInterval(timer);
+    shutdownHostServices();
+    return;
+  }
+  const list = readRegistry();
+  const hasActive = list.some(
+    (s) => s && !s.exited && Number(s.hostPid) === hostPid && isAlive(Number(s.rootPid) || 0),
+  );
+  if (!hasActive) {
+    idleTicks += 1;
+    if (idleTicks >= 3) {
+      clearInterval(timer);
+      cleanupPidFile();
+      process.exit(0);
+    }
+  } else {
+    idleTicks = 0;
+  }
+}, 2000);
+`;
+
+function ensureHostWatchdog(hostPid: number): void {
+  if (!hostPid || hostPid <= 1) return;
+  try {
+    ensurePanelServicesDir();
+    const pidFile = join(PANEL_SERVICES_DIR, `watchdog-${hostPid}.pid`);
+    if (existsSync(pidFile)) {
+      const existingPid = Number(readFileSync(pidFile, 'utf-8').trim()) || 0;
+      if (existingPid > 1 && isPidAlive(existingPid)) {
+        return;
+      }
+    }
+    writeFileSync(HOST_WATCHDOG_SCRIPT_FILE, HOST_WATCHDOG_SOURCE, 'utf-8');
+    const wd = spawn(
+      process.execPath,
+      [HOST_WATCHDOG_SCRIPT_FILE, String(hostPid), PANEL_REGISTRY_FILE, pidFile],
+      {
+        cwd: PANEL_SERVICES_DIR,
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      },
+    );
+    wd.unref();
+  } catch {}
+}
+
+function syncManagedServiceLogFromFile(rec: ManagedServiceRecord): void {
+  if (!rec.logFile) return;
+  let fd: number | null = null;
+  try {
+    if (!existsSync(rec.logFile)) return;
+    const st = statSync(rec.logFile);
+    if (!st.isFile()) return;
+    const size = st.size;
+    if (size < rec.logReadOffset) {
+      rec.logReadOffset = 0;
+    }
+    if (size <= rec.logReadOffset) return;
+
+    let startOffset = rec.logReadOffset;
+    if (size - startOffset > MAX_INCREMENTAL_LOG_READ_BYTES) {
+      startOffset = size - MAX_INCREMENTAL_LOG_READ_BYTES;
+      rec.partialLine = '';
+    }
+    const bytesToRead = size - startOffset;
+    const buf = Buffer.allocUnsafe(bytesToRead);
+    fd = openSync(rec.logFile, 'r');
+    let totalRead = 0;
+    while (totalRead < bytesToRead) {
+      const n = readSync(fd, buf, totalRead, bytesToRead - totalRead, startOffset + totalRead);
+      if (n <= 0) break;
+      totalRead += n;
+    }
+    rec.logReadOffset = startOffset + totalRead;
+    if (totalRead > 0) {
+      appendManagedLogChunk(rec, buf.subarray(0, totalRead));
+    }
+  } catch {
+  } finally {
+    if (fd !== null) {
+      try { closeSync(fd); } catch {}
+    }
+  }
+}
+
+function isTrackedManagedPid(pid: number): boolean {
+  const rec = managedServices.get(pid);
+  return Boolean(rec && !rec.exited);
+}
+
+function hydrateManagedServicesFromDisk(): void {
+  if (registryHydrated) return;
+  registryHydrated = true;
+  const nowMs = Date.now();
+  const activeLogFiles = new Set<string>();
+  let changed = false;
+
+  try {
+    if (existsSync(PANEL_REGISTRY_FILE)) {
+      const raw = JSON.parse(readFileSync(PANEL_REGISTRY_FILE, 'utf-8'));
+      const list: PersistedManagedService[] = Array.isArray(raw?.services) ? raw.services : [];
+      for (const item of list) {
+        if (!item || !Number.isInteger(item.rootPid) || item.rootPid <= 1) continue;
+        const alive = !item.exited && isPidAlive(item.rootPid);
+        const exitedAt = alive ? undefined : (item.exitedAt || nowMs);
+        if (!alive && exitedAt && nowMs - exitedAt > 300000) {
+          safeUnlinkFile(item.logFile);
+          changed = true;
+          continue;
+        }
+        const rec: ManagedServiceRecord = {
+          rootPid: item.rootPid,
+          hostPid: Number(item.hostPid) || 0,
+          cwd: String(item.cwd || ''),
+          runCwd: String(item.runCwd || item.cwd || ''),
+          script: String(item.script || ''),
+          packageManager: item.packageManager || 'npm',
+          command: String(item.command || ''),
+          startedAt: Number(item.startedAt) || nowMs,
+          logFile: String(item.logFile || ''),
+          logReadOffset: 0,
+          urls: Array.isArray(item.urls) ? [...item.urls] : [],
+          logs: [],
+          partialLine: '',
+          exited: !alive,
+          exitCode: alive ? null : (item.exitCode ?? null),
+          exitedAt,
+        };
+        if (rec.logFile) activeLogFiles.add(normalizeForMatch(rec.logFile));
+        syncManagedServiceLogFromFile(rec);
+        managedServices.set(rec.rootPid, rec);
+        if (alive && rec.hostPid > 1 && isPidAlive(rec.hostPid)) {
+          ensureHostWatchdog(rec.hostPid);
+        }
+        if (!alive && !item.exited) changed = true;
+      }
+    }
+  } catch {}
+
+  // Sweep orphaned log files older than 24h so ~/.gemini/git-panel-services stays clean
+  try {
+    if (existsSync(PANEL_SERVICES_DIR)) {
+      for (const name of readdirSync(PANEL_SERVICES_DIR)) {
+        if (!name.endsWith('.log')) continue;
+        const full = join(PANEL_SERVICES_DIR, name);
+        if (activeLogFiles.has(normalizeForMatch(full))) continue;
+        try {
+          const st = statSync(full);
+          if (nowMs - st.mtimeMs > 24 * 60 * 60 * 1000) {
+            unlinkSync(full);
+          }
+        } catch {}
+      }
+    }
+  } catch {}
+
+  if (changed) {
+    persistManagedServicesRegistry();
+  }
+}
 const ANSI_RE = /\x1B\[[0-?]*[ -/]*[@-~]|\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)/g;
 const SERVICE_URL_RE = /https?:\/\/(?:[a-zA-Z0-9.-]+|\[[^\]]+\]):\d{2,5}(?:\/[^\s"'`<>()[\]{}]*)?/gi;
 const DEV_SCRIPT_NAME_RE = /^(?:dev|serve|start|preview|watch)(?:$|:|-)/i;
@@ -524,12 +942,14 @@ function isExcludedByChain(pid: number, procMap: Map<number, ProcEntry>): boolea
   const self = procMap.get(pid);
   if (!self) return true;
   if (EXCLUDE_SELF_RE.test(self.command)) return true;
+  if (isTrackedManagedPid(pid)) return false;
   let cur: number | undefined = self.ppid;
   let guard = 0;
   while (cur && cur > 1 && guard++ < 16) {
     const p = procMap.get(cur);
     if (!p) break;
     if (/pty_bridge\.py/i.test(p.command)) return false;
+    if (isTrackedManagedPid(cur)) return false;
     if (EXCLUDE_ANCESTOR_RE.test(p.command)) return true;
     if (p.ppid === cur) break;
     cur = p.ppid;
@@ -980,8 +1400,14 @@ async function scanUnixServices(): Promise<ScannedService[]> {
     let cur = proc;
     let guard = 0;
     while (cur.ppid > 1 && guard++ < 12) {
+      if (isTrackedManagedPid(cur.pid)) break;
       const parent = procMap.get(cur.ppid);
       if (!parent) break;
+      if (isTrackedManagedPid(parent.pid)) {
+        hasDev = true;
+        root = parent;
+        break;
+      }
       if (SHELL_BIN_RE.test(parent.command)) break;
       if (/pty_bridge\.py|language_server|Antigravity|Terminal|iTerm|Ghostty|Warp|Alacritty|tmux|screen|sshd|login/i.test(parent.command)) break;
       if (EXCLUDE_CMD_RE.test(parent.command)) break;
@@ -1195,8 +1621,14 @@ async function scanWindowsServices(): Promise<ScannedService[]> {
     let cur = proc;
     let guard = 0;
     while (cur.ppid > 1 && guard++ < 12) {
+      if (isTrackedManagedPid(cur.pid)) break;
       const parent = procMap.get(cur.ppid);
       if (!parent) break;
+      if (isTrackedManagedPid(parent.pid)) {
+        hasDev = true;
+        root = parent;
+        break;
+      }
       if (SHELL_BIN_RE.test(parent.command) || /pty_bridge\.py|language_server|Antigravity/i.test(parent.command) || EXCLUDE_CMD_RE.test(parent.command)) break;
       if (DEV_RUNTIME_RE.test(parent.command)) {
         hasDev = true;
@@ -1247,6 +1679,28 @@ async function scanWindowsServices(): Promise<ScannedService[]> {
 
 export async function listRunningServices(activeWorkspace = ''): Promise<DevServicesResult> {
   try {
+    hydrateManagedServicesFromDisk();
+    const nowMs = Date.now();
+    let registryDirty = false;
+    // Refresh live log tails & prune old exited managed records (> 5 min)
+    for (const [mpid, rec] of managedServices) {
+      if (!rec.exited && !isPidAlive(rec.rootPid)) {
+        rec.exited = true;
+        rec.exitedAt = nowMs;
+        registryDirty = true;
+      }
+      if (rec.exited && rec.exitedAt && nowMs - rec.exitedAt > 300000) {
+        safeUnlinkFile(rec.logFile);
+        managedServices.delete(mpid);
+        registryDirty = true;
+        continue;
+      }
+      syncManagedServiceLogFromFile(rec);
+    }
+    if (registryDirty) {
+      persistManagedServicesRegistry();
+    }
+
     const [rawList, trajectories] = await Promise.all([
       process.platform === 'win32' ? scanWindowsServices() : scanUnixServices(),
       fetchRecentTrajectories(),
@@ -1256,13 +1710,6 @@ export async function listRunningServices(activeWorkspace = ''): Promise<DevServ
     for (const t of trajectories) trajById.set(t.id, t);
 
     const activeNorm = activeWorkspace ? normalizeForMatch(activeWorkspace) : '';
-    const nowMs = Date.now();
-    // Prune old exited managed records (> 5 min)
-    for (const [mpid, rec] of managedServices) {
-      if (rec.exited && rec.exitedAt && nowMs - rec.exitedAt > 300000) {
-        managedServices.delete(mpid);
-      }
-    }
 
     const matchedManagedPids = new Set<number>();
     const services: DevServiceItem[] = await Promise.all(
@@ -1811,6 +2258,7 @@ export async function startProjectService(
   }
 
   // 同一启动目录 + 同一脚本/命令正在运行时防重复拉起
+  hydrateManagedServicesFromDisk();
   const existing = Array.from(managedServices.values()).find(
     (m) => !m.exited && samePath(m.runCwd, runCwd) && m.script === dedupeKey && isPidAlive(m.rootPid),
   );
@@ -1825,36 +2273,74 @@ export async function startProjectService(
     };
   }
 
+  ensurePanelServicesDir();
+  const logFile = join(PANEL_SERVICES_DIR, `svc-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.log`);
+  try {
+    writeFileSync(logFile, `$ ${displayCmd}  (${runCwd})\n`, 'utf-8');
+  } catch (err: any) {
+    return { ok: false, error: `创建服务日志文件失败：${err?.message || err}` };
+  }
+
   const env = buildLaunchEnv();
   let child: ChildProcess;
+  let logFd: number | null = null;
   try {
+    // 使用文件描述符重定向 stdout/stderr + detached: true，彻底脱离插件 sidecar 生命周期：
+    // 即使重启 Antigravity、重载或更新 git-panel，已启动的 dev 服务也绝不会因管道断开触发 SIGPIPE/EPIPE 暴毙
+    logFd = openSync(logFile, 'a');
     child = process.platform === 'win32'
-      ? spawn(spawnCmd, spawnArgs, { cwd: runCwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, windowsVerbatimArguments: true })
-      : spawn(spawnCmd, spawnArgs, { cwd: runCwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      ? spawn(spawnCmd, spawnArgs, {
+          cwd: runCwd,
+          env,
+          detached: true,
+          stdio: ['ignore', logFd, logFd],
+          windowsHide: true,
+          windowsVerbatimArguments: true,
+        })
+      : spawn(spawnCmd, spawnArgs, {
+          cwd: runCwd,
+          env,
+          detached: true,
+          stdio: ['ignore', logFd, logFd],
+        });
   } catch (err: any) {
+    safeUnlinkFile(logFile);
     return { ok: false, error: `启动失败：${err?.message || err}` };
+  } finally {
+    if (logFd !== null) {
+      try { closeSync(logFd); } catch {}
+    }
   }
 
   if (!child.pid) {
+    safeUnlinkFile(logFile);
     return { ok: false, error: `无法启动 ${displayCmd}（未获取到进程 PID）` };
   }
 
+  const hostPid = await resolveAntigravityHostPid();
   const rec: ManagedServiceRecord = {
     rootPid: child.pid,
+    hostPid,
     cwd: baseCwd,
     runCwd,
     script: dedupeKey,
     packageManager: pm,
     command: displayCmd,
     startedAt: Date.now(),
+    logFile,
+    logReadOffset: 0,
     urls: [],
-    logs: [`$ ${displayCmd}  (${runCwd})`],
+    logs: [],
     partialLine: '',
     exited: false,
     exitCode: null,
     proc: child,
   };
   managedServices.set(child.pid, rec);
+  persistManagedServicesRegistry();
+  if (hostPid > 1) {
+    ensureHostWatchdog(hostPid);
+  }
 
   let spawnError = '';
   child.on('error', (err) => {
@@ -1863,10 +2349,10 @@ export async function startProjectService(
     rec.exited = true;
     rec.exitCode = -1;
     rec.exitedAt = Date.now();
+    persistManagedServicesRegistry();
   });
-  child.stdout?.on('data', (buf) => appendManagedLogChunk(rec, buf));
-  child.stderr?.on('data', (buf) => appendManagedLogChunk(rec, buf));
   child.on('exit', (code) => {
+    syncManagedServiceLogFromFile(rec);
     if (rec.partialLine.trim()) {
       rec.logs.push(rec.partialLine.trim());
       rec.partialLine = '';
@@ -1874,13 +2360,13 @@ export async function startProjectService(
     rec.exited = true;
     rec.exitCode = code ?? 0;
     rec.exitedAt = Date.now();
+    persistManagedServicesRegistry();
   });
-  if (process.platform !== 'win32') {
-    try { child.unref(); } catch {}
-  }
+  try { child.unref(); } catch {}
 
   // Wait briefly to surface immediate spawn/missing-binary errors
-  await sleep(160);
+  await sleep(200);
+  syncManagedServiceLogFromFile(rec);
   if (spawnError || (rec.exited && rec.exitCode !== 0)) {
     const tail = rec.logs.slice(-3).join(' | ');
     return { ok: false, error: spawnError || `进程启动后立即退出 (code ${rec.exitCode})：${tail}` };
@@ -1897,6 +2383,7 @@ export async function startProjectService(
 }
 
 export function getManagedServiceLogs(rootPid: number): DevServiceLogsResult {
+  hydrateManagedServicesFromDisk();
   const rec = managedServices.get(rootPid);
   if (!rec) {
     return {
@@ -1908,6 +2395,12 @@ export function getManagedServiceLogs(rootPid: number): DevServiceLogsResult {
       urls: [],
       error: '仅工作台内直接启动的服务支持查看实时日志',
     };
+  }
+  syncManagedServiceLogFromFile(rec);
+  if (!rec.exited && !isPidAlive(rec.rootPid)) {
+    rec.exited = true;
+    rec.exitedAt = Date.now();
+    persistManagedServicesRegistry();
   }
   const lines = rec.partialLine.trim() ? [...rec.logs, rec.partialLine.trim()] : [...rec.logs];
   return {
