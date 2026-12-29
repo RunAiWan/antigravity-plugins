@@ -654,7 +654,7 @@ async function restoreConflicts(): Promise<void> {
   height: 11px;
   border-radius: 50%;
   border: 2px solid rgba(56, 189, 248, 0.35);
-  border-top-color: #38bdf8;
+  border-top-color: var(--gb-primary);
   display: inline-block;
   flex-shrink: 0;
   animation: gb-ai-spin 0.75s linear infinite;
@@ -697,8 +697,8 @@ async function restoreConflicts(): Promise<void> {
   font-size: 11px;
   color: var(--gb-muted);
 }
-.ai-status.ok { color: #34d399; }
-.ai-status.err { color: #fb7185; }
+.ai-status.ok { color: color-mix(in srgb, var(--gb-green) 80%, var(--gb-fg)); }
+.ai-status.err { color: color-mix(in srgb, var(--gb-red) 82%, var(--gb-fg)); }
 .conflict-panel {
   border: 1px solid var(--gb-border);
   border-radius: var(--gb-radius);

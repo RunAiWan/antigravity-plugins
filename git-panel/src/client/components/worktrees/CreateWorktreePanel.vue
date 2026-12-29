@@ -675,7 +675,7 @@ async function submit(): Promise<void> {
 }
 .base-warn {
   font-size: 11px;
-  color: #fbbf24;
+  color: color-mix(in srgb, var(--gb-amber) 76%, var(--gb-fg));
   margin-top: 2px;
 }
 .task-pick-row {

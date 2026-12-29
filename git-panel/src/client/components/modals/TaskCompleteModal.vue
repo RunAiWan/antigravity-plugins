@@ -788,7 +788,7 @@ async function confirmAction(): Promise<void> {
   color: var(--gb-fg);
 }
 .tc-req {
-  color: #f43f5e;
+  color: color-mix(in srgb, var(--gb-danger) 88%, var(--gb-fg));
   margin-right: 2px;
 }
 .tc-select,

@@ -581,8 +581,8 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown));
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.test-status.ok { color: #34d399; }
-.test-status.err { color: #fb7185; }
+.test-status.ok { color: color-mix(in srgb, var(--gb-green) 80%, var(--gb-fg)); }
+.test-status.err { color: color-mix(in srgb, var(--gb-red) 82%, var(--gb-fg)); }
 
 /* 模型多选弹窗样式（1:1 对齐原版） */
 .picker-mask {

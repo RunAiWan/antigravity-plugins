@@ -210,7 +210,23 @@ export function ensureExcludeNodeModules(mainRepoRoot, modsName = '', extraEntri
 
 export const LOCAL_SYMLINK_DIRS = ['.agents', '.claude', '.gemini'];
 
-export const LOCAL_COPY_FILES = ['.env.local', '.env.development.local', '.mcp.json'];
+export const LOCAL_COPY_FILES = ['.env.local', '.env.development.local', '.mcp.json', '.jenkins.local.json'];
+
+export function ensureWorktreeJenkinsConfig(mainRepoRoot, wtPath) {
+  if (!mainRepoRoot || !wtPath || samePath(mainRepoRoot, wtPath)) return false;
+  const src = join(mainRepoRoot, '.jenkins.local.json');
+  const dst = join(wtPath, '.jenkins.local.json');
+  const srcFs = fsPath(src);
+  const dstFs = fsPath(dst);
+  if (!existsSync(srcFs) || pathEntryExists(dstFs)) return false;
+  try {
+    copyFileSync(srcFs, dstFs);
+    ensureExcludeNodeModules(mainRepoRoot, '', ['.jenkins.local.json']);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function syncLocalEnvAndAiConfigs(mainRepoRoot, wtPath) {
   const linkType = process.platform === 'win32' ? 'junction' : 'dir';

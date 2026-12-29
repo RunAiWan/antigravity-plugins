@@ -2479,7 +2479,22 @@ function ensureExcludeNodeModules(mainRepoRoot, modsName = "", extraEntries = []
   }
 }
 var LOCAL_SYMLINK_DIRS = [".agents", ".claude", ".gemini"];
-var LOCAL_COPY_FILES = [".env.local", ".env.development.local", ".mcp.json"];
+var LOCAL_COPY_FILES = [".env.local", ".env.development.local", ".mcp.json", ".jenkins.local.json"];
+function ensureWorktreeJenkinsConfig(mainRepoRoot, wtPath) {
+  if (!mainRepoRoot || !wtPath || samePath(mainRepoRoot, wtPath)) return false;
+  const src = join3(mainRepoRoot, ".jenkins.local.json");
+  const dst = join3(wtPath, ".jenkins.local.json");
+  const srcFs = fsPath(src);
+  const dstFs = fsPath(dst);
+  if (!existsSync4(srcFs) || pathEntryExists(dstFs)) return false;
+  try {
+    copyFileSync(srcFs, dstFs);
+    ensureExcludeNodeModules(mainRepoRoot, "", [".jenkins.local.json"]);
+    return true;
+  } catch {
+    return false;
+  }
+}
 function syncLocalEnvAndAiConfigs(mainRepoRoot, wtPath) {
   const linkType = process.platform === "win32" ? "junction" : "dir";
   const synced = [];
@@ -12100,6 +12115,12 @@ function registerMrRoutes(app2) {
       const targets = Array.isArray(data.targets) ? data.targets.map((t) => String(t).trim()).filter(Boolean) : [];
       if (!targets.length) {
         return { ok: false, error: "请至少选择一个目标分支（如 uat / test）" };
+      }
+      if (data.jenkins) {
+        const mainRoot = curState.mainRepoRoot || inferMainRepoFromWorktreePath(repoRoot);
+        if (mainRoot) {
+          ensureWorktreeJenkinsConfig(mainRoot, repoRoot);
+        }
       }
       const job = spawnMrJob({
         repoRoot,

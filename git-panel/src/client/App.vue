@@ -328,7 +328,7 @@ onUnmounted(() => {
   border-radius: var(--gb-radius-sm);
   background: rgba(208, 48, 80, 0.14);
   border: 1px solid rgba(208, 48, 80, 0.4);
-  color: #fda4af;
+  color: color-mix(in srgb, var(--gb-red) 82%, var(--gb-fg));
   font-size: 12px;
 }
 .mainrepo-body {

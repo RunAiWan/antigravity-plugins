@@ -1643,8 +1643,8 @@ onUnmounted(() => {
 .hist-meta { font-size: 10.5px; color: var(--gb-muted); margin-top: 2px; }
 .hist-item.is-active { border-color: var(--gb-primary); background: var(--gb-tab-active); }
 .hist-stat { margin-left: 4px; }
-.hs-add { color: #34d399; }
-.hs-del { color: #fb7185; }
+.hs-add { color: color-mix(in srgb, var(--gb-green) 80%, var(--gb-fg)); }
+.hs-del { color: color-mix(in srgb, var(--gb-red) 82%, var(--gb-fg)); }
 .mono { font-family: var(--gb-font-mono); }
 
 .cmp-stage {
@@ -1773,10 +1773,10 @@ onUnmounted(() => {
   padding: 1px 10px;
   tab-size: var(--ide-tab-size, 2);
 }
-.diff-hunk { color: #38bdf8; background: rgba(56, 189, 248, 0.1); }
+.diff-hunk { color: color-mix(in srgb, #0284c7 80%, var(--gb-fg)); background: rgba(56, 189, 248, 0.1); }
 .diff-meta { color: var(--gb-muted); }
-.diff-add { color: #86efac; background: rgba(24, 160, 88, 0.18); }
-.diff-del { color: #fda4af; background: rgba(208, 48, 80, 0.18); }
+.diff-add { color: color-mix(in srgb, var(--gb-green) 78%, var(--gb-fg)); background: rgba(24, 160, 88, 0.16); }
+.diff-del { color: color-mix(in srgb, var(--gb-red) 82%, var(--gb-fg)); background: rgba(208, 48, 80, 0.16); }
 .sbs-cell {
   display: flex;
   align-items: stretch;

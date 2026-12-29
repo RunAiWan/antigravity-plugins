@@ -1135,7 +1135,7 @@ function externalUrl(): string {
   justify-content: center;
   border-radius: 6px;
   border: 1px solid var(--gb-border);
-  background: color-mix(in srgb, #000 32%, var(--gb-card));
+  background: color-mix(in srgb, var(--gb-fg) 8%, var(--gb-bg));
   cursor: grab;
   user-select: none;
   touch-action: none;

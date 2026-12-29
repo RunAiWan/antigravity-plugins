@@ -711,8 +711,8 @@ async function handleCommit(pushAfter = false): Promise<void> {
   font-size: 11px;
   color: var(--gb-muted);
 }
-.ai-status.ok { color: #34d399; }
-.ai-status.err { color: #fb7185; }
+.ai-status.ok { color: color-mix(in srgb, var(--gb-green) 80%, var(--gb-fg)); }
+.ai-status.err { color: color-mix(in srgb, var(--gb-red) 82%, var(--gb-fg)); }
 .file-group {
   display: flex;
   flex-direction: column;
@@ -764,11 +764,11 @@ async function handleCommit(pushAfter = false): Promise<void> {
   background: color-mix(in srgb, var(--gb-fg) 10%, transparent);
   color: var(--gb-muted);
 }
-.ext-vue { color: #34d399; background: rgba(52, 211, 153, 0.14); }
-.ext-ts { color: #38bdf8; background: rgba(56, 189, 248, 0.14); }
-.ext-js { color: #facc15; background: rgba(250, 204, 21, 0.14); }
-.ext-css { color: #c084fc; background: rgba(192, 132, 252, 0.14); }
-.ext-json { color: #fb923c; background: rgba(251, 146, 60, 0.14); }
+.ext-vue { color: color-mix(in srgb, var(--gb-green) 78%, var(--gb-fg)); background: rgba(24, 160, 88, 0.14); }
+.ext-ts { color: color-mix(in srgb, #0284c7 80%, var(--gb-fg)); background: rgba(56, 189, 248, 0.14); }
+.ext-js { color: color-mix(in srgb, #d97706 78%, var(--gb-fg)); background: rgba(250, 204, 21, 0.14); }
+.ext-css { color: color-mix(in srgb, var(--gb-purple) 80%, var(--gb-fg)); background: rgba(139, 92, 246, 0.14); }
+.ext-json { color: color-mix(in srgb, #ea580c 80%, var(--gb-fg)); background: rgba(251, 146, 60, 0.14); }
 .file-name {
   flex: 1 1 0;
   min-width: 0;
@@ -795,11 +795,11 @@ async function handleCommit(pushAfter = false): Promise<void> {
   font-size: 11px;
   font-weight: 700;
 }
-.code-tag.is-green { color: #34d399; }
-.code-tag.is-amber { color: #f59e0b; }
+.code-tag.is-green { color: color-mix(in srgb, var(--gb-green) 80%, var(--gb-fg)); }
+.code-tag.is-amber { color: color-mix(in srgb, var(--gb-amber) 78%, var(--gb-fg)); }
 .diff-viewer {
   border-top: 1px solid var(--gb-border);
-  background: color-mix(in srgb, var(--gb-bg) 85%, #000);
+  background: color-mix(in srgb, var(--gb-fg) 4%, var(--gb-bg));
   max-height: 220px;
   overflow: auto;
   font-family: var(--gb-font-mono);
@@ -811,8 +811,8 @@ async function handleCommit(pushAfter = false): Promise<void> {
   padding: 0 8px;
   white-space: pre;
 }
-.diff-hunk { color: #38bdf8; background: rgba(56, 189, 248, 0.1); }
+.diff-hunk { color: color-mix(in srgb, #0284c7 80%, var(--gb-fg)); background: rgba(56, 189, 248, 0.1); }
 .diff-meta { color: var(--gb-muted); }
-.diff-add { color: #86efac; background: rgba(24, 160, 88, 0.18); }
-.diff-del { color: #fda4af; background: rgba(208, 48, 80, 0.18); }
+.diff-add { color: color-mix(in srgb, var(--gb-green) 78%, var(--gb-fg)); background: rgba(24, 160, 88, 0.16); }
+.diff-del { color: color-mix(in srgb, var(--gb-red) 82%, var(--gb-fg)); background: rgba(208, 48, 80, 0.16); }
 </style>

@@ -1,10 +1,9 @@
 import { resolve } from 'node:path';
 import type { SidecarApp } from 'sidecar_sdk';
-import { findMrScriptPath, resolveRepoRoot, runGit } from '../git/core.js';
+import { findMrScriptPath, inferMainRepoFromWorktreePath, resolveRepoRoot, runGit } from '../git/core.js';
 import { getRepoState } from '../git/state.js';
 import { closeGitLabMrsByUrls, dismissJenkinsBuild, getJenkinsBuildsForRepo, mrCheckFetchInFlight, mrJobs, parseJenkinsBuildsFromJob, runSerializedRepoFetch, spawnMrJob, stopJenkinsBuild, stripAnsi } from '../gitlab/index.js';
-import { getConflictFinishEvents } from '../worktree/deps.js';
-import { repairSubmoduleOrigin } from '../worktree/deps.js';
+import { ensureWorktreeJenkinsConfig, getConflictFinishEvents, repairSubmoduleOrigin } from '../worktree/deps.js';
 import { normalizeWsJobKey } from '../ai/index.js';
 
 export function registerMrRoutes(app: SidecarApp): void {
@@ -52,6 +51,13 @@ app.api('/api/create-mr/start', async (data) => {
       : [];
     if (!targets.length) {
       return { ok: false, error: '请至少选择一个目标分支（如 uat / test）' };
+    }
+
+    if (data.jenkins) {
+      const mainRoot = curState.mainRepoRoot || inferMainRepoFromWorktreePath(repoRoot);
+      if (mainRoot) {
+        ensureWorktreeJenkinsConfig(mainRoot, repoRoot);
+      }
     }
 
     const job = spawnMrJob({
