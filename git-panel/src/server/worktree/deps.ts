@@ -210,22 +210,68 @@ export function ensureExcludeNodeModules(mainRepoRoot, modsName = '', extraEntri
 
 export const LOCAL_SYMLINK_DIRS = ['.agents', '.claude', '.gemini'];
 
-export const LOCAL_COPY_FILES = ['.env.local', '.env.development.local', '.mcp.json', '.jenkins.local.json'];
+export const LOCAL_COPY_FILES = ['.env.local', '.env.development.local', '.mcp.json'];
 
-export function ensureWorktreeJenkinsConfig(mainRepoRoot, wtPath) {
-  if (!mainRepoRoot || !wtPath || samePath(mainRepoRoot, wtPath)) return false;
+/**
+ * 为 worktree 临时准备主仓库最新的 .jenkins.local.json（给未合入新 MR 脚本的老分支无感兜底）。
+ * - 每次触发 Jenkins 构建前以主仓库为准同步最新令牌，换令牌永不过期；
+ * - 若原本 worktree 不存在该文件，返回 cleanup() 在构建结束后自动清理临时副本，不留明文残留；
+ * - 若脚本交互期间用户写入了新令牌导致副本内容变化，清理前自动回写主仓库，全分支共享。
+ * - 全程使用 copyFileSync + fsPath，兼容 macOS / Windows（无需管理员软链权限）。
+ */
+export function prepareWorktreeJenkinsConfig(mainRepoRoot, wtPath): (() => void) | null {
+  if (!mainRepoRoot || !wtPath || samePath(mainRepoRoot, wtPath)) return null;
   const src = join(mainRepoRoot, '.jenkins.local.json');
   const dst = join(wtPath, '.jenkins.local.json');
   const srcFs = fsPath(src);
   const dstFs = fsPath(dst);
-  if (!existsSync(srcFs) || pathEntryExists(dstFs)) return false;
+  if (!existsSync(srcFs)) return null;
+
+  let srcBuf: Buffer;
+  try {
+    srcBuf = readFileSync(srcFs);
+  } catch {
+    return null;
+  }
+
+  const existed = pathEntryExists(dstFs);
+  if (existed) {
+    // 若 worktree 原本已有手工拷贝的旧副本且不是软链，主仓库更新时自动刷新避免读到过期令牌
+    try {
+      const dstStat = lstatSync(dstFs);
+      if (dstStat.isFile() && !dstStat.isSymbolicLink()) {
+        const dstBuf = readFileSync(dstFs);
+        const srcStat = statSync(srcFs);
+        if (!dstBuf.equals(srcBuf) && srcStat.mtimeMs >= dstStat.mtimeMs) {
+          copyFileSync(srcFs, dstFs);
+        }
+      }
+    } catch {}
+    return null;
+  }
+
   try {
     copyFileSync(srcFs, dstFs);
     ensureExcludeNodeModules(mainRepoRoot, '', ['.jenkins.local.json']);
-    return true;
   } catch {
-    return false;
+    return null;
   }
+
+  return () => {
+    try {
+      if (!pathEntryExists(dstFs)) return;
+      const dstStat = lstatSync(dstFs);
+      if (!dstStat.isFile() || dstStat.isSymbolicLink()) return;
+      const curBuf = readFileSync(dstFs);
+      if (!curBuf.equals(srcBuf)) {
+        // 构建期间脚本交互更新了令牌，回写主仓库唯一凭据文件
+        try {
+          writeFileSync(srcFs, curBuf);
+        } catch {}
+      }
+      unlinkSync(dstFs);
+    } catch {}
+  };
 }
 
 export function syncLocalEnvAndAiConfigs(mainRepoRoot, wtPath) {

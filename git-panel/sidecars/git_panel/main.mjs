@@ -1240,10 +1240,12 @@ function resolveJenkinsMeta(repoRoot, scriptPath, env) {
   const cleanEnv = String(env || "").trim();
   const scriptRoot = scriptPath ? resolve2(dirname2(scriptPath), "..") : "";
   const mainRepoRoot = repoRoot ? inferMainRepoFromWorktreePath(repoRoot) : "";
+  const homeDir = homedir2();
   const cfgCandidates = [...new Set([
     scriptRoot ? join2(scriptRoot, ".jenkins.local.json") : "",
     repoRoot ? join2(repoRoot, ".jenkins.local.json") : "",
-    mainRepoRoot ? join2(mainRepoRoot, ".jenkins.local.json") : ""
+    mainRepoRoot ? join2(mainRepoRoot, ".jenkins.local.json") : "",
+    homeDir ? join2(homeDir, ".jenkins.local.json") : ""
   ].filter(Boolean))];
   let cfg = null;
   for (const p of cfgCandidates) {
@@ -1444,7 +1446,18 @@ var mrJobs = /* @__PURE__ */ new Map();
 var nextMrJobId = 1;
 var MR_PHASE_TIMEOUT_MS = 18e4;
 var JENKINS_WATCH_TIMEOUT_MS = 3e5;
-function spawnMrJob({ repoRoot, scriptPath, pkg, sourceBranch, targets, autoMerge, toMaster, jenkins, title }) {
+function spawnMrJob({
+  repoRoot,
+  scriptPath,
+  pkg,
+  sourceBranch,
+  targets,
+  autoMerge,
+  toMaster,
+  jenkins,
+  title,
+  onFinish
+}) {
   const scriptArgs = [
     scriptPath,
     "--pkg",
@@ -1494,6 +1507,15 @@ function spawnMrJob({ repoRoot, scriptPath, pkg, sourceBranch, targets, autoMerg
   });
   job.child = child;
   const answeredPrompts = /* @__PURE__ */ new Set();
+  let finishNotified = false;
+  const notifyFinish = () => {
+    if (finishNotified) return;
+    finishNotified = true;
+    try {
+      onFinish?.(jobId);
+    } catch {
+    }
+  };
   const clearPromptState = () => {
     clearTimeout(job.promptTimer);
     job.promptTimer = null;
@@ -1524,6 +1546,7 @@ ${linkLines.join("\n")}` : ""}
         job.code = 0;
         job.finishedAt = Date.now();
         clearPromptState();
+        notifyFinish();
       }, JENKINS_WATCH_TIMEOUT_MS);
     }
   };
@@ -1591,6 +1614,7 @@ ${linkLines.join("\n")}` : ""}
     job.finishedAt = Date.now();
     clearPromptState();
     clearTimeout(job.timer);
+    notifyFinish();
   });
   child.on("close", (code) => {
     if (!job.jenkinsTimedOut) {
@@ -1600,6 +1624,7 @@ ${linkLines.join("\n")}` : ""}
     }
     clearPromptState();
     clearTimeout(job.timer);
+    notifyFinish();
   });
   job.timer = setTimeout(() => {
     if (!job.running) return;
@@ -1608,6 +1633,7 @@ ${linkLines.join("\n")}` : ""}
     job.running = false;
     job.code = -1;
     job.finishedAt = Date.now();
+    notifyFinish();
   }, MR_PHASE_TIMEOUT_MS);
   mrJobs.set(jobId, job);
   if (mrJobs.size > 20) {
@@ -2479,21 +2505,57 @@ function ensureExcludeNodeModules(mainRepoRoot, modsName = "", extraEntries = []
   }
 }
 var LOCAL_SYMLINK_DIRS = [".agents", ".claude", ".gemini"];
-var LOCAL_COPY_FILES = [".env.local", ".env.development.local", ".mcp.json", ".jenkins.local.json"];
-function ensureWorktreeJenkinsConfig(mainRepoRoot, wtPath) {
-  if (!mainRepoRoot || !wtPath || samePath(mainRepoRoot, wtPath)) return false;
+var LOCAL_COPY_FILES = [".env.local", ".env.development.local", ".mcp.json"];
+function prepareWorktreeJenkinsConfig(mainRepoRoot, wtPath) {
+  if (!mainRepoRoot || !wtPath || samePath(mainRepoRoot, wtPath)) return null;
   const src = join3(mainRepoRoot, ".jenkins.local.json");
   const dst = join3(wtPath, ".jenkins.local.json");
   const srcFs = fsPath(src);
   const dstFs = fsPath(dst);
-  if (!existsSync4(srcFs) || pathEntryExists(dstFs)) return false;
+  if (!existsSync4(srcFs)) return null;
+  let srcBuf;
+  try {
+    srcBuf = readFileSync3(srcFs);
+  } catch {
+    return null;
+  }
+  const existed = pathEntryExists(dstFs);
+  if (existed) {
+    try {
+      const dstStat = lstatSync(dstFs);
+      if (dstStat.isFile() && !dstStat.isSymbolicLink()) {
+        const dstBuf = readFileSync3(dstFs);
+        const srcStat = statSync2(srcFs);
+        if (!dstBuf.equals(srcBuf) && srcStat.mtimeMs >= dstStat.mtimeMs) {
+          copyFileSync(srcFs, dstFs);
+        }
+      }
+    } catch {
+    }
+    return null;
+  }
   try {
     copyFileSync(srcFs, dstFs);
     ensureExcludeNodeModules(mainRepoRoot, "", [".jenkins.local.json"]);
-    return true;
   } catch {
-    return false;
+    return null;
   }
+  return () => {
+    try {
+      if (!pathEntryExists(dstFs)) return;
+      const dstStat = lstatSync(dstFs);
+      if (!dstStat.isFile() || dstStat.isSymbolicLink()) return;
+      const curBuf = readFileSync3(dstFs);
+      if (!curBuf.equals(srcBuf)) {
+        try {
+          writeFileSync2(srcFs, curBuf);
+        } catch {
+        }
+      }
+      unlinkSync2(dstFs);
+    } catch {
+    }
+  };
 }
 function syncLocalEnvAndAiConfigs(mainRepoRoot, wtPath) {
   const linkType = process.platform === "win32" ? "junction" : "dir";
@@ -12116,23 +12178,36 @@ function registerMrRoutes(app2) {
       if (!targets.length) {
         return { ok: false, error: "请至少选择一个目标分支（如 uat / test）" };
       }
+      let cleanupJenkins = null;
       if (data.jenkins) {
         const mainRoot = curState.mainRepoRoot || inferMainRepoFromWorktreePath(repoRoot);
         if (mainRoot) {
-          ensureWorktreeJenkinsConfig(mainRoot, repoRoot);
+          cleanupJenkins = prepareWorktreeJenkinsConfig(mainRoot, repoRoot);
         }
       }
-      const job = spawnMrJob({
-        repoRoot,
-        scriptPath,
-        pkg,
-        sourceBranch,
-        targets,
-        autoMerge: data.autoMerge !== false,
-        toMaster: Boolean(data.toMaster),
-        jenkins: Boolean(data.jenkins),
-        title: String(data.title || "").trim()
-      });
+      let job;
+      try {
+        job = spawnMrJob({
+          repoRoot,
+          scriptPath,
+          pkg,
+          sourceBranch,
+          targets,
+          autoMerge: data.autoMerge !== false,
+          toMaster: Boolean(data.toMaster),
+          jenkins: Boolean(data.jenkins),
+          title: String(data.title || "").trim(),
+          onFinish: cleanupJenkins ? (finishedJobId) => {
+            const hasOtherActive = Array.from(mrJobs.values()).some(
+              (j) => j.id !== finishedJobId && j.running && samePath(j.repoRoot, repoRoot)
+            );
+            if (!hasOtherActive) cleanupJenkins?.();
+          } : void 0
+        });
+      } catch (spawnErr) {
+        cleanupJenkins?.();
+        throw spawnErr;
+      }
       return { ok: true, jobId: job.id };
     } catch (err) {
       return { ok: false, error: err.message };

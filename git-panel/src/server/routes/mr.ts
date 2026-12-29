@@ -3,7 +3,8 @@ import type { SidecarApp } from 'sidecar_sdk';
 import { findMrScriptPath, inferMainRepoFromWorktreePath, resolveRepoRoot, runGit } from '../git/core.js';
 import { getRepoState } from '../git/state.js';
 import { closeGitLabMrsByUrls, dismissJenkinsBuild, getJenkinsBuildsForRepo, mrCheckFetchInFlight, mrJobs, parseJenkinsBuildsFromJob, runSerializedRepoFetch, spawnMrJob, stopJenkinsBuild, stripAnsi } from '../gitlab/index.js';
-import { ensureWorktreeJenkinsConfig, getConflictFinishEvents, repairSubmoduleOrigin } from '../worktree/deps.js';
+import { samePath } from '../platform/runtime.js';
+import { getConflictFinishEvents, prepareWorktreeJenkinsConfig, repairSubmoduleOrigin } from '../worktree/deps.js';
 import { normalizeWsJobKey } from '../ai/index.js';
 
 export function registerMrRoutes(app: SidecarApp): void {
@@ -53,24 +54,39 @@ app.api('/api/create-mr/start', async (data) => {
       return { ok: false, error: '请至少选择一个目标分支（如 uat / test）' };
     }
 
+    let cleanupJenkins: (() => void) | null = null;
     if (data.jenkins) {
       const mainRoot = curState.mainRepoRoot || inferMainRepoFromWorktreePath(repoRoot);
       if (mainRoot) {
-        ensureWorktreeJenkinsConfig(mainRoot, repoRoot);
+        cleanupJenkins = prepareWorktreeJenkinsConfig(mainRoot, repoRoot);
       }
     }
 
-    const job = spawnMrJob({
-      repoRoot,
-      scriptPath,
-      pkg,
-      sourceBranch,
-      targets,
-      autoMerge: data.autoMerge !== false,
-      toMaster: Boolean(data.toMaster),
-      jenkins: Boolean(data.jenkins),
-      title: String(data.title || '').trim(),
-    });
+    let job;
+    try {
+      job = spawnMrJob({
+        repoRoot,
+        scriptPath,
+        pkg,
+        sourceBranch,
+        targets,
+        autoMerge: data.autoMerge !== false,
+        toMaster: Boolean(data.toMaster),
+        jenkins: Boolean(data.jenkins),
+        title: String(data.title || '').trim(),
+        onFinish: cleanupJenkins
+          ? (finishedJobId) => {
+              const hasOtherActive = Array.from(mrJobs.values()).some(
+                (j) => j.id !== finishedJobId && j.running && samePath(j.repoRoot, repoRoot)
+              );
+              if (!hasOtherActive) cleanupJenkins?.();
+            }
+          : undefined,
+      });
+    } catch (spawnErr) {
+      cleanupJenkins?.();
+      throw spawnErr;
+    }
     return { ok: true, jobId: job.id };
   } catch (err) {
     return { ok: false, error: err.message };

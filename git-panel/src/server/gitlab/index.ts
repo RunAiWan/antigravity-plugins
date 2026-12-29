@@ -1016,10 +1016,12 @@ function resolveJenkinsMeta(
   const cleanEnv = String(env || '').trim();
   const scriptRoot = scriptPath ? resolve(dirname(scriptPath), '..') : '';
   const mainRepoRoot = repoRoot ? inferMainRepoFromWorktreePath(repoRoot) : '';
+  const homeDir = homedir();
   const cfgCandidates = [...new Set([
     scriptRoot ? join(scriptRoot, '.jenkins.local.json') : '',
     repoRoot ? join(repoRoot, '.jenkins.local.json') : '',
     mainRepoRoot ? join(mainRepoRoot, '.jenkins.local.json') : '',
+    homeDir ? join(homeDir, '.jenkins.local.json') : '',
   ].filter(Boolean))];
 
   let cfg: { host?: string; username?: string; token?: string; apiToken?: string; jobMap?: Record<string, string> } | null = null;
@@ -1251,7 +1253,29 @@ export let nextMrJobId = 1;
 const MR_PHASE_TIMEOUT_MS = 180000;
 const JENKINS_WATCH_TIMEOUT_MS = 300000; // 5 分钟，超时后提示前往 Jenkins 页面查看进度，不报错
 
-export function spawnMrJob({ repoRoot, scriptPath, pkg, sourceBranch, targets, autoMerge, toMaster, jenkins, title }) {
+export function spawnMrJob({
+  repoRoot,
+  scriptPath,
+  pkg,
+  sourceBranch,
+  targets,
+  autoMerge,
+  toMaster,
+  jenkins,
+  title,
+  onFinish,
+}: {
+  repoRoot: string;
+  scriptPath: string;
+  pkg: string;
+  sourceBranch: string;
+  targets: string[];
+  autoMerge?: boolean;
+  toMaster?: boolean;
+  jenkins?: boolean;
+  title?: string;
+  onFinish?: (jobId: string) => void;
+}) {
   const scriptArgs = [
     scriptPath,
     '--pkg', pkg,
@@ -1307,6 +1331,14 @@ export function spawnMrJob({ repoRoot, scriptPath, pkg, sourceBranch, targets, a
   job.child = child;
 
   const answeredPrompts = new Set();
+  let finishNotified = false;
+  const notifyFinish = () => {
+    if (finishNotified) return;
+    finishNotified = true;
+    try {
+      onFinish?.(jobId);
+    } catch {}
+  };
   const clearPromptState = () => {
     clearTimeout(job.promptTimer);
     job.promptTimer = null;
@@ -1337,6 +1369,7 @@ export function spawnMrJob({ repoRoot, scriptPath, pkg, sourceBranch, targets, a
         job.code = 0;
         job.finishedAt = Date.now();
         clearPromptState();
+        notifyFinish();
       }, JENKINS_WATCH_TIMEOUT_MS);
     }
   };
@@ -1397,6 +1430,7 @@ export function spawnMrJob({ repoRoot, scriptPath, pkg, sourceBranch, targets, a
     job.finishedAt = Date.now();
     clearPromptState();
     clearTimeout(job.timer);
+    notifyFinish();
   });
   child.on('close', (code) => {
     if (!job.jenkinsTimedOut) {
@@ -1406,6 +1440,7 @@ export function spawnMrJob({ repoRoot, scriptPath, pkg, sourceBranch, targets, a
     }
     clearPromptState();
     clearTimeout(job.timer);
+    notifyFinish();
   });
 
   job.timer = setTimeout(() => {
@@ -1415,6 +1450,7 @@ export function spawnMrJob({ repoRoot, scriptPath, pkg, sourceBranch, targets, a
     job.running = false;
     job.code = -1;
     job.finishedAt = Date.now();
+    notifyFinish();
   }, MR_PHASE_TIMEOUT_MS);
 
   mrJobs.set(jobId, job);
