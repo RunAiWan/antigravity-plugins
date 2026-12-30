@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSy
 import { basename, dirname, join } from 'node:path';
 import type { SidecarApp } from 'sidecar_sdk';
 import { NO_HOOKS_ARGS, detectMrModsName, fastForwardLocalBranch, fetchRemoteBranch, fileHasConflictMarkers, getSubmodulePaths, getWorktreesBasic, inferMainRepoFromWorktreePath, readHeadAndGitDir, resolveRepoRoot, runGit, stageAllExcludingSubmodules, worktreeOtherCache } from '../git/core.js';
-import { activeConflictFinishes, activeDepsClones, activeWorktreeCreates, cleanupConflictWorktreeAfterMerge, cloneSingleNodeModules, detectMainBaseRef, discoverNodeModulesRelDirs, ensureExcludeNodeModules, evictDirInBackground, initWorktreeSubmodules, linkSharedNodeModules, pathEntryExists, pruneStaleWorktreeRegistration, readWorktreeConflictMeta, removeWorktreeFast, renameWithRetry, resolveAutoWorktreePath, resolveNodeModulesPath, resolveWorktreeGitDir, sanitizeSlug, setConflictFinishEvent, stageCloneNodeModules, syncLocalEnvAndAiConfigs, writeWorktreeConflictMeta, wtPathKey } from '../worktree/deps.js';
+import { activeConflictFinishes, activeDepsClones, activeWorktreeCreates, cleanupConflictWorktreeAfterMerge, cloneSingleNodeModules, deleteWorktreeNote, detectMainBaseRef, discoverNodeModulesRelDirs, ensureExcludeNodeModules, evictDirInBackground, initWorktreeSubmodules, linkSharedNodeModules, pathEntryExists, pruneStaleWorktreeRegistration, readWorktreeConflictMeta, removeWorktreeFast, renameWithRetry, resolveAutoWorktreePath, resolveNodeModulesPath, resolveWorktreeGitDir, sanitizeSlug, setConflictFinishEvent, setWorktreeNote, stageCloneNodeModules, syncLocalEnvAndAiConfigs, writeWorktreeConflictMeta, wtPathKey } from '../worktree/deps.js';
 import { PROTECTED_REMOTE_BRANCHES, formatPushError, pushConflictWorktreeWithMrFallback } from '../gitlab/index.js';
 import { buildDevCollabFixBugPrompt, computeZentaoBindingsForRepo, readTaskSourceConfig, resolveZentaoPromptForBranch, saveBranchZentaoBinding, saveBranchZentaoBindings, startDevCollabItem } from '../zentao/index.js';
 import { deleteWorkspaceProjectAndConversations, ensureConversationForWorkspace, invalidateWorkspaceSessionCache, pruneOrphanWorktreeProjects } from '../worktree/session.js';
@@ -474,6 +474,7 @@ app.api('/api/worktree/remove', async (data) => {
       }
       // 仅在确认允许移除后再极速移出目录 + prune + 后台清理（避免被 dirty 拦截时误删）
       const rmRes = await removeWorktreeFast(mainRepoRoot, wtPath, modsName, subPaths, force);
+      if (rmRes) deleteWorktreeNote(wtPath);
       if (rmRes?.partialDirLocked) {
         lockedTip = '（目录被占用，关终端后可清理）';
       }
@@ -614,6 +615,7 @@ app.api('/api/worktree/clean-merged', async (data) => {
 
         try {
           await removeWorktreeFast(mainRepoRoot, wt.path, modsName, subPaths, true);
+          deleteWorktreeNote(wt.path);
         } catch {
           continue;
         }
@@ -1278,6 +1280,25 @@ app.api('/api/worktree/conflict-finish', async (data) => {
     if (lockKey) {
       activeConflictFinishes.delete(lockKey);
     }
+  }
+}, 'POST');
+
+app.api('/api/worktree/note', async (data) => {
+  try {
+    const wtPath = uriToPath(String(data.worktreePath || ''));
+    if (!wtPath) return { ok: false, error: '缺少工作树路径' };
+    const saved = setWorktreeNote(wtPath, String(data.note ?? ''));
+    if (!saved.ok) return { ok: false, error: '保存备注失败' };
+    const repoRoot = await resolveRepoRoot(data.workspace || wtPath);
+    const state = await getRepoState(repoRoot, '', { reuseOtherCache: true });
+    return {
+      ok: true,
+      note: saved.note,
+      message: saved.note ? '已保存工作树备注' : '已清空工作树备注',
+      state,
+    };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || '保存备注失败' };
   }
 }, 'POST');
 }

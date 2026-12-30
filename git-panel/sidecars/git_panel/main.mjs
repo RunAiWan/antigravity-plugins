@@ -391,6 +391,7 @@ import { basename as basename4, dirname as dirname5, isAbsolute as isAbsolute3, 
 // src/server/worktree/deps.ts
 import { execFile as execFile3 } from "node:child_process";
 import { constants as fsConstants, copyFileSync, cpSync, existsSync as existsSync4, lstatSync, mkdirSync as mkdirSync2, promises as fsp, readdirSync, readFileSync as readFileSync3, rmdirSync, statSync as statSync2, symlinkSync, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { homedir as homedir3 } from "node:os";
 import { basename as basename3, dirname as dirname4, isAbsolute as isAbsolute2, join as join3, relative, resolve as resolve4 } from "node:path";
 import { pathToFileURL as pathToFileURL2 } from "node:url";
 
@@ -3191,6 +3192,35 @@ async function writeWorktreeConflictMeta(wtPath, meta) {
   } catch {
   }
 }
+var WORKTREE_NOTES_FILE = join3(homedir3(), ".gemini", "git-branches-worktree-notes.json");
+function readWorktreeNotesMap() {
+  const data = readJsonSafe(WORKTREE_NOTES_FILE);
+  const notes = data && typeof data === "object" && data.notes && typeof data.notes === "object" ? data.notes : {};
+  return notes;
+}
+function setWorktreeNote(wtPath, note) {
+  const key = wtPathKey(wtPath);
+  if (!key) return { ok: false, note: "" };
+  const cleaned = String(note || "").replace(/\r?\n/g, " ").trim().slice(0, 200);
+  const raw = readJsonSafe(WORKTREE_NOTES_FILE, { bypassCache: true });
+  const notes = raw && typeof raw === "object" && raw.notes && typeof raw.notes === "object" ? { ...raw.notes } : {};
+  if (cleaned) {
+    notes[key] = cleaned;
+  } else {
+    delete notes[key];
+  }
+  const ok = writeJsonFileSafe(WORKTREE_NOTES_FILE, { notes });
+  return { ok, note: cleaned };
+}
+function deleteWorktreeNote(wtPath) {
+  const key = wtPathKey(wtPath);
+  if (!key) return;
+  const raw = readJsonSafe(WORKTREE_NOTES_FILE, { bypassCache: true });
+  if (!raw || typeof raw !== "object" || !raw.notes || !(key in raw.notes)) return;
+  const notes = { ...raw.notes };
+  delete notes[key];
+  writeJsonFileSafe(WORKTREE_NOTES_FILE, { notes });
+}
 async function detectMainBaseRef(mainRoot) {
   for (const ref of ["refs/remotes/origin/master", "refs/remotes/origin/main", "refs/heads/master", "refs/heads/main"]) {
     const ok = await runGit(mainRoot, ["show-ref", "--verify", "--quiet", ref]).then(() => true).catch(() => false);
@@ -4239,10 +4269,10 @@ async function stageAllExcludingSubmodules(repoRoot) {
 import { randomUUID as randomUUID2 } from "node:crypto";
 import { existsSync as existsSync6, readdirSync as readdirSync3, readFileSync as readFileSync5 } from "node:fs";
 import { join as join5, resolve as resolve6 } from "node:path";
-import { homedir as homedir3 } from "node:os";
-var ZENTAO_BINDINGS_FILE = join5(homedir3(), ".gemini", "git-branches-zentao.json");
-var TASK_SOURCE_FILE = join5(homedir3(), ".gemini", "git-branches-task-source.json");
-var ANTIGRAVITY_MCP_CONFIG_FILE = join5(homedir3(), ".gemini", "config", "mcp_config.json");
+import { homedir as homedir4 } from "node:os";
+var ZENTAO_BINDINGS_FILE = join5(homedir4(), ".gemini", "git-branches-zentao.json");
+var TASK_SOURCE_FILE = join5(homedir4(), ".gemini", "git-branches-task-source.json");
+var ANTIGRAVITY_MCP_CONFIG_FILE = join5(homedir4(), ".gemini", "config", "mcp_config.json");
 var DEVCOLLAB_MCP_SERVER_KEY = "devcollab";
 function normalizeDevCollabMcpUrl(baseUrl) {
   const clean = String(baseUrl || "").trim().replace(/\/+$/, "");
@@ -5055,7 +5085,7 @@ function detectDefectFixSkillName(worktreePath = "") {
       join5(cleanWs, ".claude", "skills")
     );
   }
-  dirs.push(join5(homedir3(), ".gemini", "config", "skills"));
+  dirs.push(join5(homedir4(), ".gemini", "config", "skills"));
   const candidates = [];
   const seen = /* @__PURE__ */ new Set();
   for (const dir of dirs) {
@@ -5368,7 +5398,7 @@ async function fetchDevCollabPaged(dcCfg, basePath, { maxPages = 5, timeoutMs = 
 async function detectLocalUserHints() {
   const hints = [];
   try {
-    const gitName = await runGit(homedir3(), ["config", "--global", "user.name"], 1500).catch(() => null);
+    const gitName = await runGit(homedir4(), ["config", "--global", "user.name"], 1500).catch(() => null);
     if (gitName?.ok && gitName.stdout.trim()) hints.push(gitName.stdout.trim());
   } catch {
   }
@@ -7336,6 +7366,7 @@ async function getWorktreesState(repoRoot, opts = {}) {
   const remoteShortSet = opts.remoteShortSet instanceof Set ? opts.remoteShortSet : null;
   const isSilentPoll = Boolean(opts.isSilentPoll);
   const activeNorm = resolve7(repoRoot);
+  const notesMap = readWorktreeNotesMap();
   const results = await Promise.all(
     rawList.map(async (wt) => {
       const exists = existsSync7(wt.path);
@@ -7456,6 +7487,7 @@ async function getWorktreesState(repoRoot, opts = {}) {
         hasRemote,
         conflictTarget,
         remoteTempBranch,
+        note: notesMap[wtKey] || "",
         ...statusInfo
       };
     })
@@ -7520,7 +7552,7 @@ async function getRepoState(workspaceInput, prevEtag = "", opts = {}) {
     hash.update("\0").update(sub.rawStatus);
   }
   for (const wt of worktrees) {
-    hash.update("\0").update(`${wt.path}|${wt.branch}|${wt.shortHash}|${wt.changesCount}|${wt.conflictsCount}|${wt.unpushedCount}|${wt.isMergedToMain ? 1 : 0}|${wt.isMerging ? 1 : 0}|${wt.hasNodeModules ? 1 : 0}|${wt.nodeModulesMode || ""}|${wt.depsCloning ? 1 : 0}|${wt.prunable ? 1 : 0}|${wt.conflictTarget?.targetEnv || ""}`);
+    hash.update("\0").update(`${wt.path}|${wt.branch}|${wt.shortHash}|${wt.changesCount}|${wt.conflictsCount}|${wt.unpushedCount}|${wt.isMergedToMain ? 1 : 0}|${wt.isMerging ? 1 : 0}|${wt.hasNodeModules ? 1 : 0}|${wt.nodeModulesMode || ""}|${wt.depsCloning ? 1 : 0}|${wt.prunable ? 1 : 0}|${wt.conflictTarget?.targetEnv || ""}|${wt.note || ""}`);
   }
   const mainRepoRoot = worktrees[0]?.path || repoRoot;
   const taskSource = getTaskSourceSummary();
@@ -7612,7 +7644,7 @@ import { randomUUID as randomUUID3 } from "node:crypto";
 import net from "node:net";
 import { existsSync as existsSync8, readFileSync as readFileSync7, statSync as statSync4 } from "node:fs";
 import { join as join7, resolve as resolve8, sep as sep3, toNamespacedPath as toNamespacedPath2 } from "node:path";
-import { homedir as homedir4 } from "node:os";
+import { homedir as homedir5 } from "node:os";
 function parseFirstChangedLineFromDiff(diffText) {
   const m = String(diffText || "").match(/^@@\s+-\d+(?:,\d+)?\s+\+(\d+)(?:,(\d+))?\s+@@/m);
   if (!m) return 1;
@@ -7809,19 +7841,19 @@ function parseNumstatNewPath(rawPath) {
 }
 function resolveAntigravityPortFile() {
   if (process.platform === "win32") {
-    const appData = process.env.APPDATA || join7(homedir4(), "AppData", "Roaming");
+    const appData = process.env.APPDATA || join7(homedir5(), "AppData", "Roaming");
     const roamingPath = join7(appData, "Antigravity", "DevToolsActivePort");
     if (existsSync8(roamingPath)) return roamingPath;
-    const localAppData = process.env.LOCALAPPDATA || join7(homedir4(), "AppData", "Local");
+    const localAppData = process.env.LOCALAPPDATA || join7(homedir5(), "AppData", "Local");
     const localPath = join7(localAppData, "Antigravity", "DevToolsActivePort");
     if (existsSync8(localPath)) return localPath;
     return roamingPath;
   }
   if (process.platform === "linux") {
-    const cfg = process.env.XDG_CONFIG_HOME || join7(homedir4(), ".config");
+    const cfg = process.env.XDG_CONFIG_HOME || join7(homedir5(), ".config");
     return join7(cfg, "Antigravity", "DevToolsActivePort");
   }
-  return join7(homedir4(), "Library", "Application Support", "Antigravity", "DevToolsActivePort");
+  return join7(homedir5(), "Library", "Application Support", "Antigravity", "DevToolsActivePort");
 }
 function connectCdpWs(wsUrl, timeoutMs = 1800) {
   const u = new URL(wsUrl);
@@ -8167,10 +8199,10 @@ function set_cachedCompareCdpWsUrl(v) {
 import { execFile as execFile5, spawn as spawn3 } from "node:child_process";
 import { existsSync as existsSync9, readFileSync as readFileSync8, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname as dirname6, isAbsolute as isAbsolute4, join as join8, relative as relative2, resolve as resolve9 } from "node:path";
-import { homedir as homedir5 } from "node:os";
+import { homedir as homedir6 } from "node:os";
 function detectInstalledIdes() {
   if (process.platform === "darwin") {
-    const appRoots = ["/Applications", join8(homedir5(), "Applications")];
+    const appRoots = ["/Applications", join8(homedir6(), "Applications")];
     const candidates2 = [
       { id: "antigravity-ide", name: "Antigravity IDE", apps: ["Antigravity IDE.app"], cli: "Contents/Resources/app/bin/antigravity-ide" },
       { id: "antigravity-code", name: "Antigravity Code", apps: ["Antigravity Code.app"], cli: "Contents/Resources/app/bin/antigravity-ide" },
@@ -8210,7 +8242,7 @@ function detectInstalledIdes() {
     }
     return found2;
   }
-  const localPrograms = process.platform === "win32" ? join8(process.env.LOCALAPPDATA || join8(homedir5(), "AppData", "Local"), "Programs") : "";
+  const localPrograms = process.platform === "win32" ? join8(process.env.LOCALAPPDATA || join8(homedir6(), "AppData", "Local"), "Programs") : "";
   const candidates = [
     { id: "antigravity", name: "Antigravity", bins: ["antigravity", "agy"], winPaths: ["Antigravity/Antigravity.exe"] },
     { id: "cursor", name: "Cursor", bins: ["cursor"], winPaths: ["cursor/Cursor.exe"] },
@@ -8276,7 +8308,7 @@ function openFileInIde(workspacePath, relFile, line = 0, ideId = "") {
     };
     if (process.platform === "darwin") {
       const cleanEnv = {
-        HOME: homedir5(),
+        HOME: homedir6(),
         PATH: "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin",
         USER: process.env.USER || "",
         LOGNAME: process.env.LOGNAME || process.env.USER || "",
@@ -8348,7 +8380,7 @@ function openWorktreeTarget(worktreePath, target = "finder", ideId = "") {
       if (process.platform === "darwin") {
         const openArgs = chosen.cliPath ? ["-n", "-a", chosen.path, "--args", "-n", absPath] : ["-a", chosen.path, absPath];
         const cleanEnv = {
-          HOME: homedir5(),
+          HOME: homedir6(),
           PATH: "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin",
           USER: process.env.USER || "",
           LOGNAME: process.env.LOGNAME || process.env.USER || "",
@@ -8474,7 +8506,7 @@ function readIdeEditorSettings() {
 }
 var ideWorktreeSettingEnsured = false;
 function getIdeUserSettingsPaths() {
-  const home = homedir5();
+  const home = homedir6();
   const appNames = ["Antigravity", "Code", "Code - Insiders", "Cursor"];
   if (process.platform === "darwin") {
     const base = join8(home, "Library", "Application Support");
@@ -9686,9 +9718,9 @@ import { basename as basename7, dirname as dirname8, isAbsolute as isAbsolute5, 
 import { spawn as spawn4 } from "node:child_process";
 import { existsSync as existsSync12, mkdirSync as mkdirSync3, readFileSync as readFileSync11, statSync as statSync6, writeFileSync as writeFileSync5 } from "node:fs";
 import { dirname as dirname7, join as join10, resolve as resolve11 } from "node:path";
-import { homedir as homedir6 } from "node:os";
+import { homedir as homedir7 } from "node:os";
 var lastWorkingModel = "";
-var AI_PREF_FILE = join10(homedir6(), ".gemini", "git-branches-ai.json");
+var AI_PREF_FILE = join10(homedir7(), ".gemini", "git-branches-ai.json");
 function formatShortModelName(model) {
   return String(model || "").replace(/^[^/\s]+--/, "").replace(/\[1m\]$/, "").trim();
 }
@@ -9777,7 +9809,7 @@ function loadCandidateModelItems(modeOverride = "") {
     return items;
   }
   try {
-    const settingsPath = join10(homedir6(), ".claude", "settings.json");
+    const settingsPath = join10(homedir7(), ".claude", "settings.json");
     if (existsSync12(settingsPath)) {
       const cfg = JSON.parse(readFileSync11(settingsPath, "utf-8"));
       const opts = Array.isArray(cfg?.modelPicker?.options) ? cfg.modelPicker.options : [];
@@ -11437,6 +11469,7 @@ function registerWorktreeRoutes(app2) {
           }
         }
         const rmRes = await removeWorktreeFast(mainRepoRoot, wtPath, modsName, subPaths, force);
+        if (rmRes) deleteWorktreeNote(wtPath);
         if (rmRes?.partialDirLocked) {
           lockedTip = "（目录被占用，关终端后可清理）";
         }
@@ -11547,6 +11580,7 @@ function registerWorktreeRoutes(app2) {
           if (subDirty.some(Boolean)) continue;
           try {
             await removeWorktreeFast(mainRepoRoot, wt.path, modsName, subPaths, true);
+            deleteWorktreeNote(wt.path);
           } catch {
             continue;
           }
@@ -12157,6 +12191,24 @@ function registerWorktreeRoutes(app2) {
       }
     }
   }, "POST");
+  app2.api("/api/worktree/note", async (data) => {
+    try {
+      const wtPath = uriToPath(String(data.worktreePath || ""));
+      if (!wtPath) return { ok: false, error: "缺少工作树路径" };
+      const saved = setWorktreeNote(wtPath, String(data.note ?? ""));
+      if (!saved.ok) return { ok: false, error: "保存备注失败" };
+      const repoRoot = await resolveRepoRoot(data.workspace || wtPath);
+      const state = await getRepoState(repoRoot, "", { reuseOtherCache: true });
+      return {
+        ok: true,
+        note: saved.note,
+        message: saved.note ? "已保存工作树备注" : "已清空工作树备注",
+        state
+      };
+    } catch (err) {
+      return { ok: false, error: err?.message || "保存备注失败" };
+    }
+  }, "POST");
 }
 
 // src/server/routes/mr.ts
@@ -12414,7 +12466,7 @@ function registerMrRoutes(app2) {
 
 // src/server/routes/ai.ts
 import { join as join13 } from "node:path";
-import { homedir as homedir7 } from "node:os";
+import { homedir as homedir8 } from "node:os";
 function registerAiRoutes(app2) {
   app2.api("/api/ai/models", async () => {
     const models = loadCandidateModelItems();
@@ -12543,7 +12595,7 @@ function registerAiRoutes(app2) {
         return { ok: false, error: "未检测到可用 AI 模型配置（~/.claude/settings.json）" };
       }
     }
-    let cwd = homedir7();
+    let cwd = homedir8();
     try {
       if (data?.workspace) cwd = await resolveRepoRoot(data.workspace);
     } catch {
@@ -13216,7 +13268,7 @@ function registerZentaoRoutes(app2) {
 import { execFile as execFile6 } from "node:child_process";
 import { cpSync as cpSync2, existsSync as existsSync15, mkdirSync as mkdirSync5, readFileSync as readFileSync15, rmSync, writeFileSync as writeFileSync7 } from "node:fs";
 import { dirname as dirname10, join as join15 } from "node:path";
-import { homedir as homedir8 } from "node:os";
+import { homedir as homedir9 } from "node:os";
 
 // src/server/updater/index.ts
 import { readFileSync as readFileSync14 } from "node:fs";
@@ -13330,7 +13382,7 @@ function registerUpdaterRoutes(app2) {
     if (!force && get_updateCheckMemCache() && now - get_updateCheckMemCache().at < UPDATE_CACHE_TTL_MS) {
       return { ...get_updateCheckMemCache().data, localVersion, hasUpdate: compareSemver(get_updateCheckMemCache().data.remoteVersion, localVersion) > 0 };
     }
-    const cachePath = join15(homedir8(), ".gemini", "antigravity", "cache", `antigravity-plugins-update-${manifest.name}.json`);
+    const cachePath = join15(homedir9(), ".gemini", "antigravity", "cache", `antigravity-plugins-update-${manifest.name}.json`);
     if (!force && existsSync15(cachePath)) {
       try {
         const cached = JSON.parse(readFileSync15(cachePath, "utf8"));
@@ -13380,7 +13432,7 @@ function registerUpdaterRoutes(app2) {
     }
     const pluginDirName = manifest.name;
     const sidecarSubDir = pluginDirName.replace(/-/g, "_");
-    const repoDir = join15(homedir8(), ".antigravity-plugins");
+    const repoDir = join15(homedir9(), ".antigravity-plugins");
     const winCmd = "irm https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/install.ps1 | iex";
     const unixCmd = "curl -fsSL https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/install.sh | sh";
     const fallbackCmd = process.platform === "win32" ? winCmd : unixCmd;
@@ -13401,7 +13453,7 @@ function registerUpdaterRoutes(app2) {
         }
         await runGitUpdate(["clone", "--depth", "1", "https://github.com/RunAiWan/antigravity-plugins.git", repoDir], 45e3);
       }
-      const destRoot = join15(homedir8(), ".gemini", "config", "plugins");
+      const destRoot = join15(homedir9(), ".gemini", "config", "plugins");
       const src = join15(repoDir, pluginDirName);
       const dest = join15(destRoot, pluginDirName);
       const mainMjsPath = join15(dest, "sidecars", sidecarSubDir, "main.mjs");
@@ -13424,7 +13476,7 @@ function registerUpdaterRoutes(app2) {
         oldMainBuf && !newMainBuf || !oldMainBuf && newMainBuf || oldMainBuf && newMainBuf && Buffer.compare(oldMainBuf, newMainBuf) !== 0
       );
       set_updateCheckMemCache(null);
-      const cachePath = join15(homedir8(), ".gemini", "antigravity", "cache", `antigravity-plugins-update-${manifest.name}.json`);
+      const cachePath = join15(homedir9(), ".gemini", "antigravity", "cache", `antigravity-plugins-update-${manifest.name}.json`);
       try {
         rmSync(cachePath, { force: true });
       } catch {
@@ -13475,11 +13527,11 @@ import {
   unlinkSync as unlinkSync3,
   writeFileSync as writeFileSync8
 } from "node:fs";
-import { homedir as homedir9 } from "node:os";
+import { homedir as homedir10 } from "node:os";
 import { basename as basename9, delimiter as delimiter2, isAbsolute as isAbsolute6, join as join16, relative as relative3, resolve as resolve13 } from "node:path";
 import tls from "node:tls";
-var GHOSTTY_REGISTRY_FILE = join16(homedir9(), ".gemini", "ghostty-terminal-sessions.json");
-var PANEL_SERVICES_DIR = join16(homedir9(), ".gemini", "git-panel-services");
+var GHOSTTY_REGISTRY_FILE = join16(homedir10(), ".gemini", "ghostty-terminal-sessions.json");
+var PANEL_SERVICES_DIR = join16(homedir10(), ".gemini", "git-panel-services");
 var PANEL_REGISTRY_FILE = join16(PANEL_SERVICES_DIR, "registry.json");
 var HOST_WATCHDOG_SCRIPT_FILE = join16(PANEL_SERVICES_DIR, "host-watchdog.cjs");
 var MAX_INCREMENTAL_LOG_READ_BYTES = 128 * 1024;
@@ -15153,7 +15205,7 @@ async function stopAllRunningServices(activeWorkspace = "", filterRootPids) {
 }
 function resolveUserNodeBins() {
   if (process.platform === "win32") return [];
-  const home = homedir9();
+  const home = homedir10();
   const bins = [];
   const nvmDir = process.env.NVM_DIR || join16(home, ".nvm");
   const versionsDir = join16(nvmDir, "versions", "node");

@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process';
 import { constants as fsConstants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, promises as fsp, readdirSync, readFileSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { fsPath, samePath, stripWinLongPrefix, uriToPath } from '../platform/runtime.js';
+import { fsPath, readJsonSafe, samePath, stripWinLongPrefix, uriToPath, writeJsonFileSafe } from '../platform/runtime.js';
 import { NO_HOOKS_ARGS, detectMrModsName, getSubmodulePaths, getWorktreesBasic, inferMainRepoFromWorktreePath, readGitDirSyncFast, repoRootCache, runGit } from '../git/core.js';
 import { getRepoState } from '../git/state.js';
 import { PROTECTED_REMOTE_BRANCHES } from '../gitlab/index.js';
@@ -935,6 +936,44 @@ export async function writeWorktreeConflictMeta(wtPath, meta) {
     if (!gd) return;
     writeFileSync(join(gd, 'gb-conflict-target.json'), JSON.stringify(meta), 'utf-8');
   } catch {}
+}
+
+export const WORKTREE_NOTES_FILE = join(homedir(), '.gemini', 'git-branches-worktree-notes.json');
+
+export function readWorktreeNotesMap(): Record<string, string> {
+  const data = readJsonSafe(WORKTREE_NOTES_FILE);
+  const notes = data && typeof data === 'object' && data.notes && typeof data.notes === 'object'
+    ? data.notes
+    : {};
+  return notes;
+}
+
+export function setWorktreeNote(wtPath: string, note: string): { ok: boolean; note: string } {
+  const key = wtPathKey(wtPath);
+  if (!key) return { ok: false, note: '' };
+  const cleaned = String(note || '').replace(/\r?\n/g, ' ').trim().slice(0, 200);
+  const raw = readJsonSafe(WORKTREE_NOTES_FILE, { bypassCache: true });
+  const notes: Record<string, string> =
+    raw && typeof raw === 'object' && raw.notes && typeof raw.notes === 'object'
+      ? { ...raw.notes }
+      : {};
+  if (cleaned) {
+    notes[key] = cleaned;
+  } else {
+    delete notes[key];
+  }
+  const ok = writeJsonFileSafe(WORKTREE_NOTES_FILE, { notes });
+  return { ok, note: cleaned };
+}
+
+export function deleteWorktreeNote(wtPath: string): void {
+  const key = wtPathKey(wtPath);
+  if (!key) return;
+  const raw = readJsonSafe(WORKTREE_NOTES_FILE, { bypassCache: true });
+  if (!raw || typeof raw !== 'object' || !raw.notes || !(key in raw.notes)) return;
+  const notes = { ...raw.notes };
+  delete notes[key];
+  writeJsonFileSafe(WORKTREE_NOTES_FILE, { notes });
 }
 
 export async function detectMainBaseRef(mainRoot) {

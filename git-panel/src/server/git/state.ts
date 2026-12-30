@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { SILENT_POLL_CACHE_TTL_MS, detectMrModsName, findMrScriptPath, getSubmodulesState, parseGitStatusOutput, parseRepoSnapshotParts, parseWorktreePorcelain, readAllRefsOnce, readHeadAndGitDir, refineConflictStatus, resolveRepoRoot, runGit, worktreeOtherCache } from './core.js';
-import { activeDepsClones, activeWorktreeCreates, detectMainBaseRef, discoverNodeModulesRelDirs, ensureExcludeNodeModules, getConflictFinishEvents, inspectWorktreeNodeModules, pathEntryExists, readWorktreeConflictMeta, resolveNodeModulesPath, resolveWorktreeGitDir, wtPathKey } from '../worktree/deps.js';
+import { activeDepsClones, activeWorktreeCreates, detectMainBaseRef, discoverNodeModulesRelDirs, ensureExcludeNodeModules, getConflictFinishEvents, inspectWorktreeNodeModules, pathEntryExists, readWorktreeConflictMeta, readWorktreeNotesMap, resolveNodeModulesPath, resolveWorktreeGitDir, wtPathKey } from '../worktree/deps.js';
 import { fsPath, samePath } from '../platform/runtime.js';
 import { PROTECTED_REMOTE_BRANCHES } from '../gitlab/index.js';
 import { schedulePrewarmWorktreeSessions } from '../worktree/session.js';
@@ -30,6 +30,7 @@ export async function getWorktreesState(repoRoot, opts: any = {}) {
   const remoteShortSet = opts.remoteShortSet instanceof Set ? opts.remoteShortSet : null;
   const isSilentPoll = Boolean(opts.isSilentPoll);
   const activeNorm = resolve(repoRoot);
+  const notesMap = readWorktreeNotesMap();
   const results = await Promise.all(
     rawList.map(async (wt) => {
       const exists = existsSync(wt.path);
@@ -167,6 +168,7 @@ export async function getWorktreesState(repoRoot, opts: any = {}) {
         hasRemote,
         conflictTarget,
         remoteTempBranch,
+        note: notesMap[wtKey] || '',
         ...statusInfo,
       };
     })
@@ -253,7 +255,7 @@ export async function getRepoState(workspaceInput, prevEtag = '', opts: any = {}
     hash.update('\0').update(sub.rawStatus);
   }
   for (const wt of worktrees) {
-    hash.update('\0').update(`${wt.path}|${wt.branch}|${wt.shortHash}|${wt.changesCount}|${wt.conflictsCount}|${wt.unpushedCount}|${wt.isMergedToMain ? 1 : 0}|${wt.isMerging ? 1 : 0}|${wt.hasNodeModules ? 1 : 0}|${wt.nodeModulesMode || ''}|${wt.depsCloning ? 1 : 0}|${wt.prunable ? 1 : 0}|${wt.conflictTarget?.targetEnv || ''}`);
+    hash.update('\0').update(`${wt.path}|${wt.branch}|${wt.shortHash}|${wt.changesCount}|${wt.conflictsCount}|${wt.unpushedCount}|${wt.isMergedToMain ? 1 : 0}|${wt.isMerging ? 1 : 0}|${wt.hasNodeModules ? 1 : 0}|${wt.nodeModulesMode || ''}|${wt.depsCloning ? 1 : 0}|${wt.prunable ? 1 : 0}|${wt.conflictTarget?.targetEnv || ''}|${wt.note || ''}`);
   }
   const mainRepoRoot = worktrees[0]?.path || repoRoot;
   const taskSource = getTaskSourceSummary();

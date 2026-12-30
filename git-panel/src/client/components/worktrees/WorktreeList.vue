@@ -48,6 +48,12 @@ const moreMenuPos = ref<FloatingMenuStyle>({
 const confirmingKey = ref('');
 const menuLoadingKey = ref('');
 
+// 工作树备注编辑弹窗状态
+const noteModalWt = ref<WorktreeItem | null>(null);
+const noteDraft = ref('');
+const noteSaving = ref(false);
+const noteInputRef = ref<HTMLInputElement | null>(null);
+
 const isMac = computed(() => {
   const plat = String(repoStore.repo?.platform || '').toLowerCase();
   if (plat) return plat === 'darwin';
@@ -75,6 +81,7 @@ const worktrees = computed(() => {
       (w.branch || '').toLowerCase().includes(q)
       || (w.name || '').toLowerCase().includes(q)
       || (w.path || '').toLowerCase().includes(q)
+      || (w.note || '').toLowerCase().includes(q)
       || ztHay.includes(q)
     );
   });
@@ -339,6 +346,46 @@ async function runMoreMenuAction(key: string, requireConfirm: boolean, fn: () =>
   }
 }
 
+async function openNoteModal(wt: WorktreeItem): Promise<void> {
+  closeMenus(true);
+  noteModalWt.value = wt;
+  noteDraft.value = wt.note || '';
+  await nextTick();
+  noteInputRef.value?.focus();
+  noteInputRef.value?.select();
+}
+
+function closeNoteModal(): void {
+  if (noteSaving.value) return;
+  noteModalWt.value = null;
+  noteDraft.value = '';
+}
+
+async function saveWorktreeNote(overrideNote?: string): Promise<void> {
+  const wt = noteModalWt.value;
+  const r = repoStore.repo;
+  if (!wt || !r || noteSaving.value) return;
+  const nextNote = overrideNote !== undefined ? overrideNote : noteDraft.value;
+  noteSaving.value = true;
+  try {
+    const res = await apiPost('/api/worktree/note', {
+      workspace: r.repoRoot,
+      worktreePath: wt.path,
+      note: nextNote,
+    });
+    if (res.ok) {
+      if (res.state) applyRepoState(res.state);
+      showToast(res.message || (res.note ? '已保存工作树备注' : '已清空工作树备注'), 'ok');
+      noteModalWt.value = null;
+      noteDraft.value = '';
+    } else {
+      showToast(res.error || '保存备注失败', 'err', 4000);
+    }
+  } finally {
+    noteSaving.value = false;
+  }
+}
+
 async function pruneWorktrees(): Promise<void> {
   const r = repoStore.repo;
   if (!r || pruning.value) return;
@@ -391,7 +438,13 @@ function handleDocMouseDown(e: MouseEvent): void {
 }
 
 function handleKeydown(e: KeyboardEvent): void {
-  if (e.key === 'Escape') closeMenus();
+  if (e.key === 'Escape') {
+    if (noteModalWt.value) {
+      closeNoteModal();
+      return;
+    }
+    closeMenus();
+  }
 }
 
 function handleScroll(): void {
@@ -656,6 +709,18 @@ onUnmounted(() => {
           </span>
           <span v-else class="badge" :data-tip="`独立实体 node_modules 目录${wt.depsDirs?.length ? `（${wt.depsDirs.join(', ')}）` : ''}`">📦 独立依赖</span>
         </template>
+        <button
+          v-if="wt.note"
+          type="button"
+          class="badge wt-note-badge"
+          :data-tip="`备注：${wt.note}（点击编辑）`"
+          @click="openNoteModal(wt)"
+        >
+          <svg class="wt-note-ico" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M11.5 2.5a1.5 1.5 0 0 1 2.1 2.1L6.2 12l-3 .8.8-3 7.5-7.3z" />
+          </svg>
+          <span class="wt-note-text">{{ wt.note }}</span>
+        </button>
       </div>
     </div>
 
@@ -718,6 +783,19 @@ onUnmounted(() => {
             <span class="ctx-sub">{{ folderSubLabel }}</span>
           </button>
         </template>
+
+        <button
+          type="button"
+          class="ctx-item"
+          :disabled="Boolean(menuLoadingKey)"
+          @click="openNoteModal(activeMoreWt!)"
+        >
+          <span class="ctx-item-left">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M11.5 2.5a1.5 1.5 0 0 1 2.1 2.1L6.2 12l-3 .8.8-3 7.5-7.3z"/></svg>
+            <span>{{ activeMoreWt.note ? '编辑备注' : '添加备注' }}</span>
+          </span>
+          <span v-if="activeMoreWt.note" class="ctx-sub">已填</span>
+        </button>
 
         <button
           v-if="!activeMoreWt.isMain && activeMoreWt.exists && activeMoreWt.hasDepsTargets !== false && !activeMoreWt.hasNodeModules && !activeMoreWt.depsCloning"
@@ -876,6 +954,61 @@ onUnmounted(() => {
         </template>
       </div>
     </Teleport>
+
+    <!-- 工作树备注弹窗 -->
+    <Teleport to="body">
+      <div v-if="noteModalWt" class="gb-modal-mask wt-note-mask" @click.self="closeNoteModal">
+        <div class="gb-modal wt-note-modal" role="dialog" aria-modal="true">
+          <div class="gb-modal-head">
+            <span class="gb-modal-title">{{ noteModalWt.note ? '编辑工作树备注' : '添加工作树备注' }}</span>
+            <button type="button" class="wt-note-close" :disabled="noteSaving" aria-label="关闭" @click="closeNoteModal">✕</button>
+          </div>
+          <div class="gb-modal-body">
+            <div class="wt-note-target">
+              <span class="wt-note-target-lbl">目标工作树：</span>
+              <span class="wt-note-target-val">{{ noteModalWt.isMain ? `主工作区 (${noteModalWt.branch || noteModalWt.name})` : titleBranch(noteModalWt) }}</span>
+            </div>
+            <input
+              ref="noteInputRef"
+              v-model="noteDraft"
+              type="text"
+              class="input wt-note-input"
+              maxlength="120"
+              placeholder="输入备注信息（如需求用途、联调说明等）..."
+              :disabled="noteSaving"
+              @keydown.enter.prevent="saveWorktreeNote()"
+            />
+            <div class="wt-note-hint">
+              <span>保存后将在工作树列表与服务列表中同步展示，留空保存可清空备注</span>
+              <span class="wt-note-cnt">{{ noteDraft.trim().length }}/120</span>
+            </div>
+          </div>
+          <div class="modal-footer wt-note-footer">
+            <button
+              v-if="noteModalWt.note"
+              type="button"
+              class="btn btn-sm btn-danger wt-note-clear"
+              :disabled="noteSaving"
+              @click="saveWorktreeNote('')"
+            >
+              清空备注
+            </button>
+            <div class="wt-note-footer-right">
+              <button type="button" class="btn btn-sm" :disabled="noteSaving" @click="closeNoteModal">取消</button>
+              <button
+                type="button"
+                class="btn btn-sm btn-primary"
+                :class="{ 'is-loading': noteSaving }"
+                :disabled="noteSaving"
+                @click="saveWorktreeNote()"
+              >
+                {{ noteSaving ? '保存中…' : '保存' }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -979,5 +1112,100 @@ onUnmounted(() => {
   flex-wrap: wrap;
   gap: 4px;
   align-items: center;
+}
+.wt-note-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+  font-family: inherit;
+  border-color: color-mix(in srgb, var(--gb-amber) 32%, var(--gb-border));
+  background: color-mix(in srgb, var(--gb-amber) 10%, transparent);
+  color: color-mix(in srgb, var(--gb-amber) 76%, var(--gb-fg));
+  cursor: pointer;
+  transition: background-color 0.14s var(--gb-ease), border-color 0.14s var(--gb-ease);
+}
+.wt-note-badge:hover {
+  background: color-mix(in srgb, var(--gb-amber) 17%, transparent);
+  border-color: color-mix(in srgb, var(--gb-amber) 48%, var(--gb-border));
+}
+.wt-note-ico {
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+.wt-note-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wt-note-mask {
+  z-index: 10025;
+}
+.wt-note-modal {
+  max-width: 400px;
+}
+.wt-note-close {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: var(--gb-radius-sm);
+  background: transparent;
+  color: var(--gb-muted);
+  cursor: pointer;
+  font-size: 12px;
+}
+.wt-note-close:hover:not(:disabled) {
+  color: var(--gb-fg);
+  background: var(--gb-card-hover);
+  border-color: var(--gb-border);
+}
+.wt-note-target {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  min-width: 0;
+}
+.wt-note-target-lbl {
+  color: var(--gb-muted);
+  flex-shrink: 0;
+}
+.wt-note-target-val {
+  font-family: var(--gb-font-mono);
+  color: var(--gb-fg);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wt-note-input {
+  width: 100%;
+}
+.wt-note-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--gb-subtle);
+}
+.wt-note-cnt {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.wt-note-footer {
+  justify-content: space-between;
+}
+.wt-note-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
 }
 </style>

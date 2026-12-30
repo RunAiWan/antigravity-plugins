@@ -126,7 +126,7 @@ const worktreeRows = computed<WorktreeRow[]>(() => {
     const svcHay = matchedServices
       .map((s) => `${s.command} ${s.fullCommand} ${s.conversationTitle || ''} ${s.sourceLabel} ${s.ports.map((p) => p.url).join(' ')}`)
       .join(' ');
-    const hay = `${branchLabel} ${wt.name} ${wt.path} ${svcHay}`;
+    const hay = `${branchLabel} ${wt.name} ${wt.note || ''} ${wt.path} ${svcHay}`;
     if (!matchQuery(hay)) continue;
 
     rows.push({
@@ -191,12 +191,23 @@ function shortPath(p: string): string {
   return p.replace(/^\/Users\/[^/]+/, '~').replace(/^[A-Za-z]:\\Users\\[^\\]+/i, '~');
 }
 
-function canSwitchConversation(): boolean {
-  return Boolean(window.sidecar?.ui?.toggleConversation);
+function isCurrentConversation(conversationId?: string): boolean {
+  const curId = window.sidecar?.conversationId;
+  return Boolean(conversationId && curId && conversationId === curId);
+}
+
+function isServiceInCurrentSession(svc: DevServiceItem): boolean {
+  return Boolean(svc.isCurrentWorkspace) || isCurrentConversation(svc.conversationId);
+}
+
+function canSwitchConversation(svc?: DevServiceItem): boolean {
+  if (!window.sidecar?.ui?.toggleConversation) return false;
+  if (svc?.conversationId && isCurrentConversation(svc.conversationId)) return false;
+  return true;
 }
 
 function jumpToConversation(svc: DevServiceItem): void {
-  if (!svc.conversationId) return;
+  if (!svc.conversationId || isCurrentConversation(svc.conversationId)) return;
   if (window.sidecar?.ui?.toggleConversation) {
     window.sidecar.ui.toggleConversation(svc.conversationId);
   } else {
@@ -486,7 +497,20 @@ onUnmounted(() => {
           <div class="svc-head">
             <div class="svc-title-wrap">
               <span class="svc-live-dot" :class="{ 'is-idle': row.services.length === 0 }" aria-hidden="true"></span>
-              <span class="svc-proj" :title="`${row.branchLabel}\n${row.wt.path}`">{{ row.branchLabel }}</span>
+              <span
+                class="svc-proj"
+                :title="`${row.branchLabel}${!row.wt.isMain && row.wt.name && row.wt.name !== row.branchLabel ? ` (${row.wt.name})` : ''}${row.wt.note ? `\n备注：${row.wt.note}` : ''}\n${row.wt.path}`"
+              >
+                {{ row.branchLabel }}
+              </span>
+              <span
+                v-if="!row.wt.isMain && row.wt.name && row.wt.name !== row.branchLabel"
+                class="svc-proj-sub"
+                :data-tip="row.wt.name"
+                data-tip-overflow
+              >
+                ({{ row.wt.name }})
+              </span>
               <span v-if="row.wt.isActive" class="svc-tag svc-tag-cur">当前</span>
               <span v-if="row.wt.isMain" class="svc-tag">主区</span>
               <span v-else-if="row.wt.conflictTarget?.targetEnv" class="svc-tag svc-src-external">
@@ -495,6 +519,7 @@ onUnmounted(() => {
             </div>
             <div class="svc-head-actions">
               <button
+                v-if="!row.wt.isActive"
                 type="button"
                 class="btn btn-xs btn-primary svc-switch-btn"
                 :class="{ 'is-loading': switchingKey === row.wt.path }"
@@ -515,6 +540,14 @@ onUnmounted(() => {
                 {{ row.starting ? '启动中…' : '▶ 启动 ▾' }}
               </button>
             </div>
+          </div>
+
+          <!-- 工作树自定义备注 -->
+          <div v-if="row.wt.note" class="svc-wt-note" :data-tip="row.wt.note" data-tip-overflow>
+            <svg class="svc-wt-note-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M11.5 2.5a1.5 1.5 0 0 1 2.1 2.1L6.2 12l-3 .8.8-3 7.5-7.3z" />
+            </svg>
+            <span class="svc-wt-note-text">{{ row.wt.note }}</span>
           </div>
 
           <!-- 该工作树下正在运行的服务明细 -->
@@ -554,13 +587,13 @@ onUnmounted(() => {
                 <button
                   type="button"
                   class="svc-conv-btn"
-                  :disabled="!canSwitchConversation()"
-                  :data-tip="canSwitchConversation() ? `点击切换到会话：${svc.conversationTitle}` : svc.conversationTitle"
+                  :disabled="!canSwitchConversation(svc)"
+                  :data-tip="canSwitchConversation(svc) ? `点击切换到会话：${svc.conversationTitle}` : svc.conversationTitle"
                   @click="jumpToConversation(svc)"
                 >
                   <span class="svc-conv-ico" aria-hidden="true">💬</span>
                   <span class="svc-conv-name">{{ svc.conversationTitle }}</span>
-                  <span v-if="canSwitchConversation()" class="svc-conv-arrow">↗</span>
+                  <span v-if="canSwitchConversation(svc)" class="svc-conv-arrow">↗</span>
                 </button>
               </div>
 
@@ -644,7 +677,7 @@ onUnmounted(() => {
             </div>
             <div class="svc-run-btns">
               <button
-                v-if="svc.conversationId || svc.cwd"
+                v-if="(svc.conversationId || svc.cwd) && !isServiceInCurrentSession(svc)"
                 type="button"
                 class="btn btn-xs btn-primary svc-switch-btn"
                 :class="{ 'is-loading': switchingKey === (svc.id || String(svc.rootPid)) }"
@@ -681,13 +714,13 @@ onUnmounted(() => {
             <button
               type="button"
               class="svc-conv-btn"
-              :disabled="!canSwitchConversation()"
-              :data-tip="canSwitchConversation() ? `点击切换到会话：${svc.conversationTitle}` : svc.conversationTitle"
+              :disabled="!canSwitchConversation(svc)"
+              :data-tip="canSwitchConversation(svc) ? `点击切换到会话：${svc.conversationTitle}` : svc.conversationTitle"
               @click="jumpToConversation(svc)"
             >
               <span class="svc-conv-ico" aria-hidden="true">💬</span>
               <span class="svc-conv-name">{{ svc.conversationTitle }}</span>
-              <span v-if="canSwitchConversation()" class="svc-conv-arrow">↗</span>
+              <span v-if="canSwitchConversation(svc)" class="svc-conv-arrow">↗</span>
             </button>
           </div>
 
@@ -1077,6 +1110,45 @@ onUnmounted(() => {
   font-size: 12.5px;
   font-weight: 600;
   color: var(--gb-fg);
+  min-width: 0;
+  flex-shrink: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.svc-proj-sub {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--gb-subtle);
+  min-width: 0;
+  flex-shrink: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.svc-wt-note {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 4px;
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--gb-amber) 32%, var(--gb-border));
+  background: color-mix(in srgb, var(--gb-amber) 10%, transparent);
+  color: color-mix(in srgb, var(--gb-amber) 76%, var(--gb-fg));
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+.svc-wt-note-ico {
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+.svc-wt-note-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

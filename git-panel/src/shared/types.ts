@@ -93,6 +93,7 @@ export interface WorktreeItem {
   depsCloning?: boolean;
   conflictTarget?: ConflictTargetMeta | null;
   remoteTempBranch?: string;
+  note?: string;
 }
 
 export interface StashItem {

@@ -564,15 +564,17 @@ function sendJenkinsChoice(): void {
             <span class="mr-step-text" v-html="renderMrPillText(step.text)" />
             <div v-if="step.jenkinsItems?.length" class="mr-jenkins-items">
               <div v-for="ji in step.jenkinsItems" :key="ji.env" class="mr-jenkins-row" :class="`is-${ji.state}`">
-                <div class="mr-jenkins-chip" :class="`is-${ji.state}`">
+                <span class="mr-step-icon mr-jenkins-icon">
                   <span v-if="ji.active" class="mr-spinner">
                     <span class="mr-spinner-ring" />
                     <span class="mr-spinner-dot" />
                   </span>
                   <span v-else class="mr-bg-jenkins-dot" :class="`is-${ji.state}`" aria-hidden="true" />
+                </span>
+                <div class="mr-jenkins-chip" :class="`is-${ji.state}`">
                   <span class="mr-env-pill">{{ ji.env }}</span>
-                <span class="mr-jenkins-chip-text" :title="ji.detail">{{ ji.active && isStoppingRow(ji) ? '正在终止构建…' : ji.detail }}</span>
-                <span class="mr-jenkins-chip-actions">
+                  <span class="mr-jenkins-chip-text" :title="ji.detail">{{ ji.active && isStoppingRow(ji) ? '正在终止构建…' : ji.detail }}</span>
+                  <span class="mr-jenkins-chip-actions">
                   <a
                     v-if="ji.url"
                     class="mr-jenkins-chip-link"
@@ -1223,18 +1225,21 @@ function sendJenkinsChoice(): void {
 .mr-jenkins-items {
   flex: 1 0 100%;
   display: flex;
-  flex-direction: row;
-  flex-wrap: wrap;
-  align-items: stretch;
+  flex-direction: column;
   gap: 6px;
-  padding-left: 25px;
+  padding-left: 0;
   box-sizing: border-box;
 }
 .mr-jenkins-row {
   display: flex;
   align-items: center;
-  flex: 1 1 0;
+  gap: 8px;
   min-width: 0;
+}
+.mr-jenkins-icon {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
 }
 .mr-jenkins-chip {
   flex: 1;
@@ -1249,9 +1254,6 @@ function sendJenkinsChoice(): void {
   font-family: var(--gb-font-mono);
   font-size: 11px;
   color: var(--gb-muted);
-}
-.mr-jenkins-chip .mr-spinner {
-  flex-shrink: 0;
 }
 .mr-jenkins-chip-text {
   flex: 1;
