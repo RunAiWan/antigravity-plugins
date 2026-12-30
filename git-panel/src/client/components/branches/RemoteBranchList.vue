@@ -12,7 +12,7 @@ import {
   isPendingAction,
 } from '@/stores/repo';
 import { showToast } from '@/stores/toast';
-import { computeFloatingPosition, type FloatingMenuStyle } from '@/utils/popups';
+import { computeFloatingPosition, syncFloatingMenuStyle, type FloatingMenuStyle } from '@/utils/popups';
 
 const props = defineProps<{
   repoData?: any;
@@ -37,6 +37,7 @@ const busyAction = ref('');
 
 // 更多悬浮菜单状态
 const activeMoreBranch = ref<RemoteBranchItem | null>(null);
+const moreAnchorEl = ref<HTMLElement | null>(null);
 const moreMenuRef = ref<HTMLElement | null>(null);
 const moreMenuPos = ref<FloatingMenuStyle>({
   left: '0px',
@@ -48,6 +49,15 @@ const moreMenuPos = ref<FloatingMenuStyle>({
 });
 const confirmingKey = ref('');
 const menuLoadingKey = ref('');
+let morePosRaf = 0;
+
+const MORE_MENU_POS_OPTS = {
+  align: 'right' as const,
+  fallbackWidth: 204,
+  fallbackHeight: 150,
+  maxHeight: 320,
+  minMaxHeight: 110,
+};
 
 const PROTECTED = ['master', 'main', 'uat', 'test', 'demo', 'stage', 'pre_prod'];
 
@@ -68,11 +78,38 @@ watch(() => activeQuery.value, () => {
   visibleCount.value = pageSize;
 });
 
+function cancelMorePosRaf(): void {
+  if (morePosRaf) {
+    window.cancelAnimationFrame(morePosRaf);
+    morePosRaf = 0;
+  }
+}
+
 function closeMoreMenu(force = false): void {
   if (menuLoadingKey.value && !force) return;
+  cancelMorePosRaf();
   activeMoreBranch.value = null;
+  moreAnchorEl.value = null;
   confirmingKey.value = '';
   if (force) menuLoadingKey.value = '';
+}
+
+function syncMoreMenuPosition(): void {
+  if (!activeMoreBranch.value) return;
+  moreMenuPos.value = syncFloatingMenuStyle(
+    moreAnchorEl.value,
+    moreMenuRef.value,
+    moreMenuPos.value,
+    MORE_MENU_POS_OPTS,
+  );
+}
+
+function scheduleMoreMenuPosition(): void {
+  if (morePosRaf) return;
+  morePosRaf = window.requestAnimationFrame(() => {
+    morePosRaf = 0;
+    syncMoreMenuPosition();
+  });
 }
 
 async function openMoreMenu(b: RemoteBranchItem, ev: MouseEvent): Promise<void> {
@@ -84,15 +121,15 @@ async function openMoreMenu(b: RemoteBranchItem, ev: MouseEvent): Promise<void> 
   }
   confirmingKey.value = '';
   activeMoreBranch.value = b;
+  moreAnchorEl.value = btn;
   await nextTick();
   if (btn) {
-    moreMenuPos.value = computeFloatingPosition(btn, moreMenuRef.value, {
-      align: 'right',
-      fallbackWidth: 204,
-      fallbackHeight: 150,
-      maxHeight: 320,
-      minMaxHeight: 110,
-    });
+    moreMenuPos.value = {
+      ...computeFloatingPosition(btn, moreMenuRef.value, MORE_MENU_POS_OPTS),
+      visibility: 'visible',
+      opacity: '1',
+      pointerEvents: 'auto',
+    };
   }
 }
 
@@ -184,6 +221,7 @@ async function handleMenuDeleteRemote(b: RemoteBranchItem): Promise<void> {
   }
   confirmingKey.value = '';
   menuLoadingKey.value = 'del-remote-only';
+  nextTick(() => syncMoreMenuPosition());
   try {
     await confirmDeleteRemote(b);
   } finally {
@@ -207,19 +245,38 @@ function handleKeydown(e: KeyboardEvent): void {
   if (e.key === 'Escape') closeMoreMenu();
 }
 
-function handleScroll(): void {
-  if (activeMoreBranch.value && !menuLoadingKey.value) closeMoreMenu();
+function handleScroll(e?: Event): void {
+  const target = (e?.target as Node | null) || null;
+  if (target && moreMenuRef.value?.contains(target)) return;
+  if (!activeMoreBranch.value) return;
+  if (!menuLoadingKey.value) {
+    closeMoreMenu();
+    return;
+  }
+  scheduleMoreMenuPosition();
+}
+
+function handleResize(): void {
+  if (!activeMoreBranch.value) return;
+  if (!menuLoadingKey.value) {
+    closeMoreMenu();
+    return;
+  }
+  scheduleMoreMenuPosition();
 }
 
 onMounted(() => {
   document.addEventListener('mousedown', handleDocMouseDown);
   window.addEventListener('keydown', handleKeydown);
   window.addEventListener('scroll', handleScroll, true);
+  window.addEventListener('resize', handleResize);
 });
 onUnmounted(() => {
+  cancelMorePosRaf();
   document.removeEventListener('mousedown', handleDocMouseDown);
   window.removeEventListener('keydown', handleKeydown);
   window.removeEventListener('scroll', handleScroll, true);
+  window.removeEventListener('resize', handleResize);
 });
 </script>
 
@@ -278,7 +335,11 @@ onUnmounted(() => {
           <button
             type="button"
             class="btn btn-sm btn-more"
-            :class="{ 'is-open': activeMoreBranch?.name === b.name }"
+            :class="{
+              'is-open': activeMoreBranch?.name === b.name,
+              'is-loading': Boolean(menuLoadingKey && activeMoreBranch?.name === b.name),
+            }"
+            :disabled="Boolean(menuLoadingKey && activeMoreBranch?.name === b.name)"
             data-remote-more-btn
             title="更多操作（+分支、+树、删除）"
             @click="openMoreMenu(b, $event)"

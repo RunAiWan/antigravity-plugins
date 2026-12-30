@@ -16,7 +16,7 @@ import {
 } from '@/stores/repo';
 import { showToast } from '@/stores/toast';
 import { isWinPlatform, samePath } from '@/utils/path';
-import { computeFloatingPosition, type FloatingMenuStyle } from '@/utils/popups';
+import { computeFloatingPosition, syncFloatingMenuStyle, type FloatingMenuStyle } from '@/utils/popups';
 import ZentaoTaskStrip from '@/components/zentao/ZentaoTaskStrip.vue';
 import NewSessionButton from '@/components/common/NewSessionButton.vue';
 
@@ -54,6 +54,15 @@ const moreMenuPos = ref<FloatingMenuStyle>({
 });
 const confirmingKey = ref('');
 const menuLoadingKey = ref('');
+let morePosRaf = 0;
+
+const MORE_MENU_POS_OPTS = {
+  align: 'right' as const,
+  fallbackWidth: 210,
+  fallbackHeight: 180,
+  maxHeight: 360,
+  minMaxHeight: 120,
+};
 
 const isMac = computed(() => {
   const plat = String(repoStore.repo?.platform || activeRepo.value?.platform || '').toLowerCase();
@@ -98,12 +107,38 @@ function needsPush(b: LocalBranchItem): boolean {
   return Boolean((b.ahead || 0) > 0 || !b.upstream || b.gone);
 }
 
+function cancelMorePosRaf(): void {
+  if (morePosRaf) {
+    window.cancelAnimationFrame(morePosRaf);
+    morePosRaf = 0;
+  }
+}
+
 function closeMoreMenu(force = false): void {
   if (menuLoadingKey.value && !force) return;
+  cancelMorePosRaf();
   activeMoreBranch.value = null;
   moreAnchorEl.value = null;
   confirmingKey.value = '';
   if (force) menuLoadingKey.value = '';
+}
+
+function syncMoreMenuPosition(): void {
+  if (!activeMoreBranch.value) return;
+  moreMenuPos.value = syncFloatingMenuStyle(
+    moreAnchorEl.value,
+    moreMenuRef.value,
+    moreMenuPos.value,
+    MORE_MENU_POS_OPTS,
+  );
+}
+
+function scheduleMoreMenuPosition(): void {
+  if (morePosRaf) return;
+  morePosRaf = window.requestAnimationFrame(() => {
+    morePosRaf = 0;
+    syncMoreMenuPosition();
+  });
 }
 
 async function openMoreMenu(b: LocalBranchItem, ev: MouseEvent): Promise<void> {
@@ -118,13 +153,12 @@ async function openMoreMenu(b: LocalBranchItem, ev: MouseEvent): Promise<void> {
   moreAnchorEl.value = btn;
   await nextTick();
   if (btn) {
-    moreMenuPos.value = computeFloatingPosition(btn, moreMenuRef.value, {
-      align: 'right',
-      fallbackWidth: 210,
-      fallbackHeight: 180,
-      maxHeight: 360,
-      minMaxHeight: 120,
-    });
+    moreMenuPos.value = {
+      ...computeFloatingPosition(btn, moreMenuRef.value, MORE_MENU_POS_OPTS),
+      visibility: 'visible',
+      opacity: '1',
+      pointerEvents: 'auto',
+    };
   }
 }
 
@@ -136,6 +170,7 @@ async function runMenuAsync(key: string, requireConfirm: boolean, fn: () => Prom
   }
   confirmingKey.value = '';
   menuLoadingKey.value = key;
+  nextTick(() => syncMoreMenuPosition());
   try {
     await fn();
   } finally {
@@ -331,19 +366,38 @@ function handleKeydown(e: KeyboardEvent): void {
   if (e.key === 'Escape') closeMoreMenu();
 }
 
-function handleScroll(): void {
-  if (activeMoreBranch.value && !menuLoadingKey.value) closeMoreMenu();
+function handleScroll(e?: Event): void {
+  const target = (e?.target as Node | null) || null;
+  if (target && moreMenuRef.value?.contains(target)) return;
+  if (!activeMoreBranch.value) return;
+  if (!menuLoadingKey.value) {
+    closeMoreMenu();
+    return;
+  }
+  scheduleMoreMenuPosition();
+}
+
+function handleResize(): void {
+  if (!activeMoreBranch.value) return;
+  if (!menuLoadingKey.value) {
+    closeMoreMenu();
+    return;
+  }
+  scheduleMoreMenuPosition();
 }
 
 onMounted(() => {
   document.addEventListener('mousedown', handleDocMouseDown);
   window.addEventListener('keydown', handleKeydown);
   window.addEventListener('scroll', handleScroll, true);
+  window.addEventListener('resize', handleResize);
 });
 onUnmounted(() => {
+  cancelMorePosRaf();
   document.removeEventListener('mousedown', handleDocMouseDown);
   window.removeEventListener('keydown', handleKeydown);
   window.removeEventListener('scroll', handleScroll, true);
+  window.removeEventListener('resize', handleResize);
 });
 </script>
 
@@ -399,7 +453,11 @@ onUnmounted(() => {
           <button
             type="button"
             class="btn btn-sm btn-more"
-            :class="{ 'is-open': activeMoreBranch?.name === b.name }"
+            :class="{
+              'is-open': activeMoreBranch?.name === b.name,
+              'is-loading': Boolean(menuLoadingKey && activeMoreBranch?.name === b.name),
+            }"
+            :disabled="Boolean(menuLoadingKey && activeMoreBranch?.name === b.name)"
             data-local-more-btn
             title="更多操作（复制分支名、拉取、打开目录/终端）"
             @click="openMoreMenu(b, $event)"
@@ -464,7 +522,11 @@ onUnmounted(() => {
           <button
             type="button"
             class="btn btn-sm btn-more"
-            :class="{ 'is-open': activeMoreBranch?.name === b.name }"
+            :class="{
+              'is-open': activeMoreBranch?.name === b.name,
+              'is-loading': Boolean(menuLoadingKey && activeMoreBranch?.name === b.name),
+            }"
+            :disabled="Boolean(menuLoadingKey && activeMoreBranch?.name === b.name)"
             data-local-more-btn
             title="更多操作（+树、推送、删除）"
             @click="openMoreMenu(b, $event)"

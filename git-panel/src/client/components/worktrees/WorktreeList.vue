@@ -13,7 +13,7 @@ import {
   notifyConflictFinishDone,
 } from '@/stores/mr';
 import { isWinPlatform, samePath } from '@/utils/path';
-import { computeFloatingPosition, type FloatingMenuStyle } from '@/utils/popups';
+import { computeFloatingPosition, syncFloatingMenuStyle, type FloatingMenuStyle } from '@/utils/popups';
 import ZentaoTaskStrip from '@/components/zentao/ZentaoTaskStrip.vue';
 import NewSessionButton from '@/components/common/NewSessionButton.vue';
 
@@ -36,6 +36,7 @@ const ideMenuPos = ref<FloatingMenuStyle>({
 });
 
 const activeMoreWt = ref<WorktreeItem | null>(null);
+const moreAnchorEl = ref<HTMLElement | null>(null);
 const moreMenuRef = ref<HTMLElement | null>(null);
 const moreMenuPos = ref<FloatingMenuStyle>({
   left: '0px',
@@ -47,6 +48,7 @@ const moreMenuPos = ref<FloatingMenuStyle>({
 });
 const confirmingKey = ref('');
 const menuLoadingKey = ref('');
+let morePosRaf = 0;
 
 // 工作树备注编辑弹窗状态
 const noteModalWt = ref<WorktreeItem | null>(null);
@@ -135,21 +137,50 @@ function toggleConflict(): void {
   if (repoStore.showWtConflictBox) repoStore.showCreateWorktree = false;
 }
 
+function cancelMorePosRaf(): void {
+  if (morePosRaf) {
+    window.cancelAnimationFrame(morePosRaf);
+    morePosRaf = 0;
+  }
+}
+
 function closeMenus(force = false): void {
   if (menuLoadingKey.value && !force) return;
+  cancelMorePosRaf();
   activeIdeWt.value = null;
   activeMoreWt.value = null;
+  moreAnchorEl.value = null;
   confirmingKey.value = '';
   if (force) menuLoadingKey.value = '';
 }
 
+const MORE_MENU_POS_OPTS = {
+  align: 'right' as const,
+  fallbackWidth: 210,
+  fallbackHeight: 160,
+  maxHeight: 360,
+  minMaxHeight: 120,
+};
+
 function positionFloatingMenu(anchor: HTMLElement, menuEl: HTMLElement | null): FloatingMenuStyle {
-  return computeFloatingPosition(anchor, menuEl, {
-    align: 'right',
-    fallbackWidth: 210,
-    fallbackHeight: 160,
-    maxHeight: 360,
-    minMaxHeight: 120,
+  return computeFloatingPosition(anchor, menuEl, MORE_MENU_POS_OPTS);
+}
+
+function syncMoreMenuPosition(): void {
+  if (!activeMoreWt.value) return;
+  moreMenuPos.value = syncFloatingMenuStyle(
+    moreAnchorEl.value,
+    moreMenuRef.value,
+    moreMenuPos.value,
+    MORE_MENU_POS_OPTS,
+  );
+}
+
+function scheduleMoreMenuPosition(): void {
+  if (morePosRaf) return;
+  morePosRaf = window.requestAnimationFrame(() => {
+    morePosRaf = 0;
+    syncMoreMenuPosition();
   });
 }
 
@@ -183,9 +214,15 @@ async function handleMoreButtonClick(wt: WorktreeItem, ev: MouseEvent): Promise<
   activeIdeWt.value = null;
   confirmingKey.value = '';
   activeMoreWt.value = wt;
+  moreAnchorEl.value = btn;
   await nextTick();
   if (btn) {
-    moreMenuPos.value = positionFloatingMenu(btn, moreMenuRef.value);
+    moreMenuPos.value = {
+      ...positionFloatingMenu(btn, moreMenuRef.value),
+      visibility: 'visible',
+      opacity: '1',
+      pointerEvents: 'auto',
+    };
   }
 }
 
@@ -339,6 +376,7 @@ async function runMoreMenuAction(key: string, requireConfirm: boolean, fn: () =>
   }
   confirmingKey.value = '';
   menuLoadingKey.value = key;
+  nextTick(() => syncMoreMenuPosition());
   try {
     await fn();
   } finally {
@@ -447,21 +485,44 @@ function handleKeydown(e: KeyboardEvent): void {
   }
 }
 
-function handleScroll(): void {
-  if (!menuLoadingKey.value && (activeIdeWt.value || activeMoreWt.value)) {
-    closeMenus();
+function handleScroll(e?: Event): void {
+  const target = (e?.target as Node | null) || null;
+  if (target && (moreMenuRef.value?.contains(target) || ideMenuRef.value?.contains(target))) {
+    return;
   }
+  if (activeIdeWt.value) {
+    activeIdeWt.value = null;
+  }
+  if (!activeMoreWt.value) return;
+  if (!menuLoadingKey.value) {
+    closeMenus();
+    return;
+  }
+  scheduleMoreMenuPosition();
+}
+
+function handleResize(): void {
+  if (activeIdeWt.value) activeIdeWt.value = null;
+  if (!activeMoreWt.value) return;
+  if (!menuLoadingKey.value) {
+    closeMenus();
+    return;
+  }
+  scheduleMoreMenuPosition();
 }
 
 onMounted(() => {
   document.addEventListener('mousedown', handleDocMouseDown);
   window.addEventListener('keydown', handleKeydown);
   window.addEventListener('scroll', handleScroll, true);
+  window.addEventListener('resize', handleResize);
 });
 onUnmounted(() => {
+  cancelMorePosRaf();
   document.removeEventListener('mousedown', handleDocMouseDown);
   window.removeEventListener('keydown', handleKeydown);
   window.removeEventListener('scroll', handleScroll, true);
+  window.removeEventListener('resize', handleResize);
 });
 </script>
 
@@ -635,7 +696,11 @@ onUnmounted(() => {
             <button
               type="button"
               class="btn btn-sm btn-more"
-              :class="{ 'is-open': activeMoreWt && samePath(activeMoreWt.path, wt.path) }"
+              :class="{
+                'is-open': activeMoreWt && samePath(activeMoreWt.path, wt.path),
+                'is-loading': Boolean(menuLoadingKey && activeMoreWt && samePath(activeMoreWt.path, wt.path)),
+              }"
+              :disabled="Boolean(menuLoadingKey && activeMoreWt && samePath(activeMoreWt.path, wt.path))"
               data-wt-more-btn
               title="更多操作（终端、访达/目录、依赖、移除）"
               @click="handleMoreButtonClick(wt, $event)"

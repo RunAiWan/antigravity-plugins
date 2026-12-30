@@ -13,6 +13,9 @@ export interface FloatingMenuStyle {
   maxHeight: string;
   maxWidth: string;
   transformOrigin: string;
+  visibility?: 'visible' | 'hidden';
+  opacity?: string;
+  pointerEvents?: 'auto' | 'none';
 }
 
 export interface FloatingPositionOptions {
@@ -120,6 +123,73 @@ export function computeFloatingPosition(
     maxHeight: `${Math.round(availH)}px`,
     maxWidth: `${Math.round(maxAllowedW)}px`,
     transformOrigin: `${originX} bottom`,
+  };
+}
+
+/**
+ * 判断悬浮弹层的触发锚点当前是否仍在视口及所有滚动/裁剪祖先的可视区域内。
+ * 用于异步 loading 期间跟随滚动定位：锚点滚出可视区时自动隐藏浮层，滚回后无损恢复贴合。
+ */
+export function isFloatingAnchorVisible(anchor: HTMLElement | null): boolean {
+  if (!anchor || !anchor.isConnected) return false;
+  const rect = anchor.getBoundingClientRect();
+  if (rect.width === 0 && rect.height === 0) return false;
+
+  const vw =
+    Math.min(
+      window.innerWidth || 0,
+      document.documentElement.clientWidth || window.innerWidth || 0,
+    ) || window.innerWidth;
+  const vh =
+    Math.min(
+      window.innerHeight || 0,
+      document.documentElement.clientHeight || window.innerHeight || 0,
+    ) || window.innerHeight;
+
+  if (rect.bottom <= 2 || rect.top >= vh - 2 || rect.right <= 2 || rect.left >= vw - 2) {
+    return false;
+  }
+
+  let parent = anchor.parentElement;
+  while (parent && parent !== document.body && parent !== document.documentElement) {
+    const style = window.getComputedStyle(parent);
+    const clipY = /(auto|scroll|hidden|clip)/.test(style.overflowY);
+    const clipX = /(auto|scroll|hidden|clip)/.test(style.overflowX);
+    if (clipY || clipX) {
+      const pr = parent.getBoundingClientRect();
+      if (clipY && (rect.bottom <= pr.top + 2 || rect.top >= pr.bottom - 2)) return false;
+      if (clipX && (rect.right <= pr.left + 2 || rect.left >= pr.right - 2)) return false;
+    }
+    parent = parent.parentElement;
+  }
+
+  return true;
+}
+
+/**
+ * 在滚动/缩放期间实时同步悬浮菜单位置：
+ * - 锚点可见：返回最新的视口边界安全坐标；
+ * - 锚点滚出可视区或已卸载：返回保持原坐标但不可见且不拦截事件的隐藏样式（滚回后可无损恢复）。
+ */
+export function syncFloatingMenuStyle(
+  anchor: HTMLElement | null,
+  menuEl: HTMLElement | null,
+  prevStyle: FloatingMenuStyle,
+  opts: FloatingPositionOptions = {},
+): FloatingMenuStyle {
+  if (!isFloatingAnchorVisible(anchor)) {
+    return {
+      ...prevStyle,
+      visibility: 'hidden',
+      opacity: '0',
+      pointerEvents: 'none',
+    };
+  }
+  return {
+    ...computeFloatingPosition(anchor!, menuEl, opts),
+    visibility: 'visible',
+    opacity: '1',
+    pointerEvents: 'auto',
   };
 }
 
