@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import {
   repoStore,
   type MainTab,
@@ -11,6 +11,7 @@ import {
   checkPluginUpdate,
   startRepoPolling,
   openFileInIdeOrPane,
+  resetMainScrollTop,
 } from '@/stores/repo';
 import {
   mrStore,
@@ -160,6 +161,7 @@ watch(
   () => repoStore.activeWorkspace,
   () => {
     loadServices(true);
+    nextTick(() => resetMainScrollTop());
   },
 );
 

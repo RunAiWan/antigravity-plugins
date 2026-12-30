@@ -4,7 +4,7 @@
 // src/server/index.ts
 import { readFileSync as readFileSync17 } from "node:fs";
 import { join as join17 } from "node:path";
-import { SidecarApp, Response } from "sidecar_sdk";
+import { Response } from "sidecar_sdk";
 
 // src/server/platform/runtime.ts
 import { execFile, spawn, spawnSync } from "node:child_process";
@@ -373,6 +373,9 @@ function openUrlInBrowser(url) {
   } catch {
   }
 }
+
+// src/server/app.ts
+import { SidecarApp } from "sidecar_sdk";
 
 // src/server/routes/repo.ts
 import { closeSync, existsSync as existsSync10, openSync, readFileSync as readFileSync9, readSync, statSync as statSync5 } from "node:fs";
@@ -2339,6 +2342,110 @@ async function deleteWorkspaceProjectAndConversations(wtPath, mainRepoRoot) {
   return { deletedProjectIds, deletedConversationIds };
 }
 
+// src/server/orca/host.ts
+var orcaWorker = null;
+var workspaceListCache = { ts: 0, rows: [] };
+var WORKSPACE_LIST_TTL_MS = 1e3;
+function isOrcaHost() {
+  return orcaWorker !== null;
+}
+async function listOrcaWorkspaces(force = false) {
+  if (!orcaWorker) return [];
+  const now = Date.now();
+  if (!force && workspaceListCache.rows.length && now - workspaceListCache.ts < WORKSPACE_LIST_TTL_MS) {
+    return workspaceListCache.rows;
+  }
+  try {
+    const res = await orcaWorker.host.call("workspace.list", void 0);
+    const rows = Array.isArray(res?.workspaces) ? res.workspaces.filter((w) => w && typeof w.path === "string" && w.path).map((w) => ({
+      id: String(w.id || ""),
+      kind: w.kind,
+      name: String(w.name || ""),
+      project: w.project ?? null,
+      projectId: w.projectId ?? null,
+      path: uriToPath(String(w.path)),
+      branch: w.branch ?? null,
+      hostId: w.hostId ?? null
+    })) : [];
+    workspaceListCache = { ts: now, rows };
+    return rows;
+  } catch {
+    return workspaceListCache.rows;
+  }
+}
+async function findOrcaWorkspaceByPath(workspacePath) {
+  const target = stripWinLongPrefix(uriToPath(String(workspacePath || "")));
+  if (!target) return null;
+  const rows = await listOrcaWorkspaces(false);
+  return rows.find((row) => samePath(row.path, target)) || null;
+}
+async function listOrcaProjects(force = true) {
+  if (!orcaWorker) return [];
+  try {
+    const res = await orcaWorker.host.call("project.list", void 0);
+    if (!Array.isArray(res?.projects)) return [];
+    return res.projects.filter((p) => p && typeof p.path === "string" && p.path && p.id).map((p) => ({
+      id: String(p.id),
+      name: String(p.name || ""),
+      kind: p.kind,
+      hostId: p.hostId ?? null,
+      path: uriToPath(String(p.path))
+    }));
+  } catch {
+    return [];
+  }
+}
+async function resolveOrcaProjectForPath(worktreePath, mainRepoRoot) {
+  const projects = await listOrcaProjects();
+  if (!projects.length) return null;
+  const candidates = [mainRepoRoot, inferMainRepoFromWorktreePath(worktreePath), worktreePath].map((p) => p ? stripWinLongPrefix(uriToPath(String(p))) : "").filter(Boolean);
+  for (const candidate of candidates) {
+    const gitHit = projects.find((p) => p.kind !== "folder" && samePath(p.path, candidate));
+    if (gitHit) return gitHit;
+    const anyHit = projects.find((p) => samePath(p.path, candidate));
+    if (anyHit) return anyHit;
+  }
+  return null;
+}
+async function orcaAttachWorktree(args) {
+  if (!orcaWorker) return { ok: false, error: "当前不在 Orca 插件环境" };
+  const wtPath = stripWinLongPrefix(uriToPath(String(args.worktreePath || "")));
+  if (!wtPath) return { ok: false, error: "未指定工作树路径" };
+  const mode = args.mode || "open";
+  const prompt = String(args.prompt || "").trim().slice(0, 4096);
+  try {
+    if (orcaWorker.host.has("workspace.openExternalWorktree")) {
+      const project = await resolveOrcaProjectForPath(wtPath, args.mainRepoRoot);
+      if (project) {
+        const res = await orcaWorker.host.call("workspace.openExternalWorktree", {
+          projectId: project.id,
+          worktreePath: wtPath,
+          mode,
+          ...prompt ? { prompt } : {},
+          ...args.conflict ? { conflict: true } : {},
+          ...project.hostId ? { hostId: project.hostId } : {}
+        });
+        return {
+          ok: true,
+          workspaceId: res?.workspaceId ? String(res.workspaceId) : void 0,
+          imported: Boolean(res?.imported),
+          linked: true
+        };
+      }
+    }
+    if (mode === "open") {
+      const row = await findOrcaWorkspaceByPath(wtPath);
+      if (row?.id) {
+        await orcaWorker.host.call("workspace.open", { workspaceId: row.id });
+        return { ok: true, workspaceId: row.id, linked: true };
+      }
+    }
+    return { ok: false, error: "未在 Orca 项目中找到对应仓库，无法联动左侧分支树" };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
+}
+
 // src/server/worktree/deps.ts
 function pathEntryExists(targetPath) {
   try {
@@ -3430,19 +3537,23 @@ async function cleanupConflictWorktreeAfterMerge(wtPath, options = {}) {
     }
   }
   let returnConversationId = "";
-  try {
-    const sess = await ensureConversationForWorkspace(returnWs, "", false, {
-      mainRepoRoot,
-      isMain: samePath(returnWs, mainRepoRoot)
-    });
-    returnConversationId = String(sess?.conversationId || "");
-  } catch {
+  if (!isOrcaHost()) {
+    try {
+      const sess = await ensureConversationForWorkspace(returnWs, "", false, {
+        mainRepoRoot,
+        isMain: samePath(returnWs, mainRepoRoot)
+      });
+      returnConversationId = String(sess?.conversationId || "");
+    } catch {
+    }
   }
-  const deleteTimer = setTimeout(() => {
-    deleteWorkspaceProjectAndConversations(wtPath, returnWs).catch(() => {
-    });
-  }, process.platform === "win32" ? 2500 : 1800);
-  if (typeof deleteTimer.unref === "function") deleteTimer.unref();
+  if (!isOrcaHost()) {
+    const deleteTimer = setTimeout(() => {
+      deleteWorkspaceProjectAndConversations(wtPath, returnWs).catch(() => {
+      });
+    }, process.platform === "win32" ? 2500 : 1800);
+    if (typeof deleteTimer.unref === "function") deleteTimer.unref();
+  }
   const currentConvId = String(options.currentConversationId || "").trim();
   const willSwitchConversation = Boolean(
     options.canSwitchConversation && returnConversationId && returnConversationId !== currentConvId
@@ -9233,6 +9344,7 @@ ${item.hash}`.toLowerCase();
   }, "POST");
   app2.api("/api/compare/open-host", async (data) => {
     try {
+      if (isOrcaHost()) return { ok: false, fallback: true };
       const compareUrl = String(data?.compareUrl || "").trim();
       const compareParams = data?.params && typeof data.params === "object" ? data.params : null;
       if (!compareUrl) return { ok: false, fallback: true };
@@ -11324,7 +11436,7 @@ function registerWorktreeRoutes(app2) {
         const triggerTaskPlan = Boolean(data.triggerTaskPlan);
         const planExtraContext = String(data.planExtraContext || "").trim().slice(0, 12e3);
         const planExtraDocs = Array.isArray(data.planExtraDocs) ? data.planExtraDocs.slice(0, 8) : [];
-        if (data.openSession !== false) {
+        if (data.openSession !== false && !isOrcaHost()) {
           sessionInfo = await ensureConversationForWorkspace(wtPath, label, false, {
             mainRepoName: basename8(mainRepoRoot),
             isMain: false,
@@ -11517,7 +11629,7 @@ function registerWorktreeRoutes(app2) {
       } else if (deletedRemote) {
         removeMsg = sameBranchName ? `已移除工作树及远端分支 ${wtName}` : `已移除工作树 ${wtName}，并删远端分支 ${effectiveBranch}`;
       }
-      const sessionCleanup = await deleteWorkspaceProjectAndConversations(wtPath, mainRepoRoot).catch((err) => {
+      const sessionCleanup = isOrcaHost() ? { deletedProjectIds: [], deletedConversationIds: [] } : await deleteWorkspaceProjectAndConversations(wtPath, mainRepoRoot).catch((err) => {
         console.error("[git-branches] cleanup project failed:", err?.message || err);
         return {
           deletedProjectIds: [],
@@ -11543,7 +11655,7 @@ function registerWorktreeRoutes(app2) {
     try {
       const repoRoot = await resolveRepoRoot(data.workspace);
       await runGit(repoRoot, ["worktree", "prune", "--expire", "now"]);
-      const orphanRes = await pruneOrphanWorktreeProjects().catch(() => ({ removedProjects: 0, removedConversations: 0 }));
+      const orphanRes = isOrcaHost() ? { removedProjects: 0, removedConversations: 0 } : await pruneOrphanWorktreeProjects().catch(() => ({ removedProjects: 0, removedConversations: 0 }));
       const state = await getRepoState(repoRoot);
       const orphanTip = orphanRes.removedProjects > 0 ? `（含 ${orphanRes.removedProjects} 个残留项目）` : "";
       return { ok: true, message: `已清理失效工作树${orphanTip}`, state };
@@ -11591,7 +11703,7 @@ function registerWorktreeRoutes(app2) {
           await runGit(mainRepoRoot, ["branch", "-d", wt.branch]).catch(() => {
           });
         }
-        const cleanup = await deleteWorkspaceProjectAndConversations(wt.path, mainRepoRoot).catch(() => ({
+        const cleanup = isOrcaHost() ? { deletedProjectIds: [], deletedConversationIds: [] } : await deleteWorkspaceProjectAndConversations(wt.path, mainRepoRoot).catch(() => ({
           deletedProjectIds: [],
           deletedConversationIds: []
         }));
@@ -11723,6 +11835,32 @@ function registerWorktreeRoutes(app2) {
           timingMs: Date.now() - startedAt
         };
       }
+      if (isOrcaHost()) {
+        const mode = forceNew || triggerTaskPlan ? "new-thread" : "open";
+        let planPrompt = "";
+        if (triggerTaskPlan && effectiveBranch && !cMeta) {
+          try {
+            const promptMeta = await resolveZentaoPromptForBranch(mainRepoRoot, effectiveBranch, wtPath, taskKey);
+            if (promptMeta?.prompt) planPrompt = promptMeta.prompt;
+          } catch {
+          }
+        }
+        const attached = await orcaAttachWorktree({
+          worktreePath: wtPath,
+          mainRepoRoot,
+          mode,
+          prompt: planPrompt,
+          conflict: Boolean(cMeta)
+        }).catch((err) => ({ ok: false, linked: false, workspaceId: "", error: err?.message || String(err) }));
+        return {
+          ok: true,
+          conversationId: "",
+          workspaceId: attached.workspaceId || "",
+          orcaLinked: Boolean(attached.linked),
+          timingMs: Date.now() - startedAt,
+          message: attached.ok && attached.linked ? mode === "new-thread" ? "已在 Orca 对应分支中新建会话" : "已切入 Orca 对应分支树工作区" : "已切换工作区（未匹配到 Orca 项目，仅切换本面板视图）"
+        };
+      }
       const info = await ensureConversationForWorkspace(wtPath, effectiveBranch, forceNew, {
         mainRepoName: basename8(mainRepoRoot),
         isMain,
@@ -11809,6 +11947,18 @@ function registerWorktreeRoutes(app2) {
       if (!wtPath || !existsSync14(wtPath)) {
         return { ok: false, error: "工作树目录不存在" };
       }
+      if (isOrcaHost()) {
+        const codeLabel2 = built.codes.join("、");
+        return {
+          ok: true,
+          title: built.title,
+          prompt: built.prompt,
+          codes: built.codes,
+          bindings: freshBindings,
+          timingMs: Date.now() - startedAt,
+          message: `已生成 ${codeLabel2} 缺陷修复指令`
+        };
+      }
       const isMain = typeof data.isMain === "boolean" ? data.isMain : samePath(wtPath, mainRepoRoot);
       const info = await ensureConversationForWorkspace(wtPath, effectiveBranch, true, {
         mainRepoName: basename8(mainRepoRoot),
@@ -11858,7 +12008,7 @@ function registerWorktreeRoutes(app2) {
       const existingWt = worktrees.find((w) => samePath(w.path, wtPath));
       if (existingWt && existsSync14(wtPath)) {
         const title2 = `解冲突 ${sourceBranch} → ${targetEnv}`;
-        const sessionInfo2 = data.openSession !== false ? await ensureConversationForWorkspace(wtPath, title2, false, {
+        const sessionInfo2 = data.openSession !== false && !isOrcaHost() ? await ensureConversationForWorkspace(wtPath, title2, false, {
           mainRepoName: basename8(mainRepoRoot),
           isMain: false,
           isConflict: true
@@ -12015,7 +12165,7 @@ function registerWorktreeRoutes(app2) {
         }
       }
       const title = `解冲突 ${sourceBranch} → ${targetEnv}`;
-      const sessionInfo = data.openSession !== false ? await ensureConversationForWorkspace(wtPath, title, false, {
+      const sessionInfo = data.openSession !== false && !isOrcaHost() ? await ensureConversationForWorkspace(wtPath, title, false, {
         mainRepoName: basename8(mainRepoRoot),
         isMain: false,
         isConflict: true
@@ -13366,6 +13516,17 @@ function registerUpdaterRoutes(app2) {
   const checkUpdateHandler = async (data) => {
     const manifest = readLocalPluginManifest();
     const localVersion = manifest.version;
+    if (isOrcaHost()) {
+      return {
+        ok: true,
+        localVersion,
+        remoteVersion: "",
+        hasUpdate: false,
+        channelUnsupported: true,
+        releaseUrl: "",
+        notes: ""
+      };
+    }
     const force = data?.force === "1" || data?.force === "true" || data?.force === 1 || data?.force === true;
     if (!SUPPORTED_UPDATE_PLUGINS.has(manifest.name)) {
       return {
@@ -13422,6 +13583,9 @@ function registerUpdaterRoutes(app2) {
   app2.api("/api/plugin/check-update", checkUpdateHandler, "GET");
   app2.api("/api/plugin/check-update", checkUpdateHandler, "POST");
   app2.api("/api/plugin/apply-update", async () => {
+    if (isOrcaHost()) {
+      return { ok: false, needExternalCmd: false, error: "Orca 插件请通过 Orca 的插件管理进行更新" };
+    }
     const manifest = readLocalPluginManifest();
     if (!SUPPORTED_UPDATE_PLUGINS.has(manifest.name)) {
       return {
@@ -15656,21 +15820,27 @@ function registerServiceRoutes(app2) {
   }, "POST");
 }
 
+// src/server/app.ts
+function createSidecarApp() {
+  const app2 = new SidecarApp();
+  registerRepoRoutes(app2);
+  registerCompareRoutes(app2);
+  registerBranchRoutes(app2);
+  registerChangesRoutes(app2);
+  registerWorktreeRoutes(app2);
+  registerMrRoutes(app2);
+  registerAiRoutes(app2);
+  registerZentaoRoutes(app2);
+  registerUpdaterRoutes(app2);
+  registerServiceRoutes(app2);
+  return app2;
+}
+
 // src/server/index.ts
 ensureIdeWorktreeDetectionDisabled();
-var app = new SidecarApp();
+var app = createSidecarApp();
 app.page("/", () => new Response(readFileSync17(join17(__dirname, "index.html"), "utf-8"), {
   contentType: "text/html; charset=utf-8",
   headers: { "Cache-Control": "no-store" }
 }));
-registerRepoRoutes(app);
-registerCompareRoutes(app);
-registerBranchRoutes(app);
-registerChangesRoutes(app);
-registerWorktreeRoutes(app);
-registerMrRoutes(app);
-registerAiRoutes(app);
-registerZentaoRoutes(app);
-registerUpdaterRoutes(app);
-registerServiceRoutes(app);
 app.run();

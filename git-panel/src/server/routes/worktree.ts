@@ -9,6 +9,7 @@ import { deleteWorkspaceProjectAndConversations, ensureConversationForWorkspace,
 import { getRepoState, getWorktreesState } from '../git/state.js';
 import { fsPath, runWithConcurrency, samePath, stripWinLongPrefix, uriToPath } from '../platform/runtime.js';
 import { openWorktreeTarget } from '../platform/ide.js';
+import { isOrcaHost, orcaAttachWorktree } from '../orca/host.js';
 
 export function registerWorktreeRoutes(app: SidecarApp): void {
 app.api('/api/worktree/create', async (data) => {
@@ -309,7 +310,7 @@ app.api('/api/worktree/create', async (data) => {
     const triggerTaskPlan = Boolean(data.triggerTaskPlan);
     const planExtraContext = String(data.planExtraContext || '').trim().slice(0, 12000);
     const planExtraDocs = Array.isArray(data.planExtraDocs) ? data.planExtraDocs.slice(0, 8) : [];
-    if (data.openSession !== false) {
+    if (data.openSession !== false && !isOrcaHost()) {
       sessionInfo = await ensureConversationForWorkspace(wtPath, label, false, {
         mainRepoName: basename(mainRepoRoot),
         isMain: false,
@@ -533,13 +534,15 @@ app.api('/api/worktree/remove', async (data) => {
         : `已移除工作树 ${wtName}，并删远端分支 ${effectiveBranch}`;
     }
 
-    const sessionCleanup = await deleteWorkspaceProjectAndConversations(wtPath, mainRepoRoot).catch((err) => {
-      console.error('[git-branches] cleanup project failed:', err?.message || err);
-      return {
-        deletedProjectIds: [],
-        deletedConversationIds: [],
-      };
-    });
+    const sessionCleanup = isOrcaHost()
+      ? { deletedProjectIds: [] as string[], deletedConversationIds: [] as string[] }
+      : await deleteWorkspaceProjectAndConversations(wtPath, mainRepoRoot).catch((err) => {
+          console.error('[git-branches] cleanup project failed:', err?.message || err);
+          return {
+            deletedProjectIds: [],
+            deletedConversationIds: [],
+          };
+        });
     invalidateWorkspaceSessionCache(wtPath);
 
     const nextWs = samePath(wtPath, repoRoot) ? mainRepoRoot : repoRoot;
@@ -561,7 +564,9 @@ app.api('/api/worktree/prune', async (data) => {
   try {
     const repoRoot = await resolveRepoRoot(data.workspace);
     await runGit(repoRoot, ['worktree', 'prune', '--expire', 'now']);
-    const orphanRes = await pruneOrphanWorktreeProjects().catch(() => ({ removedProjects: 0, removedConversations: 0 }));
+    const orphanRes = isOrcaHost()
+      ? { removedProjects: 0, removedConversations: 0 }
+      : await pruneOrphanWorktreeProjects().catch(() => ({ removedProjects: 0, removedConversations: 0 }));
     const state = await getRepoState(repoRoot);
     const orphanTip = orphanRes.removedProjects > 0
       ? `（含 ${orphanRes.removedProjects} 个残留项目）`
@@ -626,10 +631,12 @@ app.api('/api/worktree/clean-merged', async (data) => {
       if (wt.branch && !PROTECTED_REMOTE_BRANCHES.has(wt.branch)) {
         await runGit(mainRepoRoot, ['branch', '-d', wt.branch]).catch(() => {});
       }
-      const cleanup = await deleteWorkspaceProjectAndConversations(wt.path, mainRepoRoot).catch(() => ({
-        deletedProjectIds: [],
-        deletedConversationIds: [],
-      }));
+      const cleanup = isOrcaHost()
+        ? { deletedProjectIds: [] as string[], deletedConversationIds: [] as string[] }
+        : await deleteWorkspaceProjectAndConversations(wt.path, mainRepoRoot).catch(() => ({
+            deletedProjectIds: [],
+            deletedConversationIds: [],
+          }));
       deletedConversationIds.push(...cleanup.deletedConversationIds);
       cleanedCount += 1;
     }
@@ -768,6 +775,33 @@ app.api('/api/worktree/session', async (data) => {
         timingMs: Date.now() - startedAt,
       };
     }
+    if (isOrcaHost()) {
+      const mode: 'open' | 'new-thread' = forceNew || triggerTaskPlan ? 'new-thread' : 'open';
+      let planPrompt = '';
+      if (triggerTaskPlan && effectiveBranch && !cMeta) {
+        try {
+          const promptMeta = await resolveZentaoPromptForBranch(mainRepoRoot, effectiveBranch, wtPath, taskKey);
+          if (promptMeta?.prompt) planPrompt = promptMeta.prompt;
+        } catch {}
+      }
+      const attached = await orcaAttachWorktree({
+        worktreePath: wtPath,
+        mainRepoRoot,
+        mode,
+        prompt: planPrompt,
+        conflict: Boolean(cMeta),
+      }).catch((err: any) => ({ ok: false, linked: false, workspaceId: '', error: err?.message || String(err) }));
+      return {
+        ok: true,
+        conversationId: '',
+        workspaceId: attached.workspaceId || '',
+        orcaLinked: Boolean(attached.linked),
+        timingMs: Date.now() - startedAt,
+        message: attached.ok && attached.linked
+          ? (mode === 'new-thread' ? '已在 Orca 对应分支中新建会话' : '已切入 Orca 对应分支树工作区')
+          : '已切换工作区（未匹配到 Orca 项目，仅切换本面板视图）',
+      };
+    }
     const info = await ensureConversationForWorkspace(wtPath, effectiveBranch, forceNew, {
       mainRepoName: basename(mainRepoRoot),
       isMain,
@@ -865,6 +899,18 @@ app.api('/api/worktree/fix-bug', async (data) => {
     if (!wtPath || !existsSync(wtPath)) {
       return { ok: false, error: '工作树目录不存在' };
     }
+    if (isOrcaHost()) {
+      const codeLabel = built.codes.join('、');
+      return {
+        ok: true,
+        title: built.title,
+        prompt: built.prompt,
+        codes: built.codes,
+        bindings: freshBindings,
+        timingMs: Date.now() - startedAt,
+        message: `已生成 ${codeLabel} 缺陷修复指令`,
+      };
+    }
     const isMain = typeof data.isMain === 'boolean' ? data.isMain : samePath(wtPath, mainRepoRoot);
     const info = await ensureConversationForWorkspace(wtPath, effectiveBranch, true, {
       mainRepoName: basename(mainRepoRoot),
@@ -917,7 +963,7 @@ app.api('/api/worktree/conflict-resolve', async (data) => {
     const existingWt = worktrees.find((w) => samePath(w.path, wtPath));
     if (existingWt && existsSync(wtPath)) {
       const title = `解冲突 ${sourceBranch} → ${targetEnv}`;
-      const sessionInfo = data.openSession !== false
+      const sessionInfo = data.openSession !== false && !isOrcaHost()
         ? await ensureConversationForWorkspace(wtPath, title, false, {
             mainRepoName: basename(mainRepoRoot),
             isMain: false,
@@ -1083,7 +1129,7 @@ app.api('/api/worktree/conflict-resolve', async (data) => {
     }
 
     const title = `解冲突 ${sourceBranch} → ${targetEnv}`;
-    const sessionInfo = data.openSession !== false
+    const sessionInfo = data.openSession !== false && !isOrcaHost()
       ? await ensureConversationForWorkspace(wtPath, title, false, {
           mainRepoName: basename(mainRepoRoot),
           isMain: false,

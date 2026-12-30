@@ -8,14 +8,15 @@ declare module '*.vue' {
 
 export interface SidecarUiApi {
   toggleConversation?: (conversationId: string) => void;
-  toggleAuxPane?: (opts: { tabType: string; uri: string }) => Promise<any>;
+  toggleAuxPane?: (opts: { tabType: string; uri: string; workspace?: string; file?: string }) => Promise<any>;
 }
 
 export interface SidecarAgentApi {
-  sendMessage?: (text: string) => Promise<any>;
+  sendMessage?: (text: string, opts?: { workspace?: string }) => Promise<any>;
 }
 
 export interface SidecarBridge {
+  isOrca?: boolean;
   fetch: (path: string, init?: RequestInit) => Promise<globalThis.Response>;
   conversationId?: string;
   workspaceUris?: string[];

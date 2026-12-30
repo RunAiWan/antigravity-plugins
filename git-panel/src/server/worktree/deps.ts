@@ -8,6 +8,7 @@ import { NO_HOOKS_ARGS, detectMrModsName, getSubmodulePaths, getWorktreesBasic, 
 import { getRepoState } from '../git/state.js';
 import { PROTECTED_REMOTE_BRANCHES } from '../gitlab/index.js';
 import { deleteWorkspaceProjectAndConversations, ensureConversationForWorkspace } from './session.js';
+import { isOrcaHost } from '../orca/host.js';
 
 export function pathEntryExists(targetPath) {
   try {
@@ -1208,18 +1209,22 @@ export async function cleanupConflictWorktreeAfterMerge(wtPath, options: any = {
   // 先查找/复用主工作区目标会话 ID 返回给前端，由前端先平滑切回主会话；
   // 延后 1.8s 再后台删除解冲突工作树的旧会话与旧项目，避免删除当前正激活的会话窗口导致 Antigravity 崩溃/白屏
   let returnConversationId = '';
-  try {
-    const sess = await ensureConversationForWorkspace(returnWs, '', false, {
-      mainRepoRoot,
-      isMain: samePath(returnWs, mainRepoRoot),
-    });
-    returnConversationId = String(sess?.conversationId || '');
-  } catch {}
+  if (!isOrcaHost()) {
+    try {
+      const sess = await ensureConversationForWorkspace(returnWs, '', false, {
+        mainRepoRoot,
+        isMain: samePath(returnWs, mainRepoRoot),
+      });
+      returnConversationId = String(sess?.conversationId || '');
+    } catch {}
+  }
 
-  const deleteTimer = setTimeout(() => {
-    deleteWorkspaceProjectAndConversations(wtPath, returnWs).catch(() => {});
-  }, process.platform === 'win32' ? 2500 : 1800);
-  if (typeof deleteTimer.unref === 'function') deleteTimer.unref();
+  if (!isOrcaHost()) {
+    const deleteTimer = setTimeout(() => {
+      deleteWorkspaceProjectAndConversations(wtPath, returnWs).catch(() => {});
+    }, process.platform === 'win32' ? 2500 : 1800);
+    if (typeof deleteTimer.unref === 'function') deleteTimer.unref();
+  }
 
   const currentConvId = String(options.currentConversationId || '').trim();
   const willSwitchConversation = Boolean(

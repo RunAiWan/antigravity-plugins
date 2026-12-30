@@ -1,0 +1,114 @@
+#!/usr/bin/env node
+import { build as esbuild } from 'esbuild';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const ROOT = resolve(__dirname, '..');
+const DIST_CLIENT = join(ROOT, 'dist', 'client');
+const OUT_DIR = join(ROOT, 'dist', 'orca-plugin');
+
+const args = process.argv.slice(2);
+const skipTypecheck = args.includes('--skip-typecheck');
+
+const pluginId = 'git-panel';
+const displayName = 'GitFlow 工作台';
+const description =
+  '在 Orca 右侧边栏查看当前 Git 分支、工作树（Worktree）、工作区改动、最近提交、代码对比与 MR 流程。';
+
+const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+const version = pkg.version || '2.0.0';
+
+function runCmd(cmd, cmdArgs) {
+  execFileSync(cmd, cmdArgs, {
+    cwd: ROOT,
+    stdio: 'inherit',
+    shell: process.platform === 'win32',
+  });
+}
+
+console.log(`[build:orca] 目标插件: ${pluginId} (${displayName}) v${version}`);
+
+if (!skipTypecheck) {
+  console.log('[build:orca] 1/4 TypeScript 类型检查...');
+  runCmd('npm', ['run', 'typecheck']);
+} else {
+  console.log('[build:orca] 1/4 跳过类型检查 (--skip-typecheck)');
+}
+
+console.log('[build:orca] 2/4 Vite 构建前端单文件 panel...');
+runCmd('npx', ['vite', 'build']);
+
+const builtHtmlPath = join(DIST_CLIENT, 'index.html');
+if (!existsSync(builtHtmlPath)) {
+  throw new Error(`前端产物不存在: ${builtHtmlPath}`);
+}
+
+rmSync(OUT_DIR, { recursive: true, force: true });
+mkdirSync(OUT_DIR, { recursive: true });
+
+console.log('[build:orca] 3/4 esbuild 打包 Orca worker (main.mjs)...');
+await esbuild({
+  entryPoints: [join(ROOT, 'src/server/orca-entry.ts')],
+  outfile: join(OUT_DIR, 'main.mjs'),
+  bundle: true,
+  platform: 'node',
+  target: 'node20',
+  format: 'esm',
+  charset: 'utf8',
+  legalComments: 'none',
+  alias: {
+    sidecar_sdk: join(ROOT, 'src/server/orca/sidecar-sdk-shim.ts'),
+  },
+  define: {
+    __PLUGIN_NAME__: JSON.stringify(pluginId),
+    __PLUGIN_DISPLAY_NAME__: JSON.stringify(displayName),
+    __PLUGIN_VERSION__: JSON.stringify(version),
+  },
+  banner: {
+    js: '// Built by git-panel (Orca plugin worker)\n',
+  },
+});
+
+console.log('[build:orca] 4/4 生成 orca-plugin.json 与 panel.html...');
+const rawHtml = readFileSync(builtHtmlPath, 'utf8');
+// Antigravity injects /preload.js; Orca frames get window.orca from the frame shell instead.
+const panelHtml = rawHtml.replace(/^\s*<script src="\/preload\.js"><\/script>\s*$/m, '');
+writeFileSync(join(OUT_DIR, 'panel.html'), panelHtml, 'utf8');
+
+const manifest = {
+  $schema: 'https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json',
+  manifestVersion: 2,
+  execution: 'trusted-worker',
+  id: pluginId,
+  name: displayName,
+  version,
+  description,
+  author: { name: 'RunAiWan' },
+  license: 'MIT',
+  engines: { orca: '>=1.4.291' },
+  pluginApi: 1,
+  main: 'main.mjs',
+  capabilities: [
+    { kind: 'workspace:read' },
+    { kind: 'workspace:write' },
+    { kind: 'agent:launch' },
+  ],
+  contributes: {
+    panels: [
+      {
+        id: 'git-panel',
+        title: displayName,
+        icon: 'branch',
+        entry: 'panel.html',
+        ui: 'html',
+        whenHidden: 'keep',
+      },
+    ],
+  },
+};
+writeFileSync(join(OUT_DIR, 'orca-plugin.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+
+console.log(`[build:orca] 完成！Orca 插件目录: ${OUT_DIR}`);

@@ -4,6 +4,7 @@ import type { SidecarApp } from 'sidecar_sdk';
 import { getGitCurrentUser, isSameGitUser, resolveRepoRoot, runGit } from '../git/core.js';
 import { buildHostCompareScript, connectCdpWs, extractLineSnippetFromDiff, findFirstConflictMarkerLine, get_cachedCompareCdpWsUrl, isSafeGitRef, parseFirstChangedLineFromDiff, parseNumstatNewPath, parsePorcelainBlame, readCompareSide, readGitBlobSafe, readWorktreeFileSafe, resolveAntigravityPortFile, set_cachedCompareCdpWsUrl } from '../compare/index.js';
 import { readIdeEditorSettings } from '../platform/ide.js';
+import { isOrcaHost } from '../orca/host.js';
 
 export function registerCompareRoutes(app: SidecarApp): void {
 app.api('/api/file-compare', async (data) => {
@@ -500,6 +501,7 @@ app.api('/api/revert-hunk', async (data) => {
 
 app.api('/api/compare/open-host', async (data) => {
   try {
+    if (isOrcaHost()) return { ok: false, fallback: true };
     const compareUrl = String(data?.compareUrl || '').trim();
     const compareParams = data?.params && typeof data.params === 'object' ? data.params : null;
     if (!compareUrl) return { ok: false, fallback: true };

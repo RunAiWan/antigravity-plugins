@@ -83,15 +83,16 @@ let hoverTimer: number | null = null;
 
 // 对齐 git-branches：按宿主 --gb-bg 亮度判定亮/暗主题，驱动 IDE 配色变量
 function syncTheme(): void {
-  let light = false;
+  let light = document.documentElement.classList.contains('light');
   try {
-    const bg = getComputedStyle(document.documentElement).getPropertyValue('--gb-bg').trim();
-    const m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+    // 通过 computed color 归一化任意 CSS 颜色写法（#fff、rgb(255 255 255)、oklch 等）。
+    const probe = document.createElement('span');
+    probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;color:var(--gb-bg, #101014)';
+    document.body.appendChild(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    const m = color.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i);
     if (m) light = (Number(m[1]) * 299 + Number(m[2]) * 587 + Number(m[3]) * 114) / 1000 > 140;
-    else if (/^#([0-9a-f]{6})$/i.test(bg)) {
-      const h = bg.slice(1);
-      light = (parseInt(h.slice(0, 2), 16) * 299 + parseInt(h.slice(2, 4), 16) * 587 + parseInt(h.slice(4, 6), 16) * 114) / 1000 > 140;
-    }
   } catch {}
   isLightTheme.value = light;
 }
@@ -1104,16 +1105,33 @@ function handleDocMouseDown(e: MouseEvent): void {
   }
 }
 
+let themeObserver: MutationObserver | null = null;
+let disposeOrcaTheme: (() => void) | null = null;
 onMounted(() => {
   syncTheme();
   window.addEventListener('keydown', handleKeydown);
   window.addEventListener('resize', repositionPopover);
   document.addEventListener('mousedown', handleDocMouseDown);
+  // 宿主切换深浅色时实时刷新差异视图的亮/暗配色。
+  try {
+    themeObserver = new MutationObserver(() => syncTheme());
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style'] });
+  } catch {}
+  try {
+    const sub = (window as any).orca?.on?.('theme', () => syncTheme());
+    if (sub?.dispose) {
+      disposeOrcaTheme = () => sub.dispose();
+    }
+  } catch {}
 });
 onUnmounted(() => {
   window.removeEventListener('keydown', handleKeydown);
   window.removeEventListener('resize', repositionPopover);
   document.removeEventListener('mousedown', handleDocMouseDown);
+  themeObserver?.disconnect();
+  themeObserver = null;
+  disposeOrcaTheme?.();
+  disposeOrcaTheme = null;
   if (hoverTimer !== null) { window.clearTimeout(hoverTimer); hoverTimer = null; }
   if (popoverHideTimer !== null) { window.clearTimeout(popoverHideTimer); popoverHideTimer = null; }
   if (confirmRevertTimer !== null) { window.clearTimeout(confirmRevertTimer); confirmRevertTimer = null; }
@@ -1489,6 +1507,9 @@ onUnmounted(() => {
 .cmp-overlay.is-standalone {
   padding: 0;
   background: var(--gb-bg);
+}
+html.light .cmp-overlay:not(.is-standalone) {
+  background: var(--gb-mask);
 }
 .cmp-shell {
   width: 100%;
@@ -1909,8 +1930,8 @@ onUnmounted(() => {
   left: 0;
   right: 0;
   min-height: 3px;
-  background: rgba(255, 255, 255, 0.16);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28);
+  background: color-mix(in srgb, var(--gb-fg) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gb-fg) 24%, transparent);
   pointer-events: none;
 }
 

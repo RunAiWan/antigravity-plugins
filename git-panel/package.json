@@ -1,6 +1,6 @@
 {
   "name": "git-panel",
-  "version": "2.0.38",
+  "version": "2.0.39",
   "private": true,
   "type": "module",
   "description": "Git 面板 - Antigravity Git 分支、工作树、MR 与代码对比插件（Vue 3 + TypeScript + Node.js TS 模块化重构版）",
@@ -12,7 +12,8 @@
     "build:client": "vite build",
     "build": "node scripts/build.mjs",
     "deploy": "node scripts/deploy.mjs",
-    "deploy:local": "node scripts/deploy.mjs"
+    "deploy:local": "node scripts/deploy.mjs",
+    "build:orca": "node scripts/build-orca.mjs"
   },
   "dependencies": {
     "vue": "^3.5.13"

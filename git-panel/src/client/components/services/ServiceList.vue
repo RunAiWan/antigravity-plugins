@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import type { DevScriptItem, DevServiceItem, WorktreeItem } from '@shared/types';
 import { copyToClipboard, openExternalUrl } from '@/api/client';
-import { openWorktreeSession, repoStore } from '@/stores/repo';
+import { openWorktreeSession, repoStore, resetMainScrollTop } from '@/stores/repo';
 import {
   servicesStore,
   getCustomLaunchPref,
@@ -210,6 +210,7 @@ function jumpToConversation(svc: DevServiceItem): void {
   if (!svc.conversationId || isCurrentConversation(svc.conversationId)) return;
   if (window.sidecar?.ui?.toggleConversation) {
     window.sidecar.ui.toggleConversation(svc.conversationId);
+    resetMainScrollTop();
   } else {
     showToast('当前环境暂不支持直接跳转会话', 'info');
   }
@@ -230,6 +231,7 @@ async function handleSwitchServiceSession(svc: DevServiceItem): Promise<void> {
   if (switchingKey.value) return;
   if (svc.conversationId && window.sidecar?.ui?.toggleConversation) {
     window.sidecar.ui.toggleConversation(svc.conversationId);
+    resetMainScrollTop();
     return;
   }
   if (!svc.cwd) {

@@ -287,6 +287,18 @@ export function syncFromHostWorkspaces(uris: string[]): void {
   }
 }
 
+export function resetMainScrollTop(): void {
+  if (typeof document === 'undefined') return;
+  const doReset = () => {
+    const el = document.querySelector<HTMLElement>('.main-scroll');
+    if (el) el.scrollTop = 0;
+  };
+  doReset();
+  if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(doReset);
+  }
+}
+
 export async function openWorktreeSession(
   wtPath: string,
   branchHint = '',
@@ -326,6 +338,7 @@ export async function openWorktreeSession(
       if (res.conversationId !== window.sidecar.conversationId || forceNew) {
         window.sidecar.ui.toggleConversation(res.conversationId);
       }
+      resetMainScrollTop();
       showToast(res.message || '已切换会话窗口', 'ok');
       return true;
     }
@@ -333,6 +346,7 @@ export async function openWorktreeSession(
     repoStore.activeWorkspace = wtPath;
     repoStore.etag = '';
     await loadState(false);
+    resetMainScrollTop();
     return true;
   } catch (err: any) {
     showToast(err?.message || '切换会话失败', 'err');
@@ -363,7 +377,8 @@ export async function sendTaskPlanToCurrentSession(
       showToast(res.error || '生成任务计划失败', 'err');
       return false;
     }
-    await window.sidecar.agent.sendMessage(res.prompt);
+    await window.sidecar.agent.sendMessage(res.prompt, { workspace: wtPath });
+    resetMainScrollTop();
     showToast(`已向当前对话发送任务计划：${res.title || res.item?.displayId || branchHint}`, 'ok', 4000);
     return true;
   } catch (err: any) {
@@ -406,7 +421,7 @@ export async function triggerFixBugWithSkill(opts: {
       if (res.bindings && typeof res.bindings === 'object' && repoStore.repo) {
         repoStore.repo.zentaoBindings = res.bindings;
       }
-      await window.sidecar.agent.sendMessage(res.prompt);
+      await window.sidecar.agent.sendMessage(res.prompt, { workspace: wtPath });
       const codeLabel = Array.isArray(res.codes) && res.codes.length
         ? res.codes.join('、')
         : bugs.map((b) => b.code || b.displayId || b.id).filter(Boolean).join('、');
@@ -443,6 +458,18 @@ export async function triggerFixBugWithSkill(opts: {
       showToast(res.message || '已为该工作树新建会话并触发修复', 'ok', 4000);
       return true;
     }
+    if (res.prompt && window.sidecar?.agent?.sendMessage) {
+      // Orca 没有 Antigravity 会话 ID：直接切到目标工作区并让 Orca 在该工作区的智能体里执行修复指令
+      repoStore.activeWorkspace = wtPath;
+      repoStore.etag = '';
+      await loadState(false);
+      await window.sidecar.agent.sendMessage(res.prompt, { workspace: wtPath });
+      const codeLabel = Array.isArray(res.codes) && res.codes.length
+        ? res.codes.join('、')
+        : bugs.map((b) => b.code || b.displayId || b.id).filter(Boolean).join('、');
+      showToast(`已向 Orca 智能体发送修复指令：${codeLabel}`, 'ok', 4000);
+      return true;
+    }
     showToast(res.message || '已创建缺陷修复会话', 'ok', 4000);
     return true;
   } catch (err: any) {
@@ -461,6 +488,7 @@ export async function switchWorkspace(nextWs: string, syncSession = true): Promi
   repoStore.activeWorkspace = nextWs;
   repoStore.etag = '';
   await loadState(false);
+  resetMainScrollTop();
 }
 
 export async function loadInstalledIdes(): Promise<void> {
@@ -481,6 +509,13 @@ export async function openFileInIdeOrPane(
 ): Promise<void> {
   const ws = opts.workspace || repoStore.repo?.repoRoot || repoStore.activeWorkspace;
   if (!ws || !file) return;
+  // Orca：优先用 Orca 自带编辑器打开文件
+  if ((window.sidecar as any)?.isOrca && window.sidecar?.ui?.toggleAuxPane) {
+    try {
+      const opened = await window.sidecar.ui.toggleAuxPane({ tabType: 'fileView', uri: '', workspace: ws, file });
+      if (opened !== false) return;
+    } catch {}
+  }
   let line = opts.line && opts.line > 0 ? opts.line : 1;
   if (!opts.line) {
     try {
@@ -513,11 +548,11 @@ export async function openFileInIdeOrPane(
     const baseUri = `${prefix}/${fileSegs}`;
     const uriWithLine = line > 1 ? `${baseUri}#L${line}` : baseUri;
     try {
-      const r = await window.sidecar.ui.toggleAuxPane({ tabType: 'fileView', uri: uriWithLine });
+      const r = await window.sidecar.ui.toggleAuxPane({ tabType: 'fileView', uri: uriWithLine, workspace: ws, file });
       if (r !== false) return;
     } catch {}
     try {
-      await window.sidecar.ui.toggleAuxPane({ tabType: 'fileView', uri: baseUri });
+      await window.sidecar.ui.toggleAuxPane({ tabType: 'fileView', uri: baseUri, workspace: ws, file });
       return;
     } catch {}
   }

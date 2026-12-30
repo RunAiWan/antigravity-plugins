@@ -200,7 +200,7 @@ export async function startAiResolveConflicts(files?: string[]): Promise<void> {
       stopAiPollTimerIfIdle();
       if (res.noCli && window.sidecar?.agent?.sendMessage) {
         const list = (repoStore.repo?.changes?.conflictFiles || []).map((f) => `- ${f.file}`).join('\n');
-        window.sidecar.agent.sendMessage(`请帮我解决当前仓库（${ws}）中的 Git 合并冲突：\n${list}`);
+        window.sidecar.agent.sendMessage(`请帮我解决当前仓库（${ws}）中的 Git 合并冲突：\n${list}`, { workspace: ws });
         showToast('未检测到可用 AI CLI，已将冲突文件发送至对话助手', 'info');
         return;
       }

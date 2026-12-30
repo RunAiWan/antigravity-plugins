@@ -1152,7 +1152,7 @@ function sendJenkinsChoice(): void {
   display: block;
 }
 .mr-step.is-done .mr-step-icon {
-  color: color-mix(in srgb, #34d399 82%, var(--gb-fg));
+  color: color-mix(in srgb, var(--gb-green) 72%, var(--gb-fg));
 }
 .mr-step.is-done .mr-step-icon :deep(circle) {
   fill: rgba(52, 211, 153, 0.12);

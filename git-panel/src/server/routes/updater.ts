@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import type { SidecarApp } from 'sidecar_sdk';
 import { buildExtraPath } from '../platform/runtime.js';
 import { UPDATE_CACHE_TTL_MS, compareSemver, fetchRemoteReleaseInfo, get_updateCheckMemCache, readLocalPluginManifest, readLocalPluginVersion, set_updateCheckMemCache } from '../updater/index.js';
+import { isOrcaHost } from '../orca/host.js';
 
 function runGitUpdate(args: string[], timeoutMs = 30000): Promise<void> {
   const env = { ...process.env, PATH: buildExtraPath() };
@@ -22,6 +23,17 @@ export function registerUpdaterRoutes(app: SidecarApp): void {
 const checkUpdateHandler = async (data) => {
   const manifest = readLocalPluginManifest();
   const localVersion = manifest.version;
+  if (isOrcaHost()) {
+    return {
+      ok: true,
+      localVersion,
+      remoteVersion: '',
+      hasUpdate: false,
+      channelUnsupported: true,
+      releaseUrl: '',
+      notes: '',
+    };
+  }
   const force = data?.force === '1' || data?.force === 'true' || data?.force === 1 || data?.force === true;
   if (!SUPPORTED_UPDATE_PLUGINS.has(manifest.name)) {
     return {
@@ -77,6 +89,9 @@ app.api('/api/plugin/check-update', checkUpdateHandler, 'GET');
 app.api('/api/plugin/check-update', checkUpdateHandler, 'POST');
 
 app.api('/api/plugin/apply-update', async () => {
+  if (isOrcaHost()) {
+    return { ok: false, needExternalCmd: false, error: 'Orca 插件请通过 Orca 的插件管理进行更新' };
+  }
   const manifest = readLocalPluginManifest();
   if (!SUPPORTED_UPDATE_PLUGINS.has(manifest.name)) {
     return {
