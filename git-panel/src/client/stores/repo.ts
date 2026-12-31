@@ -566,7 +566,6 @@ export async function openFileInIdeOrPane(
 }
 
 export async function checkPluginUpdate(force = false, notifyIfNew = false): Promise<void> {
-  if (window.sidecar?.isOrca) return;
   if (repoStore.checkingUpdate) return;
   repoStore.checkingUpdate = true;
   const prevRemote = repoStore.updateInfo?.hasUpdate ? repoStore.updateInfo.remoteVersion : '';

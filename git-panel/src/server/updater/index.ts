@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { __dirname } from '../platform/runtime.js';
 
@@ -21,15 +21,22 @@ export function compareSemver(a, b) {
 }
 
 export function readLocalPluginManifest() {
-  try {
-    const pkg = JSON.parse(readFileSync(join(__dirname, '..', '..', 'plugin.json'), 'utf8'));
-    return {
-      name: String(pkg?.name || '').trim(),
-      version: String(pkg?.version || '1.0.0').trim(),
-    };
-  } catch {
-    return { name: '', version: '1.0.0' };
+  // SevMind 就近读取 dist/orca-plugin/orca-plugin.json；Antigravity 读取插件根目录的 plugin.json。
+  const candidates = [
+    join(__dirname, 'orca-plugin.json'),
+    join(__dirname, '..', '..', 'plugin.json'),
+  ];
+  for (const filePath of candidates) {
+    if (!existsSync(filePath)) continue;
+    try {
+      const pkg = JSON.parse(readFileSync(filePath, 'utf8'));
+      return {
+        name: String(pkg?.id || pkg?.name || '').trim(),
+        version: String(pkg?.version || '1.0.0').trim(),
+      };
+    } catch {}
   }
+  return { name: '', version: '1.0.0' };
 }
 
 export function readLocalPluginVersion() {

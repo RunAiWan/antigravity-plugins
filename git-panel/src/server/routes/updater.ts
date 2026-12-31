@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import type { SidecarApp } from 'sidecar_sdk';
-import { buildExtraPath } from '../platform/runtime.js';
+import { __dirname, buildExtraPath } from '../platform/runtime.js';
 import { UPDATE_CACHE_TTL_MS, compareSemver, fetchRemoteReleaseInfo, get_updateCheckMemCache, readLocalPluginManifest, readLocalPluginVersion, set_updateCheckMemCache } from '../updater/index.js';
 import { isOrcaHost } from '../orca/host.js';
 
@@ -23,17 +23,6 @@ export function registerUpdaterRoutes(app: SidecarApp): void {
 const checkUpdateHandler = async (data) => {
   const manifest = readLocalPluginManifest();
   const localVersion = manifest.version;
-  if (isOrcaHost()) {
-    return {
-      ok: true,
-      localVersion,
-      remoteVersion: '',
-      hasUpdate: false,
-      channelUnsupported: true,
-      releaseUrl: '',
-      notes: '',
-    };
-  }
   const force = data?.force === '1' || data?.force === 'true' || data?.force === 1 || data?.force === true;
   if (!SUPPORTED_UPDATE_PLUGINS.has(manifest.name)) {
     return {
@@ -88,9 +77,134 @@ const checkUpdateHandler = async (data) => {
 app.api('/api/plugin/check-update', checkUpdateHandler, 'GET');
 app.api('/api/plugin/check-update', checkUpdateHandler, 'POST');
 
+const SEVMIND_PLUGIN_REPO = 'https://github.com/RunAiWan/antigravity-plugins.git';
+const SEVMIND_PLUGIN_SUBDIR = 'git-panel';
+
+function sourceDirHasBuild(sourceDir: string): boolean {
+  if (!sourceDir || !existsSync(join(sourceDir, 'package.json'))) return false;
+  return existsSync(join(sourceDir, 'scripts', 'build-sevmind.mjs'))
+    || existsSync(join(sourceDir, 'scripts', 'build-orca.mjs'));
+}
+
+function resolveSevMindPluginSourceDir(): string {
+  // Development plugin path: <repo>/git-panel/dist/orca-plugin -> <repo>/git-panel
+  const fromDist = resolve(__dirname, '..', '..');
+  if (sourceDirHasBuild(fromDist)) return fromDist;
+  const cached = join(homedir(), '.sevmind', 'git-panel-src', SEVMIND_PLUGIN_SUBDIR);
+  if (sourceDirHasBuild(cached)) return cached;
+  return '';
+}
+
+function runCommand(command: string, args: string[], cwd: string, timeoutMs: number): Promise<string> {
+  const env = { ...process.env, PATH: buildExtraPath() };
+  return new Promise<string>((resolvePromise, rejectPromise) => {
+    execFile(
+      command,
+      args,
+      {
+        cwd,
+        timeout: timeoutMs,
+        windowsHide: true,
+        env,
+        shell: process.platform === 'win32',
+        maxBuffer: 16 * 1024 * 1024,
+      },
+      (err, stdout, stderr) => {
+        if (err) {
+          const detail = String(stderr || stdout || err.message || '').trim().split(/\r?\n/).slice(-4).join(' | ');
+          rejectPromise(new Error(detail || err.message));
+        } else {
+          resolvePromise(String(stdout || ''));
+        }
+      },
+    );
+  });
+}
+
+function copyBuiltSevMindPlugin(sourceOutDir: string, targetOutDir: string): void {
+  if (resolve(sourceOutDir) === resolve(targetOutDir)) return;
+  for (const name of readdirSync(sourceOutDir)) {
+    cpSync(join(sourceOutDir, name), join(targetOutDir, name), { recursive: true, force: true });
+  }
+}
+
+async function applySevMindUpdate(): Promise<any> {
+  const pluginOutDir = __dirname;
+  let sourceDir = resolveSevMindPluginSourceDir();
+  const manualFallback = () => {
+    const cdTarget = sourceDir || join(homedir(), '.sevmind', 'git-panel-src', SEVMIND_PLUGIN_SUBDIR);
+    return `cd "${cdTarget}" && git pull --ff-only && npm run build:sevmind`;
+  };
+  try {
+    if (!sourceDir) {
+      // Installed (non-dev) plugin: clone source next to plugin data and build from there.
+      const cacheRoot = join(homedir(), '.sevmind', 'git-panel-src');
+      const cloneDir = join(cacheRoot, SEVMIND_PLUGIN_SUBDIR);
+      mkdirSync(cacheRoot, { recursive: true });
+      if (existsSync(join(cacheRoot, '.git'))) {
+        try {
+          await runCommand('git', ['-C', cacheRoot, 'pull', '--ff-only'], cacheRoot, 60000);
+        } catch {
+          await runCommand('git', ['-C', cacheRoot, 'fetch', '--depth', '1', 'origin', 'main'], cacheRoot, 60000);
+          await runCommand('git', ['-C', cacheRoot, 'reset', '--hard', 'origin/main'], cacheRoot, 30000);
+        }
+      } else {
+        if (existsSync(cacheRoot)) {
+          try { rmSync(cacheRoot, { recursive: true, force: true }); } catch {}
+        }
+        await runCommand('git', ['clone', '--depth', '1', SEVMIND_PLUGIN_REPO, cacheRoot], homedir(), 90000);
+      }
+      sourceDir = cloneDir;
+    } else {
+      // Local checkout (dev plugin): update from the remote repository without touching user changes on failure.
+      const inside = await runCommand('git', ['-C', sourceDir, 'rev-parse', '--is-inside-work-tree'], sourceDir, 10000);
+      if (inside.trim() === 'true') {
+        try {
+          await runCommand('git', ['-C', sourceDir, 'pull', '--ff-only'], sourceDir, 60000);
+        } catch (pullErr: any) {
+          const status = await runCommand('git', ['-C', sourceDir, 'status', '--porcelain'], sourceDir, 10000);
+          if (status.trim()) {
+            throw new Error(`本地仓库有未提交改动，无法自动快进更新：${pullErr?.message || pullErr}`);
+          }
+          await runCommand('git', ['-C', sourceDir, 'fetch', '--depth', '1', 'origin', 'main'], sourceDir, 60000);
+          await runCommand('git', ['-C', sourceDir, 'reset', '--hard', 'origin/main'], sourceDir, 30000);
+        }
+      }
+    }
+    if (!existsSync(join(sourceDir, 'node_modules'))) {
+      await runCommand('npm', ['install', '--no-audit', '--no-fund'], sourceDir, 180000);
+    }
+    await runCommand('npm', ['run', 'build:sevmind'], sourceDir, 180000);
+    const builtOutDir = join(sourceDir, 'dist', 'orca-plugin');
+    if (!existsSync(join(builtOutDir, 'orca-plugin.json'))) {
+      throw new Error(`构建产物缺失: ${builtOutDir}`);
+    }
+    copyBuiltSevMindPlugin(builtOutDir, pluginOutDir);
+    set_updateCheckMemCache(null);
+    const cachePath = join(homedir(), '.gemini', 'antigravity', 'cache', `antigravity-plugins-update-git-panel.json`);
+    try { rmSync(cachePath, { force: true }); } catch {}
+    const newVer = readLocalPluginVersion();
+    return {
+      ok: true,
+      updated: true,
+      restarting: false,
+      hotReload: true,
+      version: newVer,
+      message: `已从远程仓库更新至 v${newVer}，正在刷新…`,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      needExternalCmd: true,
+      command: manualFallback(),
+      error: err?.message || '从远程仓库更新失败',
+    };
+  }
+}
+
 app.api('/api/plugin/apply-update', async () => {
   if (isOrcaHost()) {
-    return { ok: false, needExternalCmd: false, error: 'Orca 插件请通过 Orca 的插件管理进行更新' };
+    return await applySevMindUpdate();
   }
   const manifest = readLocalPluginManifest();
   if (!SUPPORTED_UPDATE_PLUGINS.has(manifest.name)) {

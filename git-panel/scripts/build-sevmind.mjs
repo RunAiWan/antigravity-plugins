@@ -16,7 +16,7 @@ const skipTypecheck = args.includes('--skip-typecheck');
 const pluginId = 'git-panel';
 const displayName = 'GitFlow 工作台';
 const description =
-  '在 Orca 右侧边栏查看当前 Git 分支、工作树（Worktree）、工作区改动、最近提交、代码对比与 MR 流程。';
+  '在 SevMind 右侧边栏查看当前 Git 分支、工作树（Worktree）、工作区改动、最近提交、代码对比与 MR 流程。';
 
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
 const version = pkg.version || '2.0.0';
@@ -29,16 +29,16 @@ function runCmd(cmd, cmdArgs) {
   });
 }
 
-console.log(`[build:orca] 目标插件: ${pluginId} (${displayName}) v${version}`);
+console.log(`[build:sevmind] 目标插件: ${pluginId} (${displayName}) v${version}`);
 
 if (!skipTypecheck) {
-  console.log('[build:orca] 1/4 TypeScript 类型检查...');
+  console.log('[build:sevmind] 1/4 TypeScript 类型检查...');
   runCmd('npm', ['run', 'typecheck']);
 } else {
-  console.log('[build:orca] 1/4 跳过类型检查 (--skip-typecheck)');
+  console.log('[build:sevmind] 1/4 跳过类型检查 (--skip-typecheck)');
 }
 
-console.log('[build:orca] 2/4 Vite 构建前端单文件 panel...');
+console.log('[build:sevmind] 2/4 Vite 构建前端单文件 panel...');
 runCmd('npx', ['vite', 'build']);
 
 const builtHtmlPath = join(DIST_CLIENT, 'index.html');
@@ -49,7 +49,7 @@ if (!existsSync(builtHtmlPath)) {
 rmSync(OUT_DIR, { recursive: true, force: true });
 mkdirSync(OUT_DIR, { recursive: true });
 
-console.log('[build:orca] 3/4 esbuild 打包 Orca worker (main.mjs)...');
+console.log('[build:sevmind] 3/4 esbuild 打包 SevMind worker (main.mjs)...');
 await esbuild({
   entryPoints: [join(ROOT, 'src/server/orca-entry.ts')],
   outfile: join(OUT_DIR, 'main.mjs'),
@@ -68,13 +68,13 @@ await esbuild({
     __PLUGIN_VERSION__: JSON.stringify(version),
   },
   banner: {
-    js: '// Built by git-panel (Orca plugin worker)\n',
+    js: '// Built by git-panel (SevMind plugin worker)\n',
   },
 });
 
-console.log('[build:orca] 4/4 生成 orca-plugin.json 与 panel.html...');
+console.log('[build:sevmind] 4/4 生成 orca-plugin.json 与 panel.html...');
 const rawHtml = readFileSync(builtHtmlPath, 'utf8');
-// Antigravity injects /preload.js; Orca frames get window.orca from the frame shell instead.
+// Antigravity injects /preload.js; SevMind frames get window.orca from the frame shell instead.
 const panelHtml = rawHtml.replace(/^\s*<script src="\/preload\.js"><\/script>\s*$/m, '');
 writeFileSync(join(OUT_DIR, 'panel.html'), panelHtml, 'utf8');
 
@@ -111,4 +111,4 @@ const manifest = {
 };
 writeFileSync(join(OUT_DIR, 'orca-plugin.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
 
-console.log(`[build:orca] 完成！Orca 插件目录: ${OUT_DIR}`);
+console.log(`[build:sevmind] 完成！SevMind 插件目录: ${OUT_DIR}`);

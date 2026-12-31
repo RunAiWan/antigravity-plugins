@@ -1,6 +1,6 @@
 /**
  * Orca `trusted-worker` entry for git-panel.
- * Bundled to `main.mjs` by `scripts/build-orca.mjs`; Orca calls the default export `activate(orca)`
+ * Bundled to `main.mjs` by `scripts/build-sevmind.mjs`; Orca calls the default export `activate(orca)`
  * when the first panel request starts the worker.
  */
 import { createSidecarApp } from './app.js';

@@ -298,7 +298,7 @@ function decodeCliBuffer(buf) {
   return utf8;
 }
 function copyTextToOsClipboard(text) {
-  return new Promise((resolve14, reject) => {
+  return new Promise((resolve15, reject) => {
     const str = String(text ?? "");
     let cmds;
     if (process.platform === "darwin") {
@@ -324,7 +324,7 @@ function copyTextToOsClipboard(text) {
         settled = true;
         if (timer) clearTimeout(timer);
         if (err) tryNext(idx + 1);
-        else resolve14(true);
+        else resolve15(true);
       };
       try {
         const child = spawn(bin, args, { windowsHide: true, stdio: ["pipe", "ignore", "ignore"] });
@@ -890,9 +890,9 @@ async function runGlab(cwd, args, timeoutMs = 3e4, opts = {}) {
   } else if (opts.injectToken && !env.GITLAB_TOKEN && !env.GL_TOKEN) {
     env.GITLAB_TOKEN = opts.injectToken;
   }
-  return new Promise((resolve14) => {
+  return new Promise((resolve15) => {
     const onDone = (err, stdout, stderr) => {
-      resolve14({
+      resolve15({
         ok: !err,
         stdout: String(stdout || ""),
         stderr: String(stderr || ""),
@@ -10076,7 +10076,7 @@ async function runAiPrompt(prompt, cwd, timeoutMs = 2e4, model = "", onSpawn = n
   return runClaudePrompt(prompt, cwd, timeoutMs, model, onSpawn);
 }
 function runClaudePrompt(prompt, cwd, timeoutMs = 2e4, model = "", onSpawn = null) {
-  return new Promise((resolve14, reject) => {
+  return new Promise((resolve15, reject) => {
     const bin = findClaudeBin();
     const args = ["-p", "--no-session-persistence", "--tools", "", "--effort", "low"];
     if (model) args.push("--model", model);
@@ -10156,7 +10156,7 @@ function runClaudePrompt(prompt, cwd, timeoutMs = 2e4, model = "", onSpawn = nul
           reject(new Error(fullErr || `claude exited with code ${code}`));
         }
       } else {
-        resolve14(fullOut);
+        resolve15(fullOut);
       }
     });
     child.stdin.write(prompt);
@@ -13372,12 +13372,12 @@ function registerZentaoRoutes(app2) {
 
 // src/server/routes/updater.ts
 import { execFile as execFile6 } from "node:child_process";
-import { cpSync as cpSync2, existsSync as existsSync15, mkdirSync as mkdirSync5, readFileSync as readFileSync15, rmSync, writeFileSync as writeFileSync7 } from "node:fs";
-import { dirname as dirname10, join as join15 } from "node:path";
+import { cpSync as cpSync2, existsSync as existsSync16, mkdirSync as mkdirSync5, readFileSync as readFileSync15, readdirSync as readdirSync4, rmSync, writeFileSync as writeFileSync7 } from "node:fs";
+import { dirname as dirname10, join as join15, resolve as resolve13 } from "node:path";
 import { homedir as homedir9 } from "node:os";
 
 // src/server/updater/index.ts
-import { readFileSync as readFileSync14 } from "node:fs";
+import { existsSync as existsSync15, readFileSync as readFileSync14 } from "node:fs";
 import { join as join14 } from "node:path";
 var UPDATE_CACHE_TTL_MS = 6 * 60 * 60 * 1e3;
 var updateCheckMemCache = null;
@@ -13394,15 +13394,22 @@ function compareSemver(a, b) {
   return 0;
 }
 function readLocalPluginManifest() {
-  try {
-    const pkg = JSON.parse(readFileSync14(join14(__dirname, "..", "..", "plugin.json"), "utf8"));
-    return {
-      name: String(pkg?.name || "").trim(),
-      version: String(pkg?.version || "1.0.0").trim()
-    };
-  } catch {
-    return { name: "", version: "1.0.0" };
+  const candidates = [
+    join14(__dirname, "orca-plugin.json"),
+    join14(__dirname, "..", "..", "plugin.json")
+  ];
+  for (const filePath of candidates) {
+    if (!existsSync15(filePath)) continue;
+    try {
+      const pkg = JSON.parse(readFileSync14(filePath, "utf8"));
+      return {
+        name: String(pkg?.id || pkg?.name || "").trim(),
+        version: String(pkg?.version || "1.0.0").trim()
+      };
+    } catch {
+    }
   }
+  return { name: "", version: "1.0.0" };
 }
 function readLocalPluginVersion() {
   return readLocalPluginManifest().version;
@@ -13472,17 +13479,6 @@ function registerUpdaterRoutes(app2) {
   const checkUpdateHandler = async (data) => {
     const manifest = readLocalPluginManifest();
     const localVersion = manifest.version;
-    if (isOrcaHost()) {
-      return {
-        ok: true,
-        localVersion,
-        remoteVersion: "",
-        hasUpdate: false,
-        channelUnsupported: true,
-        releaseUrl: "",
-        notes: ""
-      };
-    }
     const force = data?.force === "1" || data?.force === "true" || data?.force === 1 || data?.force === true;
     if (!SUPPORTED_UPDATE_PLUGINS.has(manifest.name)) {
       return {
@@ -13500,7 +13496,7 @@ function registerUpdaterRoutes(app2) {
       return { ...get_updateCheckMemCache().data, localVersion, hasUpdate: compareSemver(get_updateCheckMemCache().data.remoteVersion, localVersion) > 0 };
     }
     const cachePath = join15(homedir9(), ".gemini", "antigravity", "cache", `antigravity-plugins-update-${manifest.name}.json`);
-    if (!force && existsSync15(cachePath)) {
+    if (!force && existsSync16(cachePath)) {
       try {
         const cached = JSON.parse(readFileSync15(cachePath, "utf8"));
         if (cached && now - Number(cached.at || 0) < UPDATE_CACHE_TTL_MS && cached.remoteVersion) {
@@ -13538,9 +13534,130 @@ function registerUpdaterRoutes(app2) {
   };
   app2.api("/api/plugin/check-update", checkUpdateHandler, "GET");
   app2.api("/api/plugin/check-update", checkUpdateHandler, "POST");
+  const SEVMIND_PLUGIN_REPO = "https://github.com/RunAiWan/antigravity-plugins.git";
+  const SEVMIND_PLUGIN_SUBDIR = "git-panel";
+  function sourceDirHasBuild(sourceDir) {
+    if (!sourceDir || !existsSync16(join15(sourceDir, "package.json"))) return false;
+    return existsSync16(join15(sourceDir, "scripts", "build-sevmind.mjs")) || existsSync16(join15(sourceDir, "scripts", "build-orca.mjs"));
+  }
+  function resolveSevMindPluginSourceDir() {
+    const fromDist = resolve13(__dirname, "..", "..");
+    if (sourceDirHasBuild(fromDist)) return fromDist;
+    const cached = join15(homedir9(), ".sevmind", "git-panel-src", SEVMIND_PLUGIN_SUBDIR);
+    if (sourceDirHasBuild(cached)) return cached;
+    return "";
+  }
+  function runCommand(command, args, cwd, timeoutMs) {
+    const env = { ...process.env, PATH: buildExtraPath() };
+    return new Promise((resolvePromise, rejectPromise) => {
+      execFile6(
+        command,
+        args,
+        {
+          cwd,
+          timeout: timeoutMs,
+          windowsHide: true,
+          env,
+          shell: process.platform === "win32",
+          maxBuffer: 16 * 1024 * 1024
+        },
+        (err, stdout, stderr) => {
+          if (err) {
+            const detail = String(stderr || stdout || err.message || "").trim().split(/\r?\n/).slice(-4).join(" | ");
+            rejectPromise(new Error(detail || err.message));
+          } else {
+            resolvePromise(String(stdout || ""));
+          }
+        }
+      );
+    });
+  }
+  function copyBuiltSevMindPlugin(sourceOutDir, targetOutDir) {
+    if (resolve13(sourceOutDir) === resolve13(targetOutDir)) return;
+    for (const name of readdirSync4(sourceOutDir)) {
+      cpSync2(join15(sourceOutDir, name), join15(targetOutDir, name), { recursive: true, force: true });
+    }
+  }
+  async function applySevMindUpdate() {
+    const pluginOutDir = __dirname;
+    let sourceDir = resolveSevMindPluginSourceDir();
+    const manualFallback = () => {
+      const cdTarget = sourceDir || join15(homedir9(), ".sevmind", "git-panel-src", SEVMIND_PLUGIN_SUBDIR);
+      return `cd "${cdTarget}" && git pull --ff-only && npm run build:sevmind`;
+    };
+    try {
+      if (!sourceDir) {
+        const cacheRoot = join15(homedir9(), ".sevmind", "git-panel-src");
+        const cloneDir = join15(cacheRoot, SEVMIND_PLUGIN_SUBDIR);
+        mkdirSync5(cacheRoot, { recursive: true });
+        if (existsSync16(join15(cacheRoot, ".git"))) {
+          try {
+            await runCommand("git", ["-C", cacheRoot, "pull", "--ff-only"], cacheRoot, 6e4);
+          } catch {
+            await runCommand("git", ["-C", cacheRoot, "fetch", "--depth", "1", "origin", "main"], cacheRoot, 6e4);
+            await runCommand("git", ["-C", cacheRoot, "reset", "--hard", "origin/main"], cacheRoot, 3e4);
+          }
+        } else {
+          if (existsSync16(cacheRoot)) {
+            try {
+              rmSync(cacheRoot, { recursive: true, force: true });
+            } catch {
+            }
+          }
+          await runCommand("git", ["clone", "--depth", "1", SEVMIND_PLUGIN_REPO, cacheRoot], homedir9(), 9e4);
+        }
+        sourceDir = cloneDir;
+      } else {
+        const inside = await runCommand("git", ["-C", sourceDir, "rev-parse", "--is-inside-work-tree"], sourceDir, 1e4);
+        if (inside.trim() === "true") {
+          try {
+            await runCommand("git", ["-C", sourceDir, "pull", "--ff-only"], sourceDir, 6e4);
+          } catch (pullErr) {
+            const status = await runCommand("git", ["-C", sourceDir, "status", "--porcelain"], sourceDir, 1e4);
+            if (status.trim()) {
+              throw new Error(`本地仓库有未提交改动，无法自动快进更新：${pullErr?.message || pullErr}`);
+            }
+            await runCommand("git", ["-C", sourceDir, "fetch", "--depth", "1", "origin", "main"], sourceDir, 6e4);
+            await runCommand("git", ["-C", sourceDir, "reset", "--hard", "origin/main"], sourceDir, 3e4);
+          }
+        }
+      }
+      if (!existsSync16(join15(sourceDir, "node_modules"))) {
+        await runCommand("npm", ["install", "--no-audit", "--no-fund"], sourceDir, 18e4);
+      }
+      await runCommand("npm", ["run", "build:sevmind"], sourceDir, 18e4);
+      const builtOutDir = join15(sourceDir, "dist", "orca-plugin");
+      if (!existsSync16(join15(builtOutDir, "orca-plugin.json"))) {
+        throw new Error(`构建产物缺失: ${builtOutDir}`);
+      }
+      copyBuiltSevMindPlugin(builtOutDir, pluginOutDir);
+      set_updateCheckMemCache(null);
+      const cachePath = join15(homedir9(), ".gemini", "antigravity", "cache", `antigravity-plugins-update-git-panel.json`);
+      try {
+        rmSync(cachePath, { force: true });
+      } catch {
+      }
+      const newVer = readLocalPluginVersion();
+      return {
+        ok: true,
+        updated: true,
+        restarting: false,
+        hotReload: true,
+        version: newVer,
+        message: `已从远程仓库更新至 v${newVer}，正在刷新…`
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        needExternalCmd: true,
+        command: manualFallback(),
+        error: err?.message || "从远程仓库更新失败"
+      };
+    }
+  }
   app2.api("/api/plugin/apply-update", async () => {
     if (isOrcaHost()) {
-      return { ok: false, needExternalCmd: false, error: "Orca 插件请通过 Orca 的插件管理进行更新" };
+      return await applySevMindUpdate();
     }
     const manifest = readLocalPluginManifest();
     if (!SUPPORTED_UPDATE_PLUGINS.has(manifest.name)) {
@@ -13557,7 +13674,7 @@ function registerUpdaterRoutes(app2) {
     const unixCmd = "curl -fsSL https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/install.sh | sh";
     const fallbackCmd = process.platform === "win32" ? winCmd : unixCmd;
     try {
-      if (existsSync15(join15(repoDir, ".git"))) {
+      if (existsSync16(join15(repoDir, ".git"))) {
         try {
           await runGitUpdate(["-C", repoDir, "pull", "--ff-only"], 3e4);
         } catch {
@@ -13565,7 +13682,7 @@ function registerUpdaterRoutes(app2) {
           await runGitUpdate(["-C", repoDir, "reset", "--hard", "origin/main"], 15e3);
         }
       } else {
-        if (existsSync15(repoDir)) {
+        if (existsSync16(repoDir)) {
           try {
             rmSync(repoDir, { recursive: true, force: true });
           } catch {
@@ -13577,21 +13694,21 @@ function registerUpdaterRoutes(app2) {
       const src = join15(repoDir, pluginDirName);
       const dest = join15(destRoot, pluginDirName);
       const mainMjsPath = join15(dest, "sidecars", sidecarSubDir, "main.mjs");
-      const oldMainBuf = existsSync15(mainMjsPath) ? readFileSync15(mainMjsPath) : null;
-      if (existsSync15(src) && existsSync15(dest)) {
+      const oldMainBuf = existsSync16(mainMjsPath) ? readFileSync15(mainMjsPath) : null;
+      if (existsSync16(src) && existsSync16(dest)) {
         const srcPluginJson = join15(src, "plugin.json");
-        if (existsSync15(srcPluginJson)) cpSync2(srcPluginJson, join15(dest, "plugin.json"), { force: true });
+        if (existsSync16(srcPluginJson)) cpSync2(srcPluginJson, join15(dest, "plugin.json"), { force: true });
         const srcLogo = join15(src, "assets", "logo.svg");
-        if (existsSync15(srcLogo)) {
+        if (existsSync16(srcLogo)) {
           mkdirSync5(join15(dest, "assets"), { recursive: true });
           cpSync2(srcLogo, join15(dest, "assets", "logo.svg"), { force: true });
         }
         const srcSidecars = join15(src, "sidecars");
-        if (existsSync15(srcSidecars)) {
+        if (existsSync16(srcSidecars)) {
           cpSync2(srcSidecars, join15(dest, "sidecars"), { recursive: true, force: true });
         }
       }
-      const newMainBuf = existsSync15(mainMjsPath) ? readFileSync15(mainMjsPath) : null;
+      const newMainBuf = existsSync16(mainMjsPath) ? readFileSync15(mainMjsPath) : null;
       const backendChanged = Boolean(
         oldMainBuf && !newMainBuf || !oldMainBuf && newMainBuf || oldMainBuf && newMainBuf && Buffer.compare(oldMainBuf, newMainBuf) !== 0
       );
@@ -13636,10 +13753,10 @@ function registerUpdaterRoutes(app2) {
 import { execFile as execFile7, spawn as spawn5 } from "node:child_process";
 import {
   closeSync as closeSync2,
-  existsSync as existsSync16,
+  existsSync as existsSync17,
   mkdirSync as mkdirSync6,
   openSync as openSync2,
-  readdirSync as readdirSync4,
+  readdirSync as readdirSync5,
   readFileSync as readFileSync16,
   readlinkSync,
   readSync as readSync2,
@@ -13648,7 +13765,7 @@ import {
   writeFileSync as writeFileSync8
 } from "node:fs";
 import { homedir as homedir10 } from "node:os";
-import { basename as basename9, delimiter as delimiter2, isAbsolute as isAbsolute6, join as join16, relative as relative3, resolve as resolve13 } from "node:path";
+import { basename as basename9, delimiter as delimiter2, isAbsolute as isAbsolute6, join as join16, relative as relative3, resolve as resolve14 } from "node:path";
 import tls from "node:tls";
 var GHOSTTY_REGISTRY_FILE = join16(homedir10(), ".gemini", "ghostty-terminal-sessions.json");
 var PANEL_SERVICES_DIR = join16(homedir10(), ".gemini", "git-panel-services");
@@ -13676,7 +13793,7 @@ function ensurePanelServicesDir() {
 function safeUnlinkFile(filePath) {
   if (!filePath) return;
   try {
-    if (existsSync16(filePath)) unlinkSync3(filePath);
+    if (existsSync17(filePath)) unlinkSync3(filePath);
   } catch {
   }
 }
@@ -13895,7 +14012,7 @@ function ensureHostWatchdog(hostPid) {
   try {
     ensurePanelServicesDir();
     const pidFile = join16(PANEL_SERVICES_DIR, `watchdog-${hostPid}.pid`);
-    if (existsSync16(pidFile)) {
+    if (existsSync17(pidFile)) {
       const existingPid = Number(readFileSync16(pidFile, "utf-8").trim()) || 0;
       if (existingPid > 1 && isPidAlive(existingPid)) {
         return;
@@ -13921,7 +14038,7 @@ function syncManagedServiceLogFromFile(rec) {
   if (!rec.logFile) return;
   let fd = null;
   try {
-    if (!existsSync16(rec.logFile)) return;
+    if (!existsSync17(rec.logFile)) return;
     const st = statSync8(rec.logFile);
     if (!st.isFile()) return;
     const size = st.size;
@@ -13968,7 +14085,7 @@ function hydrateManagedServicesFromDisk() {
   const activeLogFiles = /* @__PURE__ */ new Set();
   let changed = false;
   try {
-    if (existsSync16(PANEL_REGISTRY_FILE)) {
+    if (existsSync17(PANEL_REGISTRY_FILE)) {
       const raw = JSON.parse(readFileSync16(PANEL_REGISTRY_FILE, "utf-8"));
       const list = Array.isArray(raw?.services) ? raw.services : [];
       for (const item of list) {
@@ -14010,8 +14127,8 @@ function hydrateManagedServicesFromDisk() {
   } catch {
   }
   try {
-    if (existsSync16(PANEL_SERVICES_DIR)) {
-      for (const name of readdirSync4(PANEL_SERVICES_DIR)) {
+    if (existsSync17(PANEL_SERVICES_DIR)) {
+      for (const name of readdirSync5(PANEL_SERVICES_DIR)) {
         if (!name.endsWith(".log")) continue;
         const full = join16(PANEL_SERVICES_DIR, name);
         if (activeLogFiles.has(normalizeForMatch(full))) continue;
@@ -14188,7 +14305,7 @@ function normalizeForMatch(p) {
   const cleaned = uriToPath(String(p || "").trim());
   if (!cleaned) return "";
   try {
-    const abs = resolve13(cleaned).replace(/\\/g, "/").replace(/\/+$/, "");
+    const abs = resolve14(cleaned).replace(/\\/g, "/").replace(/\/+$/, "");
     return process.platform === "win32" ? abs.toLowerCase() : abs;
   } catch {
     return cleaned.replace(/\\/g, "/").replace(/\/+$/, "");
@@ -14261,7 +14378,7 @@ function extractCwdFromCommand(cmd) {
   const nm = String(cmd || "").match(/["']?((?:\/|[A-Za-z]:[/\\])[^\n"']+?)[/\\]node_modules[/\\]/);
   if (nm && nm[1]) {
     const candidate = nm[1].trim().replace(/^["']|["']$/g, "");
-    if (existsSync16(candidate)) return candidate;
+    if (existsSync17(candidate)) return candidate;
   }
   return "";
 }
@@ -14300,7 +14417,7 @@ function dedupePorts(list) {
 }
 function readGhosttySessionsRegistry() {
   try {
-    if (!existsSync16(GHOSTTY_REGISTRY_FILE)) return [];
+    if (!existsSync17(GHOSTTY_REGISTRY_FILE)) return [];
     const raw = JSON.parse(readFileSync16(GHOSTTY_REGISTRY_FILE, "utf-8"));
     if (!raw || !Array.isArray(raw.sessions)) return [];
     return raw.sessions.filter((s) => s && typeof s === "object");
@@ -14519,7 +14636,7 @@ async function resolveUnixCwds(pids) {
 }
 function parseEnvFile(filePath, out) {
   try {
-    if (!existsSync16(filePath)) return;
+    if (!existsSync17(filePath)) return;
     const text = readFileSync16(filePath, "utf-8");
     for (const rawLine of text.split(/\r?\n/)) {
       const line = rawLine.trim();
@@ -14594,11 +14711,11 @@ function parseServerBlockFields(block, envMap) {
   return res;
 }
 function resolveRelativeJsFile(baseDir, spec) {
-  const raw = resolve13(baseDir, spec);
+  const raw = resolve14(baseDir, spec);
   const candidates = [raw, `${raw}.js`, `${raw}.cjs`, `${raw}.mjs`, `${raw}.ts`, join16(raw, "index.js"), join16(raw, "index.ts")];
   for (const c of candidates) {
     try {
-      if (existsSync16(c) && !c.endsWith("/") && !c.endsWith("\\")) return c;
+      if (existsSync17(c) && !c.endsWith("/") && !c.endsWith("\\")) return c;
     } catch {
     }
   }
@@ -14668,7 +14785,7 @@ function inferDevServerConfig(cwd, treeCommands) {
   const textsToScan = [];
   for (const fname of configFiles) {
     const full = join16(cwd, fname);
-    if (!existsSync16(full)) continue;
+    if (!existsSync17(full)) continue;
     try {
       const content = readFileSync16(full, "utf-8");
       textsToScan.push(content);
@@ -15330,11 +15447,11 @@ function resolveUserNodeBins() {
   const nvmDir = process.env.NVM_DIR || join16(home, ".nvm");
   const versionsDir = join16(nvmDir, "versions", "node");
   try {
-    if (existsSync16(versionsDir)) {
-      const dirs = readdirSync4(versionsDir).filter((d) => /^v\d+\./.test(d)).sort((a, b) => b.localeCompare(a, void 0, { numeric: true }));
+    if (existsSync17(versionsDir)) {
+      const dirs = readdirSync5(versionsDir).filter((d) => /^v\d+\./.test(d)).sort((a, b) => b.localeCompare(a, void 0, { numeric: true }));
       const aliasFile = join16(nvmDir, "alias", "default");
       let wanted = "";
-      if (existsSync16(aliasFile)) {
+      if (existsSync17(aliasFile)) {
         wanted = readFileSync16(aliasFile, "utf-8").trim();
         if (wanted && !wanted.startsWith("v") && /^\d+/.test(wanted)) {
           wanted = `v${wanted}`;
@@ -15344,7 +15461,7 @@ function resolveUserNodeBins() {
       const chosen = matched || dirs[0];
       if (chosen) {
         const b = join16(versionsDir, chosen, "bin");
-        if (existsSync16(b)) bins.push(b);
+        if (existsSync17(b)) bins.push(b);
       }
     }
   } catch {
@@ -15356,7 +15473,7 @@ function resolveUserNodeBins() {
     "/opt/homebrew/bin",
     "/usr/local/bin"
   ]) {
-    if (existsSync16(extra)) bins.push(extra);
+    if (existsSync17(extra)) bins.push(extra);
   }
   return bins;
 }
@@ -15396,12 +15513,12 @@ var PKG_SCAN_SKIP_DIRS = /* @__PURE__ */ new Set([
 ]);
 function discoverPackageDirs(rootAbs, maxDepth = 2, maxCount = 12) {
   const found = [];
-  if (existsSync16(join16(rootAbs, "package.json"))) found.push("");
+  if (existsSync17(join16(rootAbs, "package.json"))) found.push("");
   const walk = (dir, depth) => {
     if (depth > maxDepth || found.length >= maxCount) return;
     let entries;
     try {
-      entries = readdirSync4(dir);
+      entries = readdirSync5(dir);
     } catch {
       return;
     }
@@ -15414,7 +15531,7 @@ function discoverPackageDirs(rootAbs, maxDepth = 2, maxCount = 12) {
       } catch {
         continue;
       }
-      if (existsSync16(join16(full, "package.json"))) {
+      if (existsSync17(join16(full, "package.json"))) {
         found.push(relative3(rootAbs, full).replace(/\\/g, "/"));
       } else if (depth < maxDepth) {
         walk(full, depth + 1);
@@ -15427,8 +15544,8 @@ function discoverPackageDirs(rootAbs, maxDepth = 2, maxCount = 12) {
 function resolveRunDirectory(baseCwd, rawSubDir = "") {
   const cleanSub = String(rawSubDir || "").trim();
   if (!cleanSub) return { ok: true, runCwd: baseCwd, subDir: "" };
-  const resolved = isAbsolute6(cleanSub) ? resolve13(cleanSub) : resolve13(baseCwd, cleanSub);
-  if (!existsSync16(resolved)) {
+  const resolved = isAbsolute6(cleanSub) ? resolve14(cleanSub) : resolve14(baseCwd, cleanSub);
+  if (!existsSync17(resolved)) {
     return { ok: false, runCwd: resolved, subDir: cleanSub, error: `启动目录不存在：${cleanSub}` };
   }
   try {
@@ -15444,14 +15561,14 @@ function resolveRunDirectory(baseCwd, rawSubDir = "") {
   return { ok: true, runCwd: resolved, subDir: cleanSub };
 }
 function detectPackageManager(dir) {
-  if (existsSync16(join16(dir, "pnpm-lock.yaml"))) return "pnpm";
-  if (existsSync16(join16(dir, "yarn.lock"))) return "yarn";
-  if (existsSync16(join16(dir, "bun.lock")) || existsSync16(join16(dir, "bun.lockb"))) return "bun";
+  if (existsSync17(join16(dir, "pnpm-lock.yaml"))) return "pnpm";
+  if (existsSync17(join16(dir, "yarn.lock"))) return "yarn";
+  if (existsSync17(join16(dir, "bun.lock")) || existsSync17(join16(dir, "bun.lockb"))) return "bun";
   return "npm";
 }
 function getProjectDevScripts(rawCwd, rawSubDir = "") {
-  const cwd = resolve13(uriToPath(String(rawCwd || "").trim()));
-  if (!cwd || !existsSync16(cwd) || !isSafeServiceCwd(cwd)) {
+  const cwd = resolve14(uriToPath(String(rawCwd || "").trim()));
+  if (!cwd || !existsSync17(cwd) || !isSafeServiceCwd(cwd)) {
     return { ok: false, cwd, runCwd: "", packageDirs: [], packageManager: "npm", scripts: [], error: "目录不存在或不可访问" };
   }
   const packageDirs = discoverPackageDirs(cwd, 2, 12);
@@ -15465,9 +15582,9 @@ function getProjectDevScripts(rawCwd, rawSubDir = "") {
     runCwd = r.runCwd;
   } else if (packageDirs.length > 0 && packageDirs[0] !== "") {
     subDir = packageDirs[0];
-    runCwd = resolve13(cwd, subDir);
+    runCwd = resolve14(cwd, subDir);
   }
-  if (!existsSync16(join16(runCwd, "package.json"))) {
+  if (!existsSync17(join16(runCwd, "package.json"))) {
     return { ok: true, cwd, runCwd, subDir, packageDirs, packageManager: "npm", scripts: [] };
   }
   try {
@@ -15544,8 +15661,8 @@ function appendManagedLogChunk(rec, chunk) {
   }
 }
 async function startProjectService(rawCwd, scriptName, activeWorkspace = "", options = {}) {
-  const baseCwd = resolve13(uriToPath(String(rawCwd || "").trim()));
-  if (!baseCwd || !existsSync16(baseCwd) || !isSafeServiceCwd(baseCwd)) {
+  const baseCwd = resolve14(uriToPath(String(rawCwd || "").trim()));
+  if (!baseCwd || !existsSync17(baseCwd) || !isSafeServiceCwd(baseCwd)) {
     return { ok: false, error: "工作树目录不存在或不可访问" };
   }
   const customCommand = String(options?.customCommand || "").trim();

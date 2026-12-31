@@ -1,5 +1,9 @@
 # 更新日志 (Changelog)
 
+## git-panel v2.0.42 (2026-12-31)
+- 支持 SevMind 环境下直接从远程仓库一键更新：自动 `git pull --ff-only` 并执行 `npm run build:sevmind` 刷新 `dist/orca-plugin`
+- 构建命令 `npm run build:orca` 更名为 `npm run build:sevmind`（原命令保留为兼容别名），日志/文案同步改为 SevMind
+
 ## git-panel v2.0.41 (2026-12-31)
 - 优化解冲突工作树与新建工作树创建速度，修复 MR 面板历史解冲突绿条串台与重复显示
 

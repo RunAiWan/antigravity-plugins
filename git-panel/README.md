@@ -45,3 +45,16 @@ npm run deploy:local
 # 验收通过后：构建并以「Git 面板 (git-branches)」写入本机插件目录，供后续脱敏推送到 GitHub
 npm run deploy:branches
 ```
+
+## SevMind 插件（GitFlow 工作台）
+
+SevMind 通过本地开发插件路径加载本目录产物：
+
+```bash
+# 在 git-panel 目录下构建 SevMind 插件（输出到 dist/orca-plugin/）
+npm run build:sevmind
+
+# 说明：npm run build:orca 保留为等价别名
+```
+
+SevMind 设置 → 插件中 `devPluginPaths` 指向 `dist/orca-plugin`，重新构建后 SevMind 会自动监听变更并刷新插件（若未生效，重启 SevMind 或关闭再打开右侧 GitFlow 工作台面板）。`orca-plugin.json` 清单文件名与 `window.orca` 桥接协议保持不变，以确保与 SevMind 插件加载器兼容。
