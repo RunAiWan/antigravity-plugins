@@ -445,6 +445,12 @@ async function submit(): Promise<void> {
   }
   creating.value = true;
   beginMutation();
+  // 在 clearForm() 前快照会话与计划参数，确保 Orca 下创建后联动新建会话时保留触发计划与补充上下文/文档
+  const shouldOpenSession = openSession.value;
+  const shouldTriggerPlan = Boolean(canTriggerPlan.value && triggerTaskPlan.value);
+  const extraContextSnap = shouldTriggerPlan ? planExtraContext.value.trim() : '';
+  const extraDocsSnap = shouldTriggerPlan && attachedDocs.value.length ? [...attachedDocs.value] : [];
+  const branchHintSnap = mode.value === 'new-branch' ? branchName.value.trim() : '';
   try {
     const res = await apiPost('/api/worktree/create', {
       workspace: r.repoRoot,
@@ -454,11 +460,11 @@ async function submit(): Promise<void> {
       dirName: dirName.value.trim(),
       fetchFirst: true,
       linkDeps: linkDeps.value,
-      openSession: openSession.value,
+      openSession: shouldOpenSession,
       carryChanges: hasCurrentChanges.value && carryChanges.value,
-      triggerTaskPlan: Boolean(canTriggerPlan.value && triggerTaskPlan.value),
-      planExtraContext: canTriggerPlan.value && triggerTaskPlan.value ? planExtraContext.value.trim() : '',
-      planExtraDocs: canTriggerPlan.value && triggerTaskPlan.value && attachedDocs.value.length ? attachedDocs.value : undefined,
+      triggerTaskPlan: shouldTriggerPlan,
+      planExtraContext: extraContextSnap,
+      planExtraDocs: extraDocsSnap.length ? extraDocsSnap : undefined,
       zentaoItems: selectedTasks.value.length ? selectedTasks.value : undefined,
       zentaoItem: selectedTasks.value[0] || undefined,
     });
@@ -467,13 +473,22 @@ async function submit(): Promise<void> {
       repoStore.showCreateWorktree = false;
       applyRepoState(res.state);
       showToast(res.message || '工作树创建成功', 'ok', 4000);
-      if (openSession.value && res.conversationId && window.sidecar?.ui?.toggleConversation) {
+      if (shouldOpenSession && res.conversationId && window.sidecar?.ui?.toggleConversation) {
         // 对齐旧版：切会话前先标记待回「工作树」Tab（localStorage 跨 iframe 重建存活），
         // 避免宿主重建面板后落在默认 Tab 引发整壳重新加载观感
         markPendingTab('worktrees');
         window.sidecar.ui.toggleConversation(res.conversationId);
-      } else if (openSession.value && res.worktreePath) {
-        await openWorktreeSession(res.worktreePath, res.branch || '', false, triggerTaskPlan.value && !res.conversationId);
+      } else if (shouldOpenSession && res.worktreePath) {
+        await openWorktreeSession(
+          res.worktreePath,
+          res.branch || branchHintSnap,
+          false,
+          shouldTriggerPlan && !res.conversationId,
+          '',
+          shouldTriggerPlan
+            ? { planExtraContext: extraContextSnap, planExtraDocs: extraDocsSnap }
+            : undefined,
+        );
       }
     } else {
       showToast(res.error || '创建工作树失败', 'err', 4500);

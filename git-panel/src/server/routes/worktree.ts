@@ -335,6 +335,7 @@ app.api('/api/worktree/create', async (data) => {
       ok: true,
       message: `已创建工作树 ${wtName}${labelTip}${ztBoundTip}${depsTip}${autoDetachedTip}${carryTip}${ztPromptTip}`,
       worktreePath: wtPath,
+      branch: createdBranch || '',
       projectId: sessionInfo?.projectId || '',
       conversationId: sessionInfo?.conversationId || '',
       state,
@@ -777,10 +778,19 @@ app.api('/api/worktree/session', async (data) => {
     }
     if (isOrcaHost()) {
       const mode: 'open' | 'new-thread' = forceNew || triggerTaskPlan ? 'new-thread' : 'open';
+      const planExtraContext = String(data.planExtraContext || '').trim().slice(0, 12000);
+      const planExtraDocs = Array.isArray(data.planExtraDocs) ? data.planExtraDocs.slice(0, 8) : [];
       let planPrompt = '';
       if (triggerTaskPlan && effectiveBranch && !cMeta) {
         try {
-          const promptMeta = await resolveZentaoPromptForBranch(mainRepoRoot, effectiveBranch, wtPath, taskKey);
+          const promptMeta = await resolveZentaoPromptForBranch(
+            mainRepoRoot,
+            effectiveBranch,
+            wtPath,
+            taskKey,
+            planExtraContext,
+            planExtraDocs,
+          );
           if (promptMeta?.prompt) planPrompt = promptMeta.prompt;
         } catch {}
       }

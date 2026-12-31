@@ -305,6 +305,7 @@ export async function openWorktreeSession(
   forceNew = false,
   triggerTaskPlan = false,
   taskKey = '',
+  extraOpts?: { planExtraContext?: string; planExtraDocs?: any[] },
 ): Promise<boolean> {
   if (!wtPath) return false;
   try {
@@ -326,6 +327,10 @@ export async function openWorktreeSession(
       bypassCache,
       triggerTaskPlan: Boolean(triggerTaskPlan),
       taskKey: String(taskKey || '').trim(),
+      ...(extraOpts?.planExtraContext ? { planExtraContext: extraOpts.planExtraContext } : {}),
+      ...(Array.isArray(extraOpts?.planExtraDocs) && extraOpts!.planExtraDocs!.length
+        ? { planExtraDocs: extraOpts!.planExtraDocs }
+        : {}),
       mainRepoRoot: repoStore.repo?.mainRepoRoot || '',
       isMain: matchedWt ? Boolean(matchedWt.isMain) : undefined,
     });
@@ -481,8 +486,8 @@ export async function triggerFixBugWithSkill(opts: {
 export async function switchWorkspace(nextWs: string, syncSession = true): Promise<void> {
   if (!nextWs || samePath(nextWs, repoStore.activeWorkspace)) return;
   const matchedWt = (repoStore.repo?.worktrees || []).find((w) => samePath(w.path, nextWs));
-  if (syncSession && matchedWt && window.sidecar?.ui?.toggleConversation) {
-    const ok = await openWorktreeSession(matchedWt.path, matchedWt.branch || '', false);
+  if (syncSession && (window.sidecar?.isOrca || (matchedWt && window.sidecar?.ui?.toggleConversation))) {
+    const ok = await openWorktreeSession(matchedWt?.path || nextWs, matchedWt?.branch || '', false);
     if (ok) return;
   }
   repoStore.activeWorkspace = nextWs;
@@ -509,8 +514,8 @@ export async function openFileInIdeOrPane(
 ): Promise<void> {
   const ws = opts.workspace || repoStore.repo?.repoRoot || repoStore.activeWorkspace;
   if (!ws || !file) return;
-  // Orca：优先用 Orca 自带编辑器打开文件
-  if ((window.sidecar as any)?.isOrca && window.sidecar?.ui?.toggleAuxPane) {
+  // Orca：点击文件优先用 Orca 自带编辑器打开；显式点击「外部 IDE」时仍走外部 IDE
+  if (window.sidecar?.isOrca && !opts.preferIde && window.sidecar?.ui?.toggleAuxPane) {
     try {
       const opened = await window.sidecar.ui.toggleAuxPane({ tabType: 'fileView', uri: '', workspace: ws, file });
       if (opened !== false) return;
@@ -561,6 +566,7 @@ export async function openFileInIdeOrPane(
 }
 
 export async function checkPluginUpdate(force = false, notifyIfNew = false): Promise<void> {
+  if (window.sidecar?.isOrca) return;
   if (repoStore.checkingUpdate) return;
   repoStore.checkingUpdate = true;
   const prevRemote = repoStore.updateInfo?.hasUpdate ? repoStore.updateInfo.remoteVersion : '';

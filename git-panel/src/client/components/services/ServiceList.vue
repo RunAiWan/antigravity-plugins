@@ -17,7 +17,7 @@ import {
 } from '@/stores/services';
 import { showToast } from '@/stores/toast';
 import { normalizeWsPath, samePath } from '@/utils/path';
-import { computeFloatingPosition, type FloatingMenuStyle } from '@/utils/popups';
+import { computeFloatingPosition, isFloatingAnchorVisible, type FloatingMenuStyle } from '@/utils/popups';
 
 interface WorktreeRow {
   wt: WorktreeItem;
@@ -33,9 +33,14 @@ const switchingKey = ref('');
 const scopeMode = ref<'current' | 'all'>('current');
 
 // 切换项目工作区时自动重置回「当前项目」视图，避免残留上一个项目的视图
+// 注意：必须用多源数组 + 归一化路径值对比，避免后台轮询替换 repoStore.repo 对象时误触发 closePicker()
 watch(
-  () => [repoStore.activeWorkspace, repoStore.repo?.mainRepoRoot || repoStore.repo?.repoRoot || ''],
-  () => {
+  [
+    () => normalizeWsPath(repoStore.activeWorkspace || '').toLowerCase(),
+    () => normalizeWsPath(repoStore.repo?.mainRepoRoot || repoStore.repo?.repoRoot || '').toLowerCase(),
+  ],
+  ([nextWs, nextRoot], [prevWs, prevRoot]) => {
+    if (nextWs === prevWs && nextRoot === prevRoot) return;
     scopeMode.value = 'current';
     closePicker();
   },
@@ -263,7 +268,17 @@ async function copyUrl(url: string): Promise<void> {
   }
 }
 
+let pickerPosRaf = 0;
+
+function cancelPickerPosRaf(): void {
+  if (pickerPosRaf) {
+    window.cancelAnimationFrame(pickerPosRaf);
+    pickerPosRaf = 0;
+  }
+}
+
 function closePicker(): void {
+  cancelPickerPosRaf();
   pickerWt.value = null;
   pickerAnchorEl.value = null;
   pickerError.value = '';
@@ -381,28 +396,41 @@ function handleKeydown(e: KeyboardEvent): void {
   }
 }
 
+function schedulePickerReposition(): void {
+  if (pickerPosRaf) return;
+  pickerPosRaf = window.requestAnimationFrame(() => {
+    pickerPosRaf = 0;
+    if (!pickerWt.value) return;
+    const anchor = pickerAnchorEl.value;
+    if (!isFloatingAnchorVisible(anchor)) {
+      closePicker();
+      return;
+    }
+    positionPicker(anchor);
+  });
+}
+
 function handleViewportResize(): void {
   if (pickerWt.value && pickerAnchorEl.value) {
-    positionPicker(pickerAnchorEl.value);
+    schedulePickerReposition();
   }
 }
 
 function handleViewportScroll(e: Event): void {
   if (!pickerWt.value) return;
-  const target = e.target as Node | null;
+  const rawTarget = e.target;
+  const target = rawTarget instanceof Node ? rawTarget : null;
   if (pickerMenuRef.value && target && pickerMenuRef.value.contains(target)) return;
   const anchor = pickerAnchorEl.value;
   if (!anchor || !anchor.isConnected) {
     closePicker();
     return;
   }
-  const rect = anchor.getBoundingClientRect();
-  const vh = Math.min(window.innerHeight, document.documentElement.clientHeight || window.innerHeight);
-  if (rect.bottom < 0 || rect.top > vh) {
-    closePicker();
+  // 忽略与锚点无关的局部滚动容器（例如其他运行中服务的日志面板自动滚动）
+  if (target && target !== document && !target.contains(anchor)) {
     return;
   }
-  positionPicker(anchor);
+  schedulePickerReposition();
 }
 
 onMounted(() => {
@@ -414,6 +442,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  cancelPickerPosRaf();
   document.removeEventListener('mousedown', handleDocMouseDown);
   window.removeEventListener('keydown', handleKeydown);
   window.removeEventListener('resize', handleViewportResize);
