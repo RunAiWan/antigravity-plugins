@@ -1118,7 +1118,7 @@ onMounted(() => {
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style'] });
   } catch {}
   try {
-    const sub = (window as any).orca?.on?.('theme', () => syncTheme());
+    const sub = (window as any).sevmind?.on?.('theme', () => syncTheme());
     if (sub?.dispose) {
       disposeOrcaTheme = () => sub.dispose();
     }

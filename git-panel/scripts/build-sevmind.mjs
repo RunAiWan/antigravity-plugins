@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
 const DIST_CLIENT = join(ROOT, 'dist', 'client');
-const OUT_DIR = join(ROOT, 'dist', 'orca-plugin');
+const OUT_DIR = join(ROOT, 'dist', 'sevmind-plugin');
 
 const args = process.argv.slice(2);
 const skipTypecheck = args.includes('--skip-typecheck');
@@ -72,9 +72,9 @@ await esbuild({
   },
 });
 
-console.log('[build:sevmind] 4/4 生成 orca-plugin.json 与 panel.html...');
+console.log('[build:sevmind] 4/4 生成 sevmind-plugin.json 与 panel.html...');
 const rawHtml = readFileSync(builtHtmlPath, 'utf8');
-// Antigravity injects /preload.js; SevMind frames get window.orca from the frame shell instead.
+// Antigravity injects /preload.js; SevMind frames get window.sevmind from the frame shell instead.
 const panelHtml = rawHtml.replace(/^\s*<script src="\/preload\.js"><\/script>\s*$/m, '');
 writeFileSync(join(OUT_DIR, 'panel.html'), panelHtml, 'utf8');
 
@@ -88,7 +88,7 @@ const manifest = {
   description,
   author: { name: 'RunAiWan' },
   license: 'MIT',
-  engines: { orca: '>=1.4.291' },
+  engines: { sevmind: '>=1.4.291' },
   pluginApi: 1,
   main: 'main.mjs',
   capabilities: [
@@ -109,6 +109,6 @@ const manifest = {
     ],
   },
 };
-writeFileSync(join(OUT_DIR, 'orca-plugin.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+writeFileSync(join(OUT_DIR, 'sevmind-plugin.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
 
 console.log(`[build:sevmind] 完成！SevMind 插件目录: ${OUT_DIR}`);

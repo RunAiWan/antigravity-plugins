@@ -486,7 +486,7 @@ export async function triggerFixBugWithSkill(opts: {
 export async function switchWorkspace(nextWs: string, syncSession = true): Promise<void> {
   if (!nextWs || samePath(nextWs, repoStore.activeWorkspace)) return;
   const matchedWt = (repoStore.repo?.worktrees || []).find((w) => samePath(w.path, nextWs));
-  if (syncSession && (window.sidecar?.isOrca || (matchedWt && window.sidecar?.ui?.toggleConversation))) {
+  if (syncSession && (window.sidecar?.isSevMind || (matchedWt && window.sidecar?.ui?.toggleConversation))) {
     const ok = await openWorktreeSession(matchedWt?.path || nextWs, matchedWt?.branch || '', false);
     if (ok) return;
   }
@@ -515,7 +515,7 @@ export async function openFileInIdeOrPane(
   const ws = opts.workspace || repoStore.repo?.repoRoot || repoStore.activeWorkspace;
   if (!ws || !file) return;
   // SevMind：点击文件优先用 SevMind 自带编辑器打开；显式点击「外部 IDE」时仍走外部 IDE
-  if (window.sidecar?.isOrca && !opts.preferIde && window.sidecar?.ui?.toggleAuxPane) {
+  if (window.sidecar?.isSevMind && !opts.preferIde && window.sidecar?.ui?.toggleAuxPane) {
     try {
       const opened = await window.sidecar.ui.toggleAuxPane({ tabType: 'fileView', uri: '', workspace: ws, file });
       if (opened !== false) return;

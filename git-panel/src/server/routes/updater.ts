@@ -82,12 +82,11 @@ const SEVMIND_PLUGIN_SUBDIR = 'git-panel';
 
 function sourceDirHasBuild(sourceDir: string): boolean {
   if (!sourceDir || !existsSync(join(sourceDir, 'package.json'))) return false;
-  return existsSync(join(sourceDir, 'scripts', 'build-sevmind.mjs'))
-    || existsSync(join(sourceDir, 'scripts', 'build-orca.mjs'));
+  return existsSync(join(sourceDir, 'scripts', 'build-sevmind.mjs'));
 }
 
 function resolveSevMindPluginSourceDir(): string {
-  // Development plugin path: <repo>/git-panel/dist/orca-plugin -> <repo>/git-panel
+  // Development plugin path: <repo>/git-panel/dist/sevmind-plugin -> <repo>/git-panel
   const fromDist = resolve(__dirname, '..', '..');
   if (sourceDirHasBuild(fromDist)) return fromDist;
   const cached = join(homedir(), '.sevmind', 'git-panel-src', SEVMIND_PLUGIN_SUBDIR);
@@ -175,8 +174,8 @@ async function applySevMindUpdate(): Promise<any> {
       await runCommand('npm', ['install', '--no-audit', '--no-fund'], sourceDir, 180000);
     }
     await runCommand('npm', ['run', 'build:sevmind'], sourceDir, 180000);
-    const builtOutDir = join(sourceDir, 'dist', 'orca-plugin');
-    if (!existsSync(join(builtOutDir, 'orca-plugin.json'))) {
+    const builtOutDir = join(sourceDir, 'dist', 'sevmind-plugin');
+    if (!existsSync(join(builtOutDir, 'sevmind-plugin.json'))) {
       throw new Error(`构建产物缺失: ${builtOutDir}`);
     }
     copyBuiltSevMindPlugin(builtOutDir, pluginOutDir);

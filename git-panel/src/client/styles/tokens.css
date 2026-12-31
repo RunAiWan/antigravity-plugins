@@ -1,15 +1,15 @@
 :root {
   interpolate-size: allow-keywords;
-  /* 宿主主题桥接：SevMind 面板注入 --orca-* 令牌（保留兼容协议名）；Antigravity 面板注入 --background/--foreground。 */
-  --gb-bg: var(--orca-background, var(--background, #101014));
-  --gb-fg: var(--orca-foreground, var(--foreground, rgba(255, 255, 255, 0.86)));
-  --gb-muted: var(--orca-muted-foreground, color-mix(in srgb, var(--gb-fg) 62%, transparent));
+  /* 宿主主题桥接：SevMind 面板注入 --sevmind-* 令牌（保留兼容协议名）；Antigravity 面板注入 --background/--foreground。 */
+  --gb-bg: var(--sevmind-background, var(--background, #101014));
+  --gb-fg: var(--sevmind-foreground, var(--foreground, rgba(255, 255, 255, 0.86)));
+  --gb-muted: var(--sevmind-muted-foreground, color-mix(in srgb, var(--gb-fg) 62%, transparent));
   --gb-subtle: color-mix(in srgb, var(--gb-fg) 42%, transparent);
   --gb-card: color-mix(in srgb, var(--gb-fg) 4%, var(--gb-bg));
   --gb-card-hover: color-mix(in srgb, var(--gb-fg) 8.5%, var(--gb-bg));
   --gb-tab-active: color-mix(in srgb, var(--gb-primary) 12%, var(--gb-bg));
   --gb-border: color-mix(in srgb, var(--gb-fg) 12%, transparent);
-  /* 品牌蓝不映射 SevMind 的 --orca-primary（沿用兼容变量名）：它是中性墨色（深色模式近白），会导致主按钮白底白字。
+  /* 品牌蓝不映射 SevMind 的 --sevmind-primary（沿用兼容变量名）：它是中性墨色（深色模式近白），会导致主按钮白底白字。
      Antigravity 仍沿用宿主 --primary，SevMind 中 --primary 未定义，回退到插件蓝。 */
   --gb-primary: var(--primary, #2080f0);
   --gb-primary-hover: #4098fc;
@@ -27,8 +27,8 @@
   --gb-radius: 6px;
   --gb-radius-sm: 4px;
   --gb-ease: cubic-bezier(0.4, 0, 0.2, 1);
-  --gb-font-sans: var(--orca-font-sans, "Inter", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif);
-  --gb-font-mono: var(--orca-font-mono, "JetBrains Mono", "Cascadia Code", "Cascadia Mono", "SF Mono", Menlo, Consolas, "Microsoft YaHei UI", monospace);
+  --gb-font-sans: var(--sevmind-font-sans, "Inter", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif);
+  --gb-font-mono: var(--sevmind-font-mono, "JetBrains Mono", "Cascadia Code", "Cascadia Mono", "SF Mono", Menlo, Consolas, "Microsoft YaHei UI", monospace);
   --gb-shadow-pop: 0 4px 16px rgba(0, 0, 0, 0.28), 0 1px 4px rgba(0, 0, 0, 0.16);
   --gb-shadow-modal: 0 18px 46px rgba(0, 0, 0, 0.48);
   --gb-mask: rgba(0, 0, 0, 0.56);

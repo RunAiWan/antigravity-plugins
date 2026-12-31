@@ -2,18 +2,18 @@
  * SevMind plugin-frame bridge for git-panel.
  *
  * Installed synchronously before the Vue app mounts when running inside a SevMind panel
- * (`window.orca` is injected by SevMind's frame shell for protocol compatibility). It provides the small `window.sidecar`
+ * (`window.sevmind` is injected by SevMind's frame shell). It provides the small `window.sidecar`
  * surface the existing client already speaks:
- *   - `sidecar.fetch(path, init)` → forwarded to the plugin worker via `orca.plugin.request('api')` (SevMind keeps the legacy `orca` bridge name)
+ *   - `sidecar.fetch(path, init)` → forwarded to the plugin worker via `sevmind.plugin.request('api')`
  *   - `sidecar.workspaceUris` / `onWorkspaceChange` → focused SevMind workspace path (+ same-project siblings)
  *   - `sidecar.ui.toggleAuxPane` → opens files in SevMind's own editor (`editor.open`)
  *   - `sidecar.agent.sendMessage` → launches the agent in SevMind for that workspace
  *
- * Under Antigravity `window.orca` is absent, so this module does nothing and the host's
+ * Under Antigravity `window.sevmind` is absent, so this module does nothing and the host's
  * original `window.sidecar` stays in charge.
  */
 
-interface OrcaFrameApi {
+interface SevMindFrameApi {
   plugin?: {
     request(name: string, input?: any, options?: { timeoutMs?: number; signal?: AbortSignal }): Promise<any>;
   };
@@ -23,7 +23,7 @@ interface OrcaFrameApi {
   shell?: { openExternal(url: string): Promise<{ opened: boolean }> };
 }
 
-interface OrcaContext {
+interface SevMindContext {
   path?: string;
   workspacePath?: string;
   workspacePaths?: string[];
@@ -35,21 +35,21 @@ interface OrcaContext {
 const REQUEST_TIMEOUT_MS = 120_000;
 const CHUNK_TIMEOUT_MS = 30_000;
 
-function getOrca(): OrcaFrameApi | undefined {
-  return (window as any).orca as OrcaFrameApi | undefined;
+function getSevMind(): SevMindFrameApi | undefined {
+  return (window as any).sevmind as SevMindFrameApi | undefined;
 }
 
-export function isOrcaFrame(): boolean {
-  const orca = getOrca();
-  return Boolean(orca?.plugin?.request);
+export function isSevMindFrame(): boolean {
+  const sevmind = getSevMind();
+  return Boolean(sevmind?.plugin?.request);
 }
 
-export function installOrcaBridge(): void {
-  if (!isOrcaFrame()) return;
+export function installSevMindBridge(): void {
+  if (!isSevMindFrame()) return;
   // Never replace an actual host bridge (e.g. Antigravity sidecar).
   if (window.sidecar && typeof (window.sidecar as any).fetch === 'function') return;
 
-  const orca = getOrca()!;
+  const sevmind = getSevMind()!;
   const workspaceUris: string[] = [];
   const workspaceListeners = new Set<(uris: string[]) => void>();
   let contextLoaded = false;
@@ -58,7 +58,7 @@ export function installOrcaBridge(): void {
   let retryCount = 0;
 
   const request = async (name: string, input?: any, timeoutMs = REQUEST_TIMEOUT_MS): Promise<any> => {
-    const plugin = orca.plugin;
+    const plugin = sevmind.plugin;
     if (!plugin?.request) throw new Error('SevMind plugin bridge unavailable');
     return await plugin.request(name, input, { timeoutMs });
   };
@@ -87,7 +87,7 @@ export function installOrcaBridge(): void {
     if (refreshing) return;
     refreshing = true;
     try {
-      const ctx = (await request('context', undefined, 15_000)) as OrcaContext | null;
+      const ctx = (await request('context', undefined, 15_000)) as SevMindContext | null;
       if (ctx && typeof ctx === 'object' && ctx.error) {
         // Real bridge/worker failure: keep the last known workspace and retry.
         scheduleRetry();
@@ -120,7 +120,7 @@ export function installOrcaBridge(): void {
 
   const fetchThroughWorker = async (path: string, init?: RequestInit): Promise<any> => {
     const method = String(init?.method || 'GET').toUpperCase();
-    const url = new URL(path, 'http://orca.local');
+    const url = new URL(path, 'http://sevmind.local');
     const data: Record<string, any> = {};
     url.searchParams.forEach((value, key) => {
       data[key] = value;
@@ -137,8 +137,8 @@ export function installOrcaBridge(): void {
       }
     }
     let result = await request('api', { path: url.pathname, method, data }, REQUEST_TIMEOUT_MS);
-    if (result && typeof result === 'object' && typeof result.__orcaChunked === 'string') {
-      const id = String(result.__orcaChunked);
+    if (result && typeof result === 'object' && typeof result.__sevmindChunked === 'string') {
+      const id = String(result.__sevmindChunked);
       const parts = Number(result.parts) || 0;
       let joined = '';
       for (let i = 0; i < parts; i += 1) {
@@ -167,7 +167,7 @@ export function installOrcaBridge(): void {
   };
 
   const bridge = {
-    isOrca: true,
+    isSevMind: true,
     conversationId: undefined as string | undefined,
     get workspaceUris(): string[] {
       return workspaceUris;
@@ -222,7 +222,7 @@ export function installOrcaBridge(): void {
 
   // Follow SevMind's focused workspace and keep the panel's workspace list in sync.
   try {
-    orca.on?.('workspace.changed', () => {
+    sevmind.on?.('workspace.changed', () => {
       void refreshContext();
     });
   } catch {}
@@ -230,7 +230,7 @@ export function installOrcaBridge(): void {
   // surfaces don't animate from the old palette (which flashes unreadable text/contrast).
   try {
     let themeSettleTimer: ReturnType<typeof setTimeout> | null = null;
-    orca.on?.('theme', () => {
+    sevmind.on?.('theme', () => {
       const root = document.documentElement;
       root.classList.add('gb-no-trans');
       if (themeSettleTimer) clearTimeout(themeSettleTimer);

@@ -54,7 +54,7 @@ export async function openFileCompare(params: CompareOpenParams): Promise<void> 
   if (!ws || !params.file) return;
 
   // 非独立且非 SevMind 模式优先尝试在 Antigravity 宿主大窗口打开（SevMind 下直接走内置对比弹窗）
-  if (!compareStore.standalone && !window.sidecar?.isOrca) {
+  if (!compareStore.standalone && !window.sidecar?.isSevMind) {
     try {
       const qs = new URLSearchParams({
         compare: '1',

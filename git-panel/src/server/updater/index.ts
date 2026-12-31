@@ -21,9 +21,9 @@ export function compareSemver(a, b) {
 }
 
 export function readLocalPluginManifest() {
-  // SevMind 就近读取 dist/orca-plugin/orca-plugin.json；Antigravity 读取插件根目录的 plugin.json。
+  // SevMind 就近读取 dist/sevmind-plugin/sevmind-plugin.json；Antigravity 读取插件根目录的 plugin.json。
   const candidates = [
-    join(__dirname, 'orca-plugin.json'),
+    join(__dirname, 'sevmind-plugin.json'),
     join(__dirname, '..', '..', 'plugin.json'),
   ];
   for (const filePath of candidates) {

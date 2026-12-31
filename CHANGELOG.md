@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## git-panel v2.0.44 (2026-12-31)
+- 适配 SevMind 插件协议层改名：`window.sevmind`、`sevmind-plugin.json`、`engines.sevmind`、`--sevmind-*` 主题令牌；构建产物迁移到 `dist/sevmind-plugin`
+
 ## git-panel v2.0.43 (2026-12-31)
 - 插件内用户可见的 Orca 文案统一改为 SevMind（错误提示、状态提示、面板提示、插件描述与注释）；`window.orca`、`orca-plugin.json`、`--orca-*` 与 `engines.orca` 等兼容协议名保持不变
 

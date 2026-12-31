@@ -13395,7 +13395,7 @@ function compareSemver(a, b) {
 }
 function readLocalPluginManifest() {
   const candidates = [
-    join14(__dirname, "orca-plugin.json"),
+    join14(__dirname, "sevmind-plugin.json"),
     join14(__dirname, "..", "..", "plugin.json")
   ];
   for (const filePath of candidates) {
@@ -13539,7 +13539,7 @@ function registerUpdaterRoutes(app2) {
   const SEVMIND_PLUGIN_SUBDIR = "git-panel";
   function sourceDirHasBuild(sourceDir) {
     if (!sourceDir || !existsSync16(join15(sourceDir, "package.json"))) return false;
-    return existsSync16(join15(sourceDir, "scripts", "build-sevmind.mjs")) || existsSync16(join15(sourceDir, "scripts", "build-orca.mjs"));
+    return existsSync16(join15(sourceDir, "scripts", "build-sevmind.mjs"));
   }
   function resolveSevMindPluginSourceDir() {
     const fromDist = resolve13(__dirname, "..", "..");
@@ -13627,8 +13627,8 @@ function registerUpdaterRoutes(app2) {
         await runCommand("npm", ["install", "--no-audit", "--no-fund"], sourceDir, 18e4);
       }
       await runCommand("npm", ["run", "build:sevmind"], sourceDir, 18e4);
-      const builtOutDir = join15(sourceDir, "dist", "orca-plugin");
-      if (!existsSync16(join15(builtOutDir, "orca-plugin.json"))) {
+      const builtOutDir = join15(sourceDir, "dist", "sevmind-plugin");
+      if (!existsSync16(join15(builtOutDir, "sevmind-plugin.json"))) {
         throw new Error(`构建产物缺失: ${builtOutDir}`);
       }
       copyBuiltSevMindPlugin(builtOutDir, pluginOutDir);

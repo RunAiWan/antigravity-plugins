@@ -16,7 +16,7 @@ export interface SidecarAgentApi {
 }
 
 export interface SidecarBridge {
-  isOrca?: boolean;
+  isSevMind?: boolean;
   fetch: (path: string, init?: RequestInit) => Promise<globalThis.Response>;
   conversationId?: string;
   workspaceUris?: string[];
