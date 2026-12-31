@@ -693,11 +693,12 @@ function sendJenkinsChoice(): void {
 .mr-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 4px;
-  border: 1px solid color-mix(in srgb, var(--gb-fg) 14%, transparent);
-  background: color-mix(in srgb, var(--gb-fg) 4%, transparent);
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--gb-fg) 24%, transparent);
+  background: color-mix(in srgb, var(--gb-fg) 6%, transparent);
+  color: var(--gb-fg);
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
@@ -705,12 +706,13 @@ function sendJenkinsChoice(): void {
   transition: all 0.15s var(--gb-ease);
 }
 .mr-chip:hover {
-  border-color: rgba(168, 85, 247, 0.45);
+  border-color: rgba(168, 85, 247, 0.72);
 }
 .mr-chip.is-checked {
-  border-color: rgba(168, 85, 247, 0.38);
-  background: rgba(168, 85, 247, 0.12);
-  color: color-mix(in srgb, #a855f7 82%, var(--gb-fg));
+  border-color: rgba(168, 85, 247, 0.78);
+  background: rgba(168, 85, 247, 0.22);
+  color: #c084fc;
+  font-weight: 600;
 }
 .mr-chip.is-disabled,
 .mr-opts .checkbox-label:has(input:disabled) {
@@ -722,7 +724,13 @@ function sendJenkinsChoice(): void {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
+  color: var(--gb-fg);
+}
+.mr-opts .checkbox-label {
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--gb-fg);
 }
 .pkg-select {
   width: auto;
