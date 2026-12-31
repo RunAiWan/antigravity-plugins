@@ -581,6 +581,7 @@ export function setConflictFinishEvent(repoRoot, targetEnv, patch: any = {}, sta
   const next = {
     id: prev?.id || `cf_${now}_${conflictFinishEventSeq++}`,
     targetEnv: env,
+    sourceBranch: patch.sourceBranch !== undefined ? String(patch.sourceBranch) : (prev?.sourceBranch || ''),
     phase: patch.phase || prev?.phase || 'pushing',
     detail: patch.detail !== undefined ? String(patch.detail) : (prev?.detail || ''),
     mrUrl: patch.mrUrl !== undefined ? String(patch.mrUrl || '') : (prev?.mrUrl || ''),

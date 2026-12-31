@@ -757,10 +757,7 @@ function parseMrOutputToView(raw: string, running: boolean, serverUrls: string[]
       }
     }
     if (!conflictEnvs.length) {
-      summaries = summaries.filter((s) => s.type !== 'err');
-      if (mrStore.mergedBanner && !summaries.some((s) => s.text === mrStore.mergedBanner)) {
-        summaries = [{ type: 'ok', text: mrStore.mergedBanner }];
-      }
+      summaries = summaries.filter((s) => s.type !== 'err' && (!mrStore.mergedBanner || s.text !== mrStore.mergedBanner));
     }
   }
 
@@ -1123,7 +1120,8 @@ export async function resolveConflictInWorktree(targetEnv: string): Promise<void
     } else if (res.worktreePath) {
       await openWorktreeSession(res.worktreePath, res.branch || targetEnv, false);
     }
-    await loadState(false);
+    // 后台静默同步工作树列表，不阻塞解冲突按钮与会话切入
+    loadState(false).catch(() => {});
   } catch (err: any) {
     showToast(err?.message || '拉起解冲突工作树失败', 'err');
   }
@@ -1172,18 +1170,40 @@ export async function checkMrConflictStatus(force = false, opts: { localOnly?: b
   } catch {}
 }
 
+function isBranchMatchedForMrPanel(sourceBranch?: string): boolean {
+  const evBranch = String(sourceBranch || '').trim();
+  if (!evBranch) return true;
+  const curBranch = String(mrStore.sourceBranch || repoStore.repo?.currentBranch || '').trim();
+  if (!curBranch) return true;
+  return evBranch === curBranch;
+}
+
 /**
  * 响应式同步：当工作树解冲突并合并完成后，即时更新建 MR 面板状态并安全停止卡住的旧任务
  */
-export function markEnvsResolvedInMrPanel(envs: string[]): void {
+export function markEnvsResolvedInMrPanel(envs: string[], sourceBranch?: string): void {
   const valid = envs.map((e) => String(e || '').trim()).filter(Boolean);
   if (!valid.length) return;
-  const merged = Array.from(new Set([...mrStore.resolvedEnvs, ...valid]));
-  mrStore.resolvedEnvs = merged;
-  mrStore.conflictEnvs = mrStore.conflictEnvs.filter((e) => !merged.includes(e));
+  if (!isBranchMatchedForMrPanel(sourceBranch)) return;
+
+  const hasRelevantMrContext = valid.some(
+    (env) =>
+      mrStore.conflictEnvs.includes(env)
+      || Boolean(mrStore.conflictFinishing[env])
+      || mrStore.links.some((cap) => !cap.isSub && (cap.rawEnv || cap.env) === env)
+      || mrStore.groups.some((g) => g.steps.some((s) => s.env === env)),
+  );
+
   for (const env of valid) {
     delete mrStore.conflictFinishing[env];
   }
+
+  // 当前 MR 面板处于空白/新建勾选态且不包含该环境的 MR 上下文时，绝不凭空注入上一次解冲突横幅
+  if (!hasRelevantMrContext) return;
+
+  const merged = Array.from(new Set([...mrStore.resolvedEnvs, ...valid]));
+  mrStore.resolvedEnvs = merged;
+  mrStore.conflictEnvs = mrStore.conflictEnvs.filter((e) => !merged.includes(e));
   for (const cap of mrStore.links) {
     if (!cap.isSub && merged.includes(cap.rawEnv || cap.env)) cap.status = 'ok';
   }
@@ -1197,7 +1217,8 @@ export function markEnvsResolvedInMrPanel(envs: string[]): void {
   }
   if (mrStore.conflictEnvs.length === 0) {
     mrStore.mergedBanner = `✅ 所有冲突已解决并合入 origin/${merged.join(', ')}`;
-    mrStore.summaries = [{ type: 'ok', text: mrStore.mergedBanner }];
+    // 顶部已有 mr-merged-banner，不再往 summaries 塞入同一文案，避免出现两条重复绿色提示
+    mrStore.summaries = mrStore.summaries.filter((s) => s.type !== 'err' && s.text !== mrStore.mergedBanner);
     if (mrStore.waitingConflictChoice || (mrStore.activeJobId && !mrStore.waitingJenkinsChoice)) {
       cancelMrJob(true);
     }
@@ -1334,14 +1355,17 @@ export function applyConflictFinishEvents(events: ConflictFinishEvent[] | undefi
   for (const ev of events) {
     if (!ev || !ev.targetEnv) continue;
     const env = ev.targetEnv;
+    const branchMatched = isBranchMatchedForMrPanel(ev.sourceBranch);
     if (isActiveFinishPhase(ev.phase)) {
       hasActive = true;
-      mrStore.conflictFinishing[env] = { ...ev };
-      for (const g of mrStore.groups) {
-        for (const s of g.steps) {
-          if (s.env === env && s.status !== 'done') {
-            s.status = 'active';
-            s.text = `[${env}] ${ev.detail || '正在合并推送并销毁临时工作树…'}`;
+      if (branchMatched) {
+        mrStore.conflictFinishing[env] = { ...ev };
+        for (const g of mrStore.groups) {
+          for (const s of g.steps) {
+            if (s.env === env && s.status !== 'done') {
+              s.status = 'active';
+              s.text = `[${env}] ${ev.detail || '正在合并推送并销毁临时工作树…'}`;
+            }
           }
         }
       }
@@ -1349,13 +1373,17 @@ export function applyConflictFinishEvents(events: ConflictFinishEvent[] | undefi
     }
 
     // 终态：移除进行中状态
-    if (mrStore.conflictFinishing[env]) {
+    const hadActiveFinishing = Boolean(mrStore.conflictFinishing[env]);
+    if (hadActiveFinishing) {
       delete mrStore.conflictFinishing[env];
     }
 
-    // 状态同步总是执行（确保 MR 面板变绿），但 Toast 严格按持久化 eventId 去重，全局只弹 1 次
+    // 按持久化 eventId 去重：已消费且无进行中乐观态的陈旧终态事件不再反复注入 MR 面板或触发重刷
     const alreadyConsumed = isConflictFinishEventConsumed(ev.id);
     const isFresh = Date.now() - Number(ev.updatedAt || 0) <= 60000;
+    if (alreadyConsumed && !hadActiveFinishing) {
+      continue;
+    }
     if (!alreadyConsumed) {
       markConflictFinishEventConsumed(ev.id);
     }
@@ -1365,15 +1393,17 @@ export function applyConflictFinishEvents(events: ConflictFinishEvent[] | undefi
     );
 
     if (ev.phase === 'done') {
-      markEnvsResolvedInMrPanel([env]);
-      if (!isInsideFinishedConflictWt) {
+      if (branchMatched) {
+        markEnvsResolvedInMrPanel([env], ev.sourceBranch);
+      }
+      if (!alreadyConsumed && !isInsideFinishedConflictWt) {
         shouldRefreshState = true;
       }
       if (!alreadyConsumed && isFresh) {
         showToast(ev.detail || `已合入 origin/${env} 并销毁临时工作树`, 'ok', 4500);
       }
     } else if (ev.phase === 'mr_fallback') {
-      if (!isInsideFinishedConflictWt) {
+      if (!alreadyConsumed && !isInsideFinishedConflictWt) {
         shouldRefreshState = true;
       }
       if (!alreadyConsumed && isFresh) {
@@ -1387,14 +1417,14 @@ export function applyConflictFinishEvents(events: ConflictFinishEvent[] | undefi
         showToast(ev.detail || `${env} 为受保护分支，已创建 MR 请点击合并`, 'warn', 5000);
       }
     } else if (ev.phase === 'aborted') {
-      if (!isInsideFinishedConflictWt) {
+      if (!alreadyConsumed && !isInsideFinishedConflictWt) {
         shouldRefreshState = true;
       }
       if (!alreadyConsumed && isFresh) {
         showToast(ev.detail || `已中止 ${env} 解冲突并销毁临时工作树`, 'info', 4000);
       }
     } else if (ev.phase === 'error') {
-      if (mrStore.rawOutput) {
+      if (branchMatched && mrStore.rawOutput) {
         parseMrOutputToView(mrStore.rawOutput, mrStore.running, mrStore.links.map((l) => l.url));
       }
       if (!alreadyConsumed && isFresh) {

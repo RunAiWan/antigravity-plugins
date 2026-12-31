@@ -74,10 +74,18 @@ app.api('/api/worktree/create', async (data) => {
       parallelCloneJob = null;
     };
 
-    if (fetchFirst && base) {
-      const isRemoteBase = await runGit(repoRoot, ['show-ref', '--verify', '--quiet', `refs/remotes/${base}`])
+    let isRemoteBaseCache: boolean | null = null;
+    const checkIsRemoteBase = async (): Promise<boolean> => {
+      if (!base) return false;
+      if (isRemoteBaseCache !== null) return isRemoteBaseCache;
+      isRemoteBaseCache = await runGit(repoRoot, ['show-ref', '--verify', '--quiet', `refs/remotes/${base}`])
         .then(() => true)
         .catch(() => false);
+      return isRemoteBaseCache;
+    };
+
+    if (fetchFirst && base) {
+      const isRemoteBase = await checkIsRemoteBase();
       if (isRemoteBase) {
         try {
           await fetchRemoteBranch(repoRoot, base);
@@ -99,9 +107,7 @@ app.api('/api/worktree/create', async (data) => {
       args = ['worktree', 'add', '--detach', wtPath, base || 'HEAD'];
       label = `detached @ ${base || 'HEAD'}`;
     } else {
-      const isRemote = await runGit(repoRoot, ['show-ref', '--verify', '--quiet', `refs/remotes/${base}`])
-        .then(() => true)
-        .catch(() => false);
+      const isRemote = await checkIsRemoteBase();
       if (isRemote) {
         const slashIdx = base.indexOf('/');
         const localName = slashIdx > -1 ? base.slice(slashIdx + 1) : base;
@@ -178,6 +184,17 @@ app.api('/api/worktree/create', async (data) => {
         throw createErr;
       }
     }
+
+    const triggerTaskPlan = Boolean(data.triggerTaskPlan);
+    const shouldOpenSession = data.openSession !== false && !isOrcaHost();
+    // 普通建树（不触发自动任务规划）时，wtPath 已落盘，提前并行创建会话，与子模块/依赖收尾重叠耗时
+    const earlySessionPromise = (shouldOpenSession && !triggerTaskPlan)
+      ? ensureConversationForWorkspace(wtPath, label, false, {
+          mainRepoName: basename(mainRepoRoot),
+          isMain: false,
+          isConflict: false,
+        }).catch(() => null)
+      : null;
 
     await initWorktreeSubmodules(mainRepoRoot, wtPath).catch(() => {});
 
@@ -307,10 +324,11 @@ app.api('/api/worktree/create', async (data) => {
     }
 
     let sessionInfo = null;
-    const triggerTaskPlan = Boolean(data.triggerTaskPlan);
     const planExtraContext = String(data.planExtraContext || '').trim().slice(0, 12000);
     const planExtraDocs = Array.isArray(data.planExtraDocs) ? data.planExtraDocs.slice(0, 8) : [];
-    if (data.openSession !== false && !isOrcaHost()) {
+    if (earlySessionPromise) {
+      sessionInfo = await earlySessionPromise;
+    } else if (shouldOpenSession) {
       sessionInfo = await ensureConversationForWorkspace(wtPath, label, false, {
         mainRepoName: basename(mainRepoRoot),
         isMain: false,
@@ -322,7 +340,11 @@ app.api('/api/worktree/create', async (data) => {
     }
 
     clearCreatingFlag();
-    const state = await getRepoState(repoRoot, '', { reuseOtherCache: true });
+    // 若即将立刻切入新会话，跳过旧工作区全量 getRepoState（前端后台静默刷新兜底），大幅缩短切入等待
+    const willSwitchSession = Boolean(shouldOpenSession && sessionInfo?.conversationId);
+    const state = willSwitchSession
+      ? null
+      : await getRepoState(repoRoot, '', { reuseOtherCache: true });
     const wtName = basename(wtPath);
     const labelTip = label && label !== wtName ? ` (${label})` : '';
     const depsTip = depsRes.cloningInBackground
@@ -949,167 +971,90 @@ app.api('/api/worktree/fix-bug', async (data) => {
 }, 'POST');
 
 app.api('/api/worktree/conflict-resolve', async (data) => {
+  const startedAt = Date.now();
   try {
     const repoRoot = await resolveRepoRoot(data.workspace);
-    const worktrees = await getWorktreesState(repoRoot);
-    const mainRepoRoot = worktrees[0]?.path || repoRoot;
     const targetEnv = String(data.targetEnv || 'uat').trim();
     if (!targetEnv || !/^[a-zA-Z0-9._/-]+$/.test(targetEnv)) {
       return { ok: false, error: '无效的目标环境分支名' };
     }
-    const curState = await getRepoState(repoRoot);
-    const sourceBranch = String(data.sourceBranch || curState.currentBranch || '').trim();
-    if (!sourceBranch || curState.detached) {
+
+    // 1. 极速元数据获取：用轻量 getWorktreesBasic (~15ms) + readHeadAndGitDir (~2ms) 替代全量 getWorktreesState + getRepoState (2~4s)
+    const inputSourceBranch = String(data.sourceBranch || '').trim();
+    const [worktrees, headInfo] = await Promise.all([
+      getWorktreesBasic(repoRoot),
+      inputSourceBranch ? Promise.resolve(null) : readHeadAndGitDir(repoRoot),
+    ]);
+    const mainRepoRoot = worktrees[0]?.path || repoRoot;
+    const sourceBranch = inputSourceBranch || String(headInfo?.currentBranch || '').trim();
+    if (!sourceBranch) {
       return { ok: false, error: '当前处于 detached HEAD，无法确定要合并的源分支' };
     }
     if (sourceBranch === targetEnv) {
       return { ok: false, error: `源分支与目标环境分支相同（${targetEnv}）` };
     }
 
-    await fetchRemoteBranch(mainRepoRoot, `origin/${targetEnv}`);
-
     const slug = `resolve-${sanitizeSlug(targetEnv)}-${sanitizeSlug(sourceBranch).slice(0, 24)}`;
     const wtPath = resolveAutoWorktreePath(mainRepoRoot, slug);
     const existingWt = worktrees.find((w) => samePath(w.path, wtPath));
     if (existingWt && existsSync(wtPath)) {
       const title = `解冲突 ${sourceBranch} → ${targetEnv}`;
-      const sessionInfo = data.openSession !== false && !isOrcaHost()
-        ? await ensureConversationForWorkspace(wtPath, title, false, {
-            mainRepoName: basename(mainRepoRoot),
-            isMain: false,
-            isConflict: true,
-          }).catch(() => null)
-        : null;
-      const state = await getRepoState(repoRoot);
+      const [gd, sessionInfo] = await Promise.all([
+        resolveWorktreeGitDir(wtPath).catch(() => ''),
+        data.openSession !== false && !isOrcaHost()
+          ? ensureConversationForWorkspace(wtPath, title, false, {
+              mainRepoName: basename(mainRepoRoot),
+              isMain: false,
+              isConflict: true,
+            }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      const hasConflicts = Boolean(gd && existsSync(join(gd, 'MERGE_HEAD')));
       return {
         ok: true,
         reused: true,
-        hasConflicts: Boolean(existingWt.conflictsCount > 0 || existingWt.isMerging),
+        hasConflicts,
         worktreePath: wtPath,
         projectId: sessionInfo?.projectId || '',
         conversationId: sessionInfo?.conversationId || '',
+        timingMs: Date.now() - startedAt,
         message: `检测到已有进行中的解冲突工作树 ${basename(wtPath)}，已直接切入复用`,
-        state,
       };
     }
-    // 若工作树目录已缺失但仍残留在 .git/worktrees 注册表中（prunable / locked），创建前先彻底清理
-    if ((existingWt && !existsSync(wtPath)) || worktrees.some((w) => !w.exists)) {
-      await pruneStaleWorktreeRegistration(mainRepoRoot, wtPath);
-    }
+
+    // 2. 并行执行远程目标分支拉取 + 过期工作树注册清理，消除串行等待
+    const needsPrune = Boolean(
+      (existingWt && !existsSync(wtPath))
+      || worktrees.some((w) => w.prunable || (w.path && !existsSync(w.path))),
+    );
     const wtParentDir = dirname(wtPath);
     mkdirSync(wtParentDir, { recursive: true });
+    await Promise.all([
+      fetchRemoteBranch(mainRepoRoot, `origin/${targetEnv}`),
+      needsPrune ? pruneStaleWorktreeRegistration(mainRepoRoot, wtPath).catch(() => {}) : Promise.resolve(),
+    ]);
 
-    const preModsName = detectMrModsName(mainRepoRoot, []);
-    const depRelDirs = discoverNodeModulesRelDirs(mainRepoRoot, preModsName, { bypassCache: true });
-    const primaryDepRelDir = depRelDirs[0] ?? null;
-    const primaryMainModules = primaryDepRelDir !== null ? resolveNodeModulesPath(mainRepoRoot, primaryDepRelDir) : '';
-    const primaryWtModules = primaryDepRelDir !== null ? resolveNodeModulesPath(wtPath, primaryDepRelDir) : '';
-    let parallelCloneJob = null;
-    if (process.platform !== 'win32' && primaryMainModules && existsSync(primaryMainModules)) {
-      parallelCloneJob = {
-        cancelled: false,
-        promise: stageCloneNodeModules(primaryMainModules, wtParentDir, primaryWtModules),
-      };
-    }
-    const abortParallelClone = () => {
-      if (!parallelCloneJob) return;
-      parallelCloneJob.cancelled = true;
-      parallelCloneJob.promise
-        .then((staged) => {
-          if (staged?.tmpDst) evictDirInBackground(staged.tmpDst, wtParentDir);
-        })
-        .catch(() => {});
-    };
-
+    // 3. 检出隔离解冲突工作树（短命临时树：不初始化子模块，也不整份拷贝 node_modules）
     try {
       await runGit(mainRepoRoot, [...NO_HOOKS_ARGS, '-c', 'checkout.workers=0', 'worktree', 'add', '--detach', wtPath, `origin/${targetEnv}`], 60000);
     } catch (addErr) {
       const msg = String(addErr?.message || '');
       if (!existsSync(wtPath) && /missing but already registered worktree|already registered worktree/i.test(msg)) {
         await pruneStaleWorktreeRegistration(mainRepoRoot, wtPath);
-        try {
-          await runGit(mainRepoRoot, [...NO_HOOKS_ARGS, '-c', 'checkout.workers=0', 'worktree', 'add', '-f', '--detach', wtPath, `origin/${targetEnv}`], 60000);
-        } catch (retryErr) {
-          abortParallelClone();
-          throw retryErr;
-        }
+        await runGit(mainRepoRoot, [...NO_HOOKS_ARGS, '-c', 'checkout.workers=0', 'worktree', 'add', '-f', '--detach', wtPath, `origin/${targetEnv}`], 60000);
       } else {
-        abortParallelClone();
         throw addErr;
       }
     }
-    await initWorktreeSubmodules(mainRepoRoot, wtPath).catch(() => {});
-    const modsName = preModsName;
-    ensureExcludeNodeModules(mainRepoRoot, modsName);
-    if (process.platform === 'win32') {
-      await linkSharedNodeModules(mainRepoRoot, wtPath, modsName, { preferSymlink: true });
-    } else {
-      const remainingRelDirs = depRelDirs.slice(1);
-      const applyStagedPrimary = async (staged) => {
-        if (!staged || parallelCloneJob?.cancelled || !existsSync(wtPath) || primaryDepRelDir === null) {
-          if (staged?.tmpDst) evictDirInBackground(staged.tmpDst, wtParentDir);
-          return { ok: false, mode: '' };
-        }
-        const wtBaseDir = primaryDepRelDir ? join(wtPath, primaryDepRelDir) : wtPath;
-        if (!existsSync(wtBaseDir)) {
-          if (staged?.tmpDst) evictDirInBackground(staged.tmpDst, wtParentDir);
-          return { ok: false, mode: '' };
-        }
-        if (staged.ok && staged.tmpDst && !pathEntryExists(primaryWtModules)) {
-          try {
-            await renameWithRetry(staged.tmpDst, primaryWtModules);
-            return { ok: true, mode: staged.mode };
-          } catch {
-            evictDirInBackground(staged.tmpDst, wtParentDir);
-          }
-        }
-        if (!pathEntryExists(primaryWtModules) && primaryMainModules && existsSync(primaryMainModules)) {
-          try {
-            symlinkSync(primaryMainModules, primaryWtModules, 'dir');
-            return { ok: true, mode: 'symlink' };
-          } catch {}
-        }
-        return { ok: false, mode: '' };
-      };
-      const cloneRemainingDeps = async (jobRef = null) => {
-        for (const relDir of remainingRelDirs) {
-          if (jobRef?.cancelled) break;
-          const srcNm = resolveNodeModulesPath(mainRepoRoot, relDir);
-          const dstBase = relDir ? join(wtPath, relDir) : wtPath;
-          const dstNm = resolveNodeModulesPath(wtPath, relDir);
-          if (existsSync(srcNm) && existsSync(dstBase)) {
-            await cloneSingleNodeModules(srcNm, dstNm);
-          }
-        }
-      };
 
-      let cloningInBackground = false;
-      if (parallelCloneJob) {
-        const raceRes: any = await Promise.race([
-          parallelCloneJob.promise.then((staged) => ({ done: true, staged })),
-          new Promise((r) => setTimeout(() => r({ done: false }), 1500)),
-        ]);
-        if (raceRes.done) {
-          await applyStagedPrimary(raceRes.staged);
-        } else {
-          const jobRef = parallelCloneJob;
-          const key = wtPathKey(wtPath);
-          activeDepsClones.set(key, jobRef);
-          cloningInBackground = true;
-          jobRef.promise
-            .then(async (staged) => {
-              await applyStagedPrimary(staged);
-              await cloneRemainingDeps(jobRef);
-            })
-            .catch(() => {})
-            .finally(() => {
-              if (activeDepsClones.get(key) === jobRef) activeDepsClones.delete(key);
-            });
-        }
-      }
-      if (!cloningInBackground && remainingRelDirs.length) {
-        await cloneRemainingDeps();
-      }
+    // 4. 1ms 轻量挂载根目录 node_modules 软链/Junction（供 IDE 类型解析，零磁盘拷贝；删树时 unlinkOnlySymlinksInWorktree 安全摘除）
+    ensureExcludeNodeModules(mainRepoRoot, '');
+    const mainRootModules = join(mainRepoRoot, 'node_modules');
+    const wtRootModules = join(wtPath, 'node_modules');
+    if (existsSync(mainRootModules) && !pathEntryExists(wtRootModules)) {
+      try {
+        symlinkSync(mainRootModules, wtRootModules, process.platform === 'win32' ? 'junction' : 'dir');
+      } catch {}
     }
     syncLocalEnvAndAiConfigs(mainRepoRoot, wtPath);
 
@@ -1120,47 +1065,53 @@ app.api('/api/worktree/conflict-resolve', async (data) => {
       createdAt: new Date().toISOString(),
     });
 
-    let hasConflicts = false;
-    try {
-      await runGit(wtPath, [...NO_HOOKS_ARGS, 'merge', '--no-edit', '-m', `Merge branch '${sourceBranch}' into ${targetEnv}`, sourceBranch], 60000);
-    } catch {
-      const gd = await resolveWorktreeGitDir(wtPath);
-      if (gd && existsSync(join(gd, 'MERGE_HEAD'))) {
-        hasConflicts = true;
-        try {
-          const msgPath = join(gd, 'MERGE_MSG');
-          if (existsSync(msgPath)) {
-            const rawMsg = readFileSync(msgPath, 'utf-8');
-            const updatedMsg = rawMsg.replace(/^Merge branch .+$/m, `Merge branch '${sourceBranch}' into ${targetEnv}`);
-            writeFileSync(msgPath, updatedMsg, 'utf-8');
-          }
-        } catch {}
-      }
-    }
-
+    // 5. 并行执行 git merge 与目标会话准备（wtPath 目录已就绪，两者互不阻塞）
     const title = `解冲突 ${sourceBranch} → ${targetEnv}`;
-    const sessionInfo = data.openSession !== false && !isOrcaHost()
-      ? await ensureConversationForWorkspace(wtPath, title, false, {
+    const mergeTask = (async () => {
+      try {
+        await runGit(wtPath, [...NO_HOOKS_ARGS, 'merge', '--no-edit', '-m', `Merge branch '${sourceBranch}' into ${targetEnv}`, sourceBranch], 60000);
+        return false;
+      } catch {
+        const gd = await resolveWorktreeGitDir(wtPath);
+        if (gd && existsSync(join(gd, 'MERGE_HEAD'))) {
+          try {
+            const msgPath = join(gd, 'MERGE_MSG');
+            if (existsSync(msgPath)) {
+              const rawMsg = readFileSync(msgPath, 'utf-8');
+              const updatedMsg = rawMsg.replace(/^Merge branch .+$/m, `Merge branch '${sourceBranch}' into ${targetEnv}`);
+              writeFileSync(msgPath, updatedMsg, 'utf-8');
+            }
+          } catch {}
+          return true;
+        }
+        return false;
+      }
+    })();
+
+    const sessionTask = data.openSession !== false && !isOrcaHost()
+      ? ensureConversationForWorkspace(wtPath, title, false, {
           mainRepoName: basename(mainRepoRoot),
           isMain: false,
           isConflict: true,
         }).catch(() => null)
-      : null;
+      : Promise.resolve(null);
 
-    const state = await getRepoState(repoRoot);
+    const [hasConflicts, sessionInfo] = await Promise.all([mergeTask, sessionTask]);
+
+    // 6. 立刻返回切走会话，不再阻塞等待全量 getRepoState(repoRoot)（前端后台静默刷新）
     return {
       ok: true,
       hasConflicts,
       worktreePath: wtPath,
       projectId: sessionInfo?.projectId || '',
       conversationId: sessionInfo?.conversationId || '',
+      timingMs: Date.now() - startedAt,
       message: hasConflicts
         ? `已拉起解冲突工作树（检测到冲突，请在新会话点「AI 解决冲突」后推送至 ${targetEnv}）`
         : `合并 ${sourceBranch} 到最新 origin/${targetEnv} 无冲突，可直接点击「推送至 ${targetEnv} 并销毁」`,
-      state,
     };
   } catch (err) {
-    return { ok: false, error: err.message };
+    return { ok: false, error: err.message, timingMs: Date.now() - startedAt };
   }
 }, 'POST');
 
@@ -1186,10 +1137,12 @@ app.api('/api/worktree/conflict-finish', async (data) => {
     activeWtPath = wtPath;
     activeTargetEnv = targetEnv;
 
+    const sourceBranch = String(meta?.sourceBranch || '').trim();
     const gd = await resolveWorktreeGitDir(wtPath);
     let committedMerge = false;
     if (gd && existsSync(join(gd, 'MERGE_HEAD'))) {
       setConflictFinishEvent(wtPath, targetEnv, {
+        sourceBranch,
         phase: 'committing',
         detail: `正在暂存并完成 ${targetEnv} 合并提交，随后推送并销毁临时工作树…`,
       }, true);
@@ -1213,6 +1166,7 @@ app.api('/api/worktree/conflict-finish', async (data) => {
       committedMerge = true;
     } else {
       setConflictFinishEvent(wtPath, targetEnv, {
+        sourceBranch,
         phase: 'pushing',
         detail: `正在推送并合入 origin/${targetEnv}，完成后自动销毁临时工作树并切回 MR 面板…`,
       }, true);

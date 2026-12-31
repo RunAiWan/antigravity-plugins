@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { apiPost } from '@/api/client';
-import { repoStore, applyRepoState, openWorktreeSession, openZentaoPicker, markPendingTab, beginMutation, endMutation } from '@/stores/repo';
+import { repoStore, applyRepoState, loadState, openWorktreeSession, openZentaoPicker, markPendingTab, beginMutation, endMutation } from '@/stores/repo';
 import { showToast } from '@/stores/toast';
 
 function isPlanEligible(task: any): boolean {
@@ -471,7 +471,11 @@ async function submit(): Promise<void> {
     if (res.ok) {
       clearForm();
       repoStore.showCreateWorktree = false;
-      applyRepoState(res.state);
+      if (res.state) {
+        applyRepoState(res.state);
+      } else {
+        loadState(false).catch(() => {});
+      }
       showToast(res.message || '工作树创建成功', 'ok', 4000);
       if (shouldOpenSession && res.conversationId && window.sidecar?.ui?.toggleConversation) {
         // 对齐旧版：切会话前先标记待回「工作树」Tab（localStorage 跨 iframe 重建存活），

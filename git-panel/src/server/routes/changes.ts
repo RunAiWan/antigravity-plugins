@@ -145,6 +145,7 @@ app.api('/api/commit', async (data) => {
     }
     activeConflictFinishes.add(conflictLockKey);
     setConflictFinishEvent(repoRoot, preTargetEnv, {
+      sourceBranch: String(conflictMetaPre?.sourceBranch || '').trim(),
       phase: 'committing',
       detail: `正在暂存并完成 ${preTargetEnv} 合并提交，随后推送并销毁临时工作树…`,
     }, true);

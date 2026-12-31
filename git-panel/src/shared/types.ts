@@ -187,6 +187,7 @@ export interface BgJenkinsBuild {
 export interface ConflictFinishEvent {
   id: string;
   targetEnv: string;
+  sourceBranch?: string;
   phase: ConflictFinishPhase;
   detail: string;
   mrUrl?: string;

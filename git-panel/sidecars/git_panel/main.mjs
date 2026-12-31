@@ -2955,6 +2955,7 @@ function setConflictFinishEvent(repoRoot, targetEnv, patch = {}, startNew = fals
   const next = {
     id: prev?.id || `cf_${now}_${conflictFinishEventSeq++}`,
     targetEnv: env,
+    sourceBranch: patch.sourceBranch !== void 0 ? String(patch.sourceBranch) : prev?.sourceBranch || "",
     phase: patch.phase || prev?.phase || "pushing",
     detail: patch.detail !== void 0 ? String(patch.detail) : prev?.detail || "",
     mrUrl: patch.mrUrl !== void 0 ? String(patch.mrUrl || "") : prev?.mrUrl || "",
@@ -10753,6 +10754,7 @@ function registerChangesRoutes(app2) {
       }
       activeConflictFinishes.add(conflictLockKey);
       setConflictFinishEvent(repoRoot, preTargetEnv, {
+        sourceBranch: String(conflictMetaPre?.sourceBranch || "").trim(),
         phase: "committing",
         detail: `正在暂存并完成 ${preTargetEnv} 合并提交，随后推送并销毁临时工作树…`
       }, true);
@@ -11222,8 +11224,15 @@ function registerWorktreeRoutes(app2) {
           });
           parallelCloneJob = null;
         };
+        let isRemoteBaseCache = null;
+        const checkIsRemoteBase = async () => {
+          if (!base) return false;
+          if (isRemoteBaseCache !== null) return isRemoteBaseCache;
+          isRemoteBaseCache = await runGit(repoRoot, ["show-ref", "--verify", "--quiet", `refs/remotes/${base}`]).then(() => true).catch(() => false);
+          return isRemoteBaseCache;
+        };
         if (fetchFirst && base) {
-          const isRemoteBase = await runGit(repoRoot, ["show-ref", "--verify", "--quiet", `refs/remotes/${base}`]).then(() => true).catch(() => false);
+          const isRemoteBase = await checkIsRemoteBase();
           if (isRemoteBase) {
             try {
               await fetchRemoteBranch(repoRoot, base);
@@ -11244,7 +11253,7 @@ function registerWorktreeRoutes(app2) {
           args = ["worktree", "add", "--detach", wtPath, base || "HEAD"];
           label = `detached @ ${base || "HEAD"}`;
         } else {
-          const isRemote = await runGit(repoRoot, ["show-ref", "--verify", "--quiet", `refs/remotes/${base}`]).then(() => true).catch(() => false);
+          const isRemote = await checkIsRemoteBase();
           if (isRemote) {
             const slashIdx = base.indexOf("/");
             const localName = slashIdx > -1 ? base.slice(slashIdx + 1) : base;
@@ -11315,6 +11324,13 @@ function registerWorktreeRoutes(app2) {
             throw createErr;
           }
         }
+        const triggerTaskPlan = Boolean(data.triggerTaskPlan);
+        const shouldOpenSession = data.openSession !== false && !isOrcaHost();
+        const earlySessionPromise = shouldOpenSession && !triggerTaskPlan ? ensureConversationForWorkspace(wtPath, label, false, {
+          mainRepoName: basename8(mainRepoRoot),
+          isMain: false,
+          isConflict: false
+        }).catch(() => null) : null;
         await initWorktreeSubmodules(mainRepoRoot, wtPath).catch(() => {
         });
         let depsRes = { count: 0, mode: "", cloningInBackground: false };
@@ -11433,10 +11449,11 @@ function registerWorktreeRoutes(app2) {
           }
         }
         let sessionInfo = null;
-        const triggerTaskPlan = Boolean(data.triggerTaskPlan);
         const planExtraContext = String(data.planExtraContext || "").trim().slice(0, 12e3);
         const planExtraDocs = Array.isArray(data.planExtraDocs) ? data.planExtraDocs.slice(0, 8) : [];
-        if (data.openSession !== false && !isOrcaHost()) {
+        if (earlySessionPromise) {
+          sessionInfo = await earlySessionPromise;
+        } else if (shouldOpenSession) {
           sessionInfo = await ensureConversationForWorkspace(wtPath, label, false, {
             mainRepoName: basename8(mainRepoRoot),
             isMain: false,
@@ -11445,7 +11462,8 @@ function registerWorktreeRoutes(app2) {
           }).catch(() => null);
         }
         clearCreatingFlag();
-        const state = await getRepoState(repoRoot, "", { reuseOtherCache: true });
+        const willSwitchSession = Boolean(shouldOpenSession && sessionInfo?.conversationId);
+        const state = willSwitchSession ? null : await getRepoState(repoRoot, "", { reuseOtherCache: true });
         const wtName = basename8(wtPath);
         const labelTip = label && label !== wtName ? ` (${label})` : "";
         const depsTip = depsRes.cloningInBackground ? " · 后台克隆依赖" : depsRes.count > 0 ? depsRes.mode === "symlink" ? " · 已共享依赖" : " · 已克隆依赖" : "";
@@ -11996,157 +12014,79 @@ function registerWorktreeRoutes(app2) {
     }
   }, "POST");
   app2.api("/api/worktree/conflict-resolve", async (data) => {
+    const startedAt = Date.now();
     try {
       const repoRoot = await resolveRepoRoot(data.workspace);
-      const worktrees = await getWorktreesState(repoRoot);
-      const mainRepoRoot = worktrees[0]?.path || repoRoot;
       const targetEnv = String(data.targetEnv || "uat").trim();
       if (!targetEnv || !/^[a-zA-Z0-9._/-]+$/.test(targetEnv)) {
         return { ok: false, error: "无效的目标环境分支名" };
       }
-      const curState = await getRepoState(repoRoot);
-      const sourceBranch = String(data.sourceBranch || curState.currentBranch || "").trim();
-      if (!sourceBranch || curState.detached) {
+      const inputSourceBranch = String(data.sourceBranch || "").trim();
+      const [worktrees, headInfo] = await Promise.all([
+        getWorktreesBasic(repoRoot),
+        inputSourceBranch ? Promise.resolve(null) : readHeadAndGitDir(repoRoot)
+      ]);
+      const mainRepoRoot = worktrees[0]?.path || repoRoot;
+      const sourceBranch = inputSourceBranch || String(headInfo?.currentBranch || "").trim();
+      if (!sourceBranch) {
         return { ok: false, error: "当前处于 detached HEAD，无法确定要合并的源分支" };
       }
       if (sourceBranch === targetEnv) {
         return { ok: false, error: `源分支与目标环境分支相同（${targetEnv}）` };
       }
-      await fetchRemoteBranch(mainRepoRoot, `origin/${targetEnv}`);
       const slug = `resolve-${sanitizeSlug(targetEnv)}-${sanitizeSlug(sourceBranch).slice(0, 24)}`;
       const wtPath = resolveAutoWorktreePath(mainRepoRoot, slug);
       const existingWt = worktrees.find((w) => samePath(w.path, wtPath));
       if (existingWt && existsSync14(wtPath)) {
         const title2 = `解冲突 ${sourceBranch} → ${targetEnv}`;
-        const sessionInfo2 = data.openSession !== false && !isOrcaHost() ? await ensureConversationForWorkspace(wtPath, title2, false, {
-          mainRepoName: basename8(mainRepoRoot),
-          isMain: false,
-          isConflict: true
-        }).catch(() => null) : null;
-        const state2 = await getRepoState(repoRoot);
+        const [gd, sessionInfo2] = await Promise.all([
+          resolveWorktreeGitDir(wtPath).catch(() => ""),
+          data.openSession !== false && !isOrcaHost() ? ensureConversationForWorkspace(wtPath, title2, false, {
+            mainRepoName: basename8(mainRepoRoot),
+            isMain: false,
+            isConflict: true
+          }).catch(() => null) : Promise.resolve(null)
+        ]);
+        const hasConflicts2 = Boolean(gd && existsSync14(join12(gd, "MERGE_HEAD")));
         return {
           ok: true,
           reused: true,
-          hasConflicts: Boolean(existingWt.conflictsCount > 0 || existingWt.isMerging),
+          hasConflicts: hasConflicts2,
           worktreePath: wtPath,
           projectId: sessionInfo2?.projectId || "",
           conversationId: sessionInfo2?.conversationId || "",
-          message: `检测到已有进行中的解冲突工作树 ${basename8(wtPath)}，已直接切入复用`,
-          state: state2
+          timingMs: Date.now() - startedAt,
+          message: `检测到已有进行中的解冲突工作树 ${basename8(wtPath)}，已直接切入复用`
         };
       }
-      if (existingWt && !existsSync14(wtPath) || worktrees.some((w) => !w.exists)) {
-        await pruneStaleWorktreeRegistration(mainRepoRoot, wtPath);
-      }
+      const needsPrune = Boolean(
+        existingWt && !existsSync14(wtPath) || worktrees.some((w) => w.prunable || w.path && !existsSync14(w.path))
+      );
       const wtParentDir = dirname9(wtPath);
       mkdirSync4(wtParentDir, { recursive: true });
-      const preModsName = detectMrModsName(mainRepoRoot, []);
-      const depRelDirs = discoverNodeModulesRelDirs(mainRepoRoot, preModsName, { bypassCache: true });
-      const primaryDepRelDir = depRelDirs[0] ?? null;
-      const primaryMainModules = primaryDepRelDir !== null ? resolveNodeModulesPath(mainRepoRoot, primaryDepRelDir) : "";
-      const primaryWtModules = primaryDepRelDir !== null ? resolveNodeModulesPath(wtPath, primaryDepRelDir) : "";
-      let parallelCloneJob = null;
-      if (process.platform !== "win32" && primaryMainModules && existsSync14(primaryMainModules)) {
-        parallelCloneJob = {
-          cancelled: false,
-          promise: stageCloneNodeModules(primaryMainModules, wtParentDir, primaryWtModules)
-        };
-      }
-      const abortParallelClone = () => {
-        if (!parallelCloneJob) return;
-        parallelCloneJob.cancelled = true;
-        parallelCloneJob.promise.then((staged) => {
-          if (staged?.tmpDst) evictDirInBackground(staged.tmpDst, wtParentDir);
-        }).catch(() => {
-        });
-      };
+      await Promise.all([
+        fetchRemoteBranch(mainRepoRoot, `origin/${targetEnv}`),
+        needsPrune ? pruneStaleWorktreeRegistration(mainRepoRoot, wtPath).catch(() => {
+        }) : Promise.resolve()
+      ]);
       try {
         await runGit(mainRepoRoot, [...NO_HOOKS_ARGS, "-c", "checkout.workers=0", "worktree", "add", "--detach", wtPath, `origin/${targetEnv}`], 6e4);
       } catch (addErr) {
         const msg = String(addErr?.message || "");
         if (!existsSync14(wtPath) && /missing but already registered worktree|already registered worktree/i.test(msg)) {
           await pruneStaleWorktreeRegistration(mainRepoRoot, wtPath);
-          try {
-            await runGit(mainRepoRoot, [...NO_HOOKS_ARGS, "-c", "checkout.workers=0", "worktree", "add", "-f", "--detach", wtPath, `origin/${targetEnv}`], 6e4);
-          } catch (retryErr) {
-            abortParallelClone();
-            throw retryErr;
-          }
+          await runGit(mainRepoRoot, [...NO_HOOKS_ARGS, "-c", "checkout.workers=0", "worktree", "add", "-f", "--detach", wtPath, `origin/${targetEnv}`], 6e4);
         } else {
-          abortParallelClone();
           throw addErr;
         }
       }
-      await initWorktreeSubmodules(mainRepoRoot, wtPath).catch(() => {
-      });
-      const modsName = preModsName;
-      ensureExcludeNodeModules(mainRepoRoot, modsName);
-      if (process.platform === "win32") {
-        await linkSharedNodeModules(mainRepoRoot, wtPath, modsName, { preferSymlink: true });
-      } else {
-        const remainingRelDirs = depRelDirs.slice(1);
-        const applyStagedPrimary = async (staged) => {
-          if (!staged || parallelCloneJob?.cancelled || !existsSync14(wtPath) || primaryDepRelDir === null) {
-            if (staged?.tmpDst) evictDirInBackground(staged.tmpDst, wtParentDir);
-            return { ok: false, mode: "" };
-          }
-          const wtBaseDir = primaryDepRelDir ? join12(wtPath, primaryDepRelDir) : wtPath;
-          if (!existsSync14(wtBaseDir)) {
-            if (staged?.tmpDst) evictDirInBackground(staged.tmpDst, wtParentDir);
-            return { ok: false, mode: "" };
-          }
-          if (staged.ok && staged.tmpDst && !pathEntryExists(primaryWtModules)) {
-            try {
-              await renameWithRetry(staged.tmpDst, primaryWtModules);
-              return { ok: true, mode: staged.mode };
-            } catch {
-              evictDirInBackground(staged.tmpDst, wtParentDir);
-            }
-          }
-          if (!pathEntryExists(primaryWtModules) && primaryMainModules && existsSync14(primaryMainModules)) {
-            try {
-              symlinkSync2(primaryMainModules, primaryWtModules, "dir");
-              return { ok: true, mode: "symlink" };
-            } catch {
-            }
-          }
-          return { ok: false, mode: "" };
-        };
-        const cloneRemainingDeps = async (jobRef = null) => {
-          for (const relDir of remainingRelDirs) {
-            if (jobRef?.cancelled) break;
-            const srcNm = resolveNodeModulesPath(mainRepoRoot, relDir);
-            const dstBase = relDir ? join12(wtPath, relDir) : wtPath;
-            const dstNm = resolveNodeModulesPath(wtPath, relDir);
-            if (existsSync14(srcNm) && existsSync14(dstBase)) {
-              await cloneSingleNodeModules(srcNm, dstNm);
-            }
-          }
-        };
-        let cloningInBackground = false;
-        if (parallelCloneJob) {
-          const raceRes = await Promise.race([
-            parallelCloneJob.promise.then((staged) => ({ done: true, staged })),
-            new Promise((r) => setTimeout(() => r({ done: false }), 1500))
-          ]);
-          if (raceRes.done) {
-            await applyStagedPrimary(raceRes.staged);
-          } else {
-            const jobRef = parallelCloneJob;
-            const key = wtPathKey(wtPath);
-            activeDepsClones.set(key, jobRef);
-            cloningInBackground = true;
-            jobRef.promise.then(async (staged) => {
-              await applyStagedPrimary(staged);
-              await cloneRemainingDeps(jobRef);
-            }).catch(() => {
-            }).finally(() => {
-              if (activeDepsClones.get(key) === jobRef) activeDepsClones.delete(key);
-            });
-          }
-        }
-        if (!cloningInBackground && remainingRelDirs.length) {
-          await cloneRemainingDeps();
+      ensureExcludeNodeModules(mainRepoRoot, "");
+      const mainRootModules = join12(mainRepoRoot, "node_modules");
+      const wtRootModules = join12(wtPath, "node_modules");
+      if (existsSync14(mainRootModules) && !pathEntryExists(wtRootModules)) {
+        try {
+          symlinkSync2(mainRootModules, wtRootModules, process.platform === "win32" ? "junction" : "dir");
+        } catch {
         }
       }
       syncLocalEnvAndAiConfigs(mainRepoRoot, wtPath);
@@ -12156,42 +12096,45 @@ function registerWorktreeRoutes(app2) {
         sourceWorkspace: repoRoot,
         createdAt: (/* @__PURE__ */ new Date()).toISOString()
       });
-      let hasConflicts = false;
-      try {
-        await runGit(wtPath, [...NO_HOOKS_ARGS, "merge", "--no-edit", "-m", `Merge branch '${sourceBranch}' into ${targetEnv}`, sourceBranch], 6e4);
-      } catch {
-        const gd = await resolveWorktreeGitDir(wtPath);
-        if (gd && existsSync14(join12(gd, "MERGE_HEAD"))) {
-          hasConflicts = true;
-          try {
-            const msgPath = join12(gd, "MERGE_MSG");
-            if (existsSync14(msgPath)) {
-              const rawMsg = readFileSync13(msgPath, "utf-8");
-              const updatedMsg = rawMsg.replace(/^Merge branch .+$/m, `Merge branch '${sourceBranch}' into ${targetEnv}`);
-              writeFileSync6(msgPath, updatedMsg, "utf-8");
-            }
-          } catch {
-          }
-        }
-      }
       const title = `解冲突 ${sourceBranch} → ${targetEnv}`;
-      const sessionInfo = data.openSession !== false && !isOrcaHost() ? await ensureConversationForWorkspace(wtPath, title, false, {
+      const mergeTask = (async () => {
+        try {
+          await runGit(wtPath, [...NO_HOOKS_ARGS, "merge", "--no-edit", "-m", `Merge branch '${sourceBranch}' into ${targetEnv}`, sourceBranch], 6e4);
+          return false;
+        } catch {
+          const gd = await resolveWorktreeGitDir(wtPath);
+          if (gd && existsSync14(join12(gd, "MERGE_HEAD"))) {
+            try {
+              const msgPath = join12(gd, "MERGE_MSG");
+              if (existsSync14(msgPath)) {
+                const rawMsg = readFileSync13(msgPath, "utf-8");
+                const updatedMsg = rawMsg.replace(/^Merge branch .+$/m, `Merge branch '${sourceBranch}' into ${targetEnv}`);
+                writeFileSync6(msgPath, updatedMsg, "utf-8");
+              }
+            } catch {
+            }
+            return true;
+          }
+          return false;
+        }
+      })();
+      const sessionTask = data.openSession !== false && !isOrcaHost() ? ensureConversationForWorkspace(wtPath, title, false, {
         mainRepoName: basename8(mainRepoRoot),
         isMain: false,
         isConflict: true
-      }).catch(() => null) : null;
-      const state = await getRepoState(repoRoot);
+      }).catch(() => null) : Promise.resolve(null);
+      const [hasConflicts, sessionInfo] = await Promise.all([mergeTask, sessionTask]);
       return {
         ok: true,
         hasConflicts,
         worktreePath: wtPath,
         projectId: sessionInfo?.projectId || "",
         conversationId: sessionInfo?.conversationId || "",
-        message: hasConflicts ? `已拉起解冲突工作树（检测到冲突，请在新会话点「AI 解决冲突」后推送至 ${targetEnv}）` : `合并 ${sourceBranch} 到最新 origin/${targetEnv} 无冲突，可直接点击「推送至 ${targetEnv} 并销毁」`,
-        state
+        timingMs: Date.now() - startedAt,
+        message: hasConflicts ? `已拉起解冲突工作树（检测到冲突，请在新会话点「AI 解决冲突」后推送至 ${targetEnv}）` : `合并 ${sourceBranch} 到最新 origin/${targetEnv} 无冲突，可直接点击「推送至 ${targetEnv} 并销毁」`
       };
     } catch (err) {
-      return { ok: false, error: err.message };
+      return { ok: false, error: err.message, timingMs: Date.now() - startedAt };
     }
   }, "POST");
   app2.api("/api/worktree/conflict-finish", async (data) => {
@@ -12215,10 +12158,12 @@ function registerWorktreeRoutes(app2) {
       activeConflictFinishes.add(lockKey);
       activeWtPath = wtPath;
       activeTargetEnv = targetEnv;
+      const sourceBranch = String(meta?.sourceBranch || "").trim();
       const gd = await resolveWorktreeGitDir(wtPath);
       let committedMerge = false;
       if (gd && existsSync14(join12(gd, "MERGE_HEAD"))) {
         setConflictFinishEvent(wtPath, targetEnv, {
+          sourceBranch,
           phase: "committing",
           detail: `正在暂存并完成 ${targetEnv} 合并提交，随后推送并销毁临时工作树…`
         }, true);
@@ -12239,6 +12184,7 @@ function registerWorktreeRoutes(app2) {
         committedMerge = true;
       } else {
         setConflictFinishEvent(wtPath, targetEnv, {
+          sourceBranch,
           phase: "pushing",
           detail: `正在推送并合入 origin/${targetEnv}，完成后自动销毁临时工作树并切回 MR 面板…`
         }, true);
