@@ -2408,7 +2408,7 @@ async function resolveOrcaProjectForPath(worktreePath, mainRepoRoot) {
   return null;
 }
 async function orcaAttachWorktree(args) {
-  if (!orcaWorker) return { ok: false, error: "当前不在 Orca 插件环境" };
+  if (!orcaWorker) return { ok: false, error: "当前不在 SevMind 插件环境" };
   const wtPath = stripWinLongPrefix(uriToPath(String(args.worktreePath || "")));
   if (!wtPath) return { ok: false, error: "未指定工作树路径" };
   const mode = args.mode || "open";
@@ -2440,7 +2440,7 @@ async function orcaAttachWorktree(args) {
         return { ok: true, workspaceId: row.id, linked: true };
       }
     }
-    return { ok: false, error: "未在 Orca 项目中找到对应仓库，无法联动左侧分支树" };
+    return { ok: false, error: "未在 SevMind 项目中找到对应仓库，无法联动左侧分支树" };
   } catch (err) {
     return { ok: false, error: err?.message || String(err) };
   }
@@ -11886,7 +11886,7 @@ function registerWorktreeRoutes(app2) {
           workspaceId: attached.workspaceId || "",
           orcaLinked: Boolean(attached.linked),
           timingMs: Date.now() - startedAt,
-          message: attached.ok && attached.linked ? mode === "new-thread" ? "已在 Orca 对应分支中新建会话" : "已切入 Orca 对应分支树工作区" : "已切换工作区（未匹配到 Orca 项目，仅切换本面板视图）"
+          message: attached.ok && attached.linked ? mode === "new-thread" ? "已在 SevMind 对应分支中新建会话" : "已切入 SevMind 对应分支树工作区" : "已切换工作区（未匹配到 SevMind 项目，仅切换本面板视图）"
         };
       }
       const info = await ensureConversationForWorkspace(wtPath, effectiveBranch, forceNew, {

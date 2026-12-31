@@ -149,7 +149,7 @@ onUnmounted(() => {
     class="btn btn-sm new-session-btn"
     :class="{ 'is-open': open, 'is-loading': busy }"
     :disabled="busy"
-    :data-tip="isPlanEligible ? '选择新建空白会话，或带关联任务自动触发计划' : (isOrca ? '为该工作树在 Orca 中新建一个聊天会话' : '为该工作树新建一个 Antigravity 会话窗口')"
+    :data-tip="isPlanEligible ? '选择新建空白会话，或带关联任务自动触发计划' : (isOrca ? '为该工作树在 SevMind 中新建一个聊天会话' : '为该工作树新建一个 Antigravity 会话窗口')"
     @click.stop="handleButtonClick"
   >
     <span>+会话</span>

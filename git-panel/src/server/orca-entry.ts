@@ -1,6 +1,6 @@
 /**
- * Orca `trusted-worker` entry for git-panel.
- * Bundled to `main.mjs` by `scripts/build-sevmind.mjs`; Orca calls the default export `activate(orca)`
+ * SevMind `trusted-worker` entry for git-panel.
+ * Bundled to `main.mjs` by `scripts/build-sevmind.mjs`; SevMind calls the default export `activate(orca)` (legacy bridge parameter name)
  * when the first panel request starts the worker.
  */
 import { createSidecarApp } from './app.js';
@@ -31,7 +31,7 @@ function pruneChunks(): void {
   }
 }
 
-/** Orca caps one panel response at 1 MiB; split larger JSON payloads into fetchable chunks. */
+/** SevMind caps one panel response at 1 MiB; split larger JSON payloads into fetchable chunks. */
 function packResult(result: any): any {
   let serialized: string;
   try {
@@ -130,7 +130,7 @@ export default async function activate(orca: OrcaWorkerLike): Promise<void> {
     return await orcaSendToAgent(String(input?.text || ''), input?.workspace ? String(input.workspace) : undefined);
   });
 
-  orca.log?.('[git-panel] Orca worker activated');
+  orca.log?.('[git-panel] SevMind worker activated');
 }
 
 export function deactivate(): void {

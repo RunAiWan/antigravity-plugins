@@ -10,7 +10,7 @@ import { registerZentaoRoutes } from './routes/zentao.js';
 import { registerUpdaterRoutes } from './routes/updater.js';
 import { registerServiceRoutes } from './routes/services.js';
 
-/** Builds the full route table without binding a transport (Antigravity sidecar or Orca plugin worker). */
+/** Builds the full route table without binding a transport (Antigravity sidecar or SevMind plugin worker). */
 export function createSidecarApp(): SidecarApp {
   const app = new SidecarApp();
   registerRepoRoutes(app);

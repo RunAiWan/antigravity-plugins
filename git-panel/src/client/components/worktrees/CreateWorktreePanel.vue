@@ -445,7 +445,7 @@ async function submit(): Promise<void> {
   }
   creating.value = true;
   beginMutation();
-  // 在 clearForm() 前快照会话与计划参数，确保 Orca 下创建后联动新建会话时保留触发计划与补充上下文/文档
+  // 在 clearForm() 前快照会话与计划参数，确保 SevMind 下创建后联动新建会话时保留触发计划与补充上下文/文档
   const shouldOpenSession = openSession.value;
   const shouldTriggerPlan = Boolean(canTriggerPlan.value && triggerTaskPlan.value);
   const extraContextSnap = shouldTriggerPlan ? planExtraContext.value.trim() : '';

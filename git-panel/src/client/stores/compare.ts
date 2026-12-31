@@ -53,7 +53,7 @@ export async function openFileCompare(params: CompareOpenParams): Promise<void> 
   const ws = params.workspace || repoStore.repo?.repoRoot || repoStore.activeWorkspace;
   if (!ws || !params.file) return;
 
-  // 非独立且非 Orca 模式优先尝试在 Antigravity 宿主大窗口打开（Orca 下直接走内置对比弹窗）
+  // 非独立且非 SevMind 模式优先尝试在 Antigravity 宿主大窗口打开（SevMind 下直接走内置对比弹窗）
   if (!compareStore.standalone && !window.sidecar?.isOrca) {
     try {
       const qs = new URLSearchParams({

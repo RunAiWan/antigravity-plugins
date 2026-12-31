@@ -79,7 +79,7 @@ const panelHtml = rawHtml.replace(/^\s*<script src="\/preload\.js"><\/script>\s*
 writeFileSync(join(OUT_DIR, 'panel.html'), panelHtml, 'utf8');
 
 const manifest = {
-  $schema: 'https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json',
+  $schema: 'https://raw.githubusercontent.com/RunAiWan/SevMind/main/docs/schemas/plugins/orca-plugin.v2.schema.json',
   manifestVersion: 2,
   execution: 'trusted-worker',
   id: pluginId,

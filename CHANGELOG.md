@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## git-panel v2.0.43 (2026-12-31)
+- 插件内用户可见的 Orca 文案统一改为 SevMind（错误提示、状态提示、面板提示、插件描述与注释）；`window.orca`、`orca-plugin.json`、`--orca-*` 与 `engines.orca` 等兼容协议名保持不变
+
 ## git-panel v2.0.42 (2026-12-31)
 - 支持 SevMind 环境下直接从远程仓库一键更新：自动 `git pull --ff-only` 并执行 `npm run build:sevmind` 刷新 `dist/orca-plugin`
 - 构建命令 `npm run build:orca` 更名为 `npm run build:sevmind`（原命令保留为兼容别名），日志/文案同步改为 SevMind

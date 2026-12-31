@@ -464,7 +464,7 @@ export async function triggerFixBugWithSkill(opts: {
       return true;
     }
     if (res.prompt && window.sidecar?.agent?.sendMessage) {
-      // Orca 没有 Antigravity 会话 ID：直接切到目标工作区并让 Orca 在该工作区的智能体里执行修复指令
+      // SevMind 没有 Antigravity 会话 ID：直接切到目标工作区并让 SevMind 在该工作区的智能体里执行修复指令
       repoStore.activeWorkspace = wtPath;
       repoStore.etag = '';
       await loadState(false);
@@ -472,7 +472,7 @@ export async function triggerFixBugWithSkill(opts: {
       const codeLabel = Array.isArray(res.codes) && res.codes.length
         ? res.codes.join('、')
         : bugs.map((b) => b.code || b.displayId || b.id).filter(Boolean).join('、');
-      showToast(`已向 Orca 智能体发送修复指令：${codeLabel}`, 'ok', 4000);
+      showToast(`已向 SevMind 智能体发送修复指令：${codeLabel}`, 'ok', 4000);
       return true;
     }
     showToast(res.message || '已创建缺陷修复会话', 'ok', 4000);
@@ -514,7 +514,7 @@ export async function openFileInIdeOrPane(
 ): Promise<void> {
   const ws = opts.workspace || repoStore.repo?.repoRoot || repoStore.activeWorkspace;
   if (!ws || !file) return;
-  // Orca：点击文件优先用 Orca 自带编辑器打开；显式点击「外部 IDE」时仍走外部 IDE
+  // SevMind：点击文件优先用 SevMind 自带编辑器打开；显式点击「外部 IDE」时仍走外部 IDE
   if (window.sidecar?.isOrca && !opts.preferIde && window.sidecar?.ui?.toggleAuxPane) {
     try {
       const opened = await window.sidecar.ui.toggleAuxPane({ tabType: 'fileView', uri: '', workspace: ws, file });

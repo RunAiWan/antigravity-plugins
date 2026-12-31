@@ -1,6 +1,6 @@
 :root {
   interpolate-size: allow-keywords;
-  /* 宿主主题桥接：Orca 面板注入 --orca-* 令牌；Antigravity 面板注入 --background/--foreground。 */
+  /* 宿主主题桥接：SevMind 面板注入 --orca-* 令牌（保留兼容协议名）；Antigravity 面板注入 --background/--foreground。 */
   --gb-bg: var(--orca-background, var(--background, #101014));
   --gb-fg: var(--orca-foreground, var(--foreground, rgba(255, 255, 255, 0.86)));
   --gb-muted: var(--orca-muted-foreground, color-mix(in srgb, var(--gb-fg) 62%, transparent));
@@ -9,8 +9,8 @@
   --gb-card-hover: color-mix(in srgb, var(--gb-fg) 8.5%, var(--gb-bg));
   --gb-tab-active: color-mix(in srgb, var(--gb-primary) 12%, var(--gb-bg));
   --gb-border: color-mix(in srgb, var(--gb-fg) 12%, transparent);
-  /* 品牌蓝不映射 Orca 的 --orca-primary：它是中性墨色（深色模式近白），会导致主按钮白底白字。
-     Antigravity 仍沿用宿主 --primary，Orca 中 --primary 未定义，回退到插件蓝。 */
+  /* 品牌蓝不映射 SevMind 的 --orca-primary（沿用兼容变量名）：它是中性墨色（深色模式近白），会导致主按钮白底白字。
+     Antigravity 仍沿用宿主 --primary，SevMind 中 --primary 未定义，回退到插件蓝。 */
   --gb-primary: var(--primary, #2080f0);
   --gb-primary-hover: #4098fc;
   --gb-primary-pressed: #1060c9;
@@ -34,7 +34,7 @@
   --gb-mask: rgba(0, 0, 0, 0.56);
 }
 
-/* Orca 会在 <html> 上切换 light/dark 类；同步原生控件配色并减弱浅色模式的阴影/蒙层。 */
+/* SevMind 会在 <html> 上切换 light/dark 类；同步原生控件配色并减弱浅色模式的阴影/蒙层。 */
 html.light {
   color-scheme: light;
   --gb-shadow-pop: 0 8px 24px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.08);

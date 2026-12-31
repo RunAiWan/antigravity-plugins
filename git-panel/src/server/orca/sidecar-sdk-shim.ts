@@ -1,6 +1,6 @@
 /**
  * Minimal in-process replacement for Antigravity's `sidecar_sdk`, used when bundling the
- * server as an Orca plugin worker (`trusted-worker`). Routes register handlers through the
+ * server as a SevMind plugin worker (`trusted-worker`). Routes register handlers through the
  * same `app.api(path, handler, method)` API; the worker dispatches panel requests to them.
  */
 
@@ -32,7 +32,7 @@ export class SidecarApp {
   private routes = new Map<string, RegisteredRoute[]>();
 
   page(_path: string, _handler: PageHandler): void {
-    // Panels are served by Orca's plugin frame from the static HTML entry.
+    // Panels are served by SevMind's plugin frame from the static HTML entry.
   }
 
   api(path: string, handler: ApiHandler, method = 'GET'): void {
@@ -46,7 +46,7 @@ export class SidecarApp {
   }
 
   run(): void {
-    // No HTTP listener under Orca: requests arrive through `orca.panels.handle('api', ...)`.
+    // No HTTP listener under SevMind: requests arrive through `orca.panels.handle('api', ...)` (legacy bridge name).
   }
 
   hasRoute(method: string, path: string): boolean {

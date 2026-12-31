@@ -830,8 +830,8 @@ app.api('/api/worktree/session', async (data) => {
         orcaLinked: Boolean(attached.linked),
         timingMs: Date.now() - startedAt,
         message: attached.ok && attached.linked
-          ? (mode === 'new-thread' ? '已在 Orca 对应分支中新建会话' : '已切入 Orca 对应分支树工作区')
-          : '已切换工作区（未匹配到 Orca 项目，仅切换本面板视图）',
+          ? (mode === 'new-thread' ? '已在 SevMind 对应分支中新建会话' : '已切入 SevMind 对应分支树工作区')
+          : '已切换工作区（未匹配到 SevMind 项目，仅切换本面板视图）',
       };
     }
     const info = await ensureConversationForWorkspace(wtPath, effectiveBranch, forceNew, {

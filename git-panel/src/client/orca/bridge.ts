@@ -1,13 +1,13 @@
 /**
- * Orca plugin-frame bridge for git-panel.
+ * SevMind plugin-frame bridge for git-panel.
  *
- * Installed synchronously before the Vue app mounts when running inside an Orca panel
- * (`window.orca` is injected by Orca's frame shell). It provides the small `window.sidecar`
+ * Installed synchronously before the Vue app mounts when running inside a SevMind panel
+ * (`window.orca` is injected by SevMind's frame shell for protocol compatibility). It provides the small `window.sidecar`
  * surface the existing client already speaks:
- *   - `sidecar.fetch(path, init)` → forwarded to the plugin worker via `orca.plugin.request('api')`
- *   - `sidecar.workspaceUris` / `onWorkspaceChange` → focused Orca workspace path (+ same-project siblings)
- *   - `sidecar.ui.toggleAuxPane` → opens files in Orca's own editor (`editor.open`)
- *   - `sidecar.agent.sendMessage` → launches the agent in Orca for that workspace
+ *   - `sidecar.fetch(path, init)` → forwarded to the plugin worker via `orca.plugin.request('api')` (SevMind keeps the legacy `orca` bridge name)
+ *   - `sidecar.workspaceUris` / `onWorkspaceChange` → focused SevMind workspace path (+ same-project siblings)
+ *   - `sidecar.ui.toggleAuxPane` → opens files in SevMind's own editor (`editor.open`)
+ *   - `sidecar.agent.sendMessage` → launches the agent in SevMind for that workspace
  *
  * Under Antigravity `window.orca` is absent, so this module does nothing and the host's
  * original `window.sidecar` stays in charge.
@@ -59,7 +59,7 @@ export function installOrcaBridge(): void {
 
   const request = async (name: string, input?: any, timeoutMs = REQUEST_TIMEOUT_MS): Promise<any> => {
     const plugin = orca.plugin;
-    if (!plugin?.request) throw new Error('Orca plugin bridge unavailable');
+    if (!plugin?.request) throw new Error('SevMind plugin bridge unavailable');
     return await plugin.request(name, input, { timeoutMs });
   };
 
@@ -93,7 +93,7 @@ export function installOrcaBridge(): void {
         scheduleRetry();
         return;
       }
-      // `null` is a valid answer: no Orca workspace is focused (e.g. all projects were removed).
+      // `null` is a valid answer: no SevMind workspace is focused (e.g. all projects were removed).
       const next: string[] = [];
       if (ctx) {
         const primary = String(ctx.path || ctx.workspacePath || '').trim();
@@ -211,7 +211,7 @@ export function installOrcaBridge(): void {
           30_000,
         );
         if (!res?.ok) {
-          throw new Error(res?.error || '发送到 Orca 智能体失败');
+          throw new Error(res?.error || '发送到 SevMind 智能体失败');
         }
         return res;
       },
@@ -220,7 +220,7 @@ export function installOrcaBridge(): void {
 
   (window as any).sidecar = bridge;
 
-  // Follow Orca's focused workspace and keep the panel's workspace list in sync.
+  // Follow SevMind's focused workspace and keep the panel's workspace list in sync.
   try {
     orca.on?.('workspace.changed', () => {
       void refreshContext();

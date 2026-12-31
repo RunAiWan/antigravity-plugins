@@ -3,7 +3,7 @@ import { relative, resolve } from 'node:path';
 import { samePath, stripWinLongPrefix, uriToPath } from '../platform/runtime.js';
 import { inferMainRepoFromWorktreePath } from '../git/core.js';
 
-/** Minimal subset of the Orca `trusted-worker` API (`activate(orca)` parameter) that we call. */
+/** Minimal subset of the SevMind `trusted-worker` API (`activate(orca)` parameter, legacy protocol name) that we call. */
 export interface OrcaWorkerLike {
   host: {
     call(name: string, params?: any, options?: { signal?: AbortSignal }): Promise<any>;
@@ -51,7 +51,7 @@ export function getOrcaWorker(): OrcaWorkerLike | null {
   return orcaWorker;
 }
 
-/** True when running inside the Orca plugin worker (Antigravity sidecar leaves this false). */
+/** True when running inside the SevMind plugin worker (Antigravity sidecar leaves this false). */
 export function isOrcaHost(): boolean {
   return orcaWorker !== null;
 }
@@ -136,7 +136,7 @@ export interface OrcaAttachWorktreeResult {
   error?: string;
   workspaceId?: string;
   imported?: boolean;
-  /** True when Orca actually imported/revealed/opened the worktree in the sidebar. */
+  /** True when SevMind actually imported/revealed/opened the worktree in the sidebar. */
   linked?: boolean;
 }
 
@@ -178,9 +178,9 @@ async function resolveOrcaProjectForPath(
 }
 
 /**
- * Orca Harness integration:
+ * SevMind integration:
  *  - `open`: import (make visible) the external git-panel worktree under its project/group in the
- *    Orca sidebar and reveal/select it.
+ *    SevMind sidebar and reveal/select it.
  *  - `new-thread`: same, and start a fresh chat thread inside that worktree.
  */
 export async function orcaAttachWorktree(args: {
@@ -190,7 +190,7 @@ export async function orcaAttachWorktree(args: {
   prompt?: string;
   conflict?: boolean;
 }): Promise<OrcaAttachWorktreeResult> {
-  if (!orcaWorker) return { ok: false, error: '当前不在 Orca 插件环境' };
+  if (!orcaWorker) return { ok: false, error: '当前不在 SevMind 插件环境' };
   const wtPath = stripWinLongPrefix(uriToPath(String(args.worktreePath || '')));
   if (!wtPath) return { ok: false, error: '未指定工作树路径' };
   const mode = args.mode || 'open';
@@ -222,7 +222,7 @@ export async function orcaAttachWorktree(args: {
         return { ok: true, workspaceId: row.id, linked: true };
       }
     }
-    return { ok: false, error: '未在 Orca 项目中找到对应仓库，无法联动左侧分支树' };
+    return { ok: false, error: '未在 SevMind 项目中找到对应仓库，无法联动左侧分支树' };
   } catch (err: any) {
     return { ok: false, error: err?.message || String(err) };
   }
@@ -244,10 +244,10 @@ export async function orcaOpenFileInEditor(
   workspacePath: string,
   file: string,
 ): Promise<{ ok: boolean; error?: string }> {
-  if (!orcaWorker) return { ok: false, error: '当前不在 Orca 插件环境' };
+  if (!orcaWorker) return { ok: false, error: '当前不在 SevMind 插件环境' };
   try {
     const row = await findOrcaWorkspaceByPath(workspacePath);
-    if (!row?.id) return { ok: false, error: 'Orca 尚未索引该工作区' };
+    if (!row?.id) return { ok: false, error: 'SevMind 尚未索引该工作区' };
     const rootAbs = resolve(row.path);
     const absFile = resolve(rootAbs, String(file || '').replace(/\\/g, '/').replace(/^\/+/, ''));
     const rel = relative(rootAbs, absFile).split('\\').join('/');
@@ -265,11 +265,11 @@ export async function orcaSendToAgent(
   text: string,
   workspacePath?: string,
 ): Promise<{ ok: boolean; error?: string; terminalId?: string; agent?: string; workspaceId?: string }> {
-  if (!orcaWorker) return { ok: false, error: '当前不在 Orca 插件环境' };
+  if (!orcaWorker) return { ok: false, error: '当前不在 SevMind 插件环境' };
   const prompt = String(text || '').trim();
   if (!prompt) return { ok: false, error: '发送内容为空' };
   try {
-    // Prefer creating a visible Orca thread inside the target worktree (and importing it into
+    // Prefer creating a visible SevMind thread inside the target worktree (and importing it into
     // the sidebar when needed), so task plans / bug fixes show up in the left branch tree.
     const targetPath = String(workspacePath || '').trim()
       || (await getOrcaFocusedContext())?.path
@@ -294,7 +294,7 @@ export async function orcaSendToAgent(
       workspaceId = focused?.workspaceId || '';
     }
     if (!workspaceId) {
-      return { ok: false, error: '未找到当前工作区，请先在 Orca 中打开该工作区' };
+      return { ok: false, error: '未找到当前工作区，请先在 SevMind 中打开该工作区' };
     }
     const res = await orcaWorker.host.call('agent.launch', {
       workspaceId,
