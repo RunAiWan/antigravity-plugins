@@ -101,7 +101,10 @@ const manifest = {
       {
         id: 'git-panel',
         title: displayName,
-        icon: 'layers',
+        icon: {
+          path: 'M12 2 L22 12 L12 22 L2 12 Z M8.5 8.9 V15.1 M9.9 7.5 a 1.4 1.4 0 1 0 -2.8 0 a 1.4 1.4 0 1 0 2.8 0 Z M9.9 16.5 a 1.4 1.4 0 1 0 -2.8 0 a 1.4 1.4 0 1 0 2.8 0 Z M8.5 13 c 0 -2.2 1.6 -3.8 3.8 -3.8 h 2 M16.9 9 a 1.4 1.4 0 1 0 -2.8 0 a 1.4 1.4 0 1 0 2.8 0 Z',
+          mode: 'stroke',
+        },
         entry: 'panel.html',
         ui: 'html',
         whenHidden: 'keep',
