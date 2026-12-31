@@ -46,15 +46,18 @@ export function readLocalPluginVersion() {
 export async function fetchRemoteReleaseInfo(pluginDir) {
   const rawHeaders = { 'User-Agent': 'antigravity-plugins', 'Cache-Control': 'no-cache' };
   const apiHeaders = { 'User-Agent': 'antigravity-plugins', Accept: 'application/vnd.github+json' };
-  // 1. 优先直读本插件独立的 plugin.json，确保多插件版本号彻底隔离互不误报
+  // 1. 优先走 GitHub Contents API 读取本插件独立的 plugin.json，避免 raw CDN 缓存导致版本号滞后
   try {
-    const rawRes = await fetch(
-      `https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/${pluginDir}/plugin.json?t=${Date.now()}`,
-      { headers: rawHeaders, signal: AbortSignal.timeout(5000) },
+    const cacheBust = `t=${Date.now()}`;
+    const res = await fetch(
+      `https://api.github.com/repos/RunAiWan/antigravity-plugins/contents/${pluginDir}/plugin.json?ref=main&${cacheBust}`,
+      { headers: apiHeaders, signal: AbortSignal.timeout(5000) },
     );
-    if (rawRes.ok) {
-      const json: any = await rawRes.json();
-      const ver = String(json?.version || '').trim();
+    if (res.ok) {
+      const json: any = await res.json();
+      const content = json?.content ? Buffer.from(String(json.content).replace(/\s+/g, ''), 'base64').toString('utf8') : '';
+      const parsed: any = content ? JSON.parse(content) : null;
+      const ver = String(parsed?.version || '').trim();
       if (ver) {
         return {
           remoteVersion: ver,
@@ -64,17 +67,15 @@ export async function fetchRemoteReleaseInfo(pluginDir) {
       }
     }
   } catch {}
-  // 2. 兜底走 GitHub Contents API 读取本插件独立 plugin.json（不受 raw CDN 缓存影响）
+  // 2. 兜底直读 raw.githubusercontent.com
   try {
-    const res = await fetch(
-      `https://api.github.com/repos/RunAiWan/antigravity-plugins/contents/${pluginDir}/plugin.json?ref=main`,
-      { headers: apiHeaders, signal: AbortSignal.timeout(5000) },
+    const rawRes = await fetch(
+      `https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/${pluginDir}/plugin.json?t=${Date.now()}`,
+      { headers: rawHeaders, signal: AbortSignal.timeout(5000) },
     );
-    if (res.ok) {
-      const json: any = await res.json();
-      const content = json?.content ? Buffer.from(String(json.content).replace(/\s+/g, ''), 'base64').toString('utf8') : '';
-      const parsed: any = content ? JSON.parse(content) : null;
-      const ver = String(parsed?.version || '').trim();
+    if (rawRes.ok) {
+      const json: any = await rawRes.json();
+      const ver = String(json?.version || '').trim();
       if (ver) {
         return {
           remoteVersion: ver,

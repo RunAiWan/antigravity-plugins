@@ -13418,13 +13418,16 @@ async function fetchRemoteReleaseInfo(pluginDir) {
   const rawHeaders = { "User-Agent": "antigravity-plugins", "Cache-Control": "no-cache" };
   const apiHeaders = { "User-Agent": "antigravity-plugins", Accept: "application/vnd.github+json" };
   try {
-    const rawRes = await fetch(
-      `https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/${pluginDir}/plugin.json?t=${Date.now()}`,
-      { headers: rawHeaders, signal: AbortSignal.timeout(5e3) }
+    const cacheBust = `t=${Date.now()}`;
+    const res = await fetch(
+      `https://api.github.com/repos/RunAiWan/antigravity-plugins/contents/${pluginDir}/plugin.json?ref=main&${cacheBust}`,
+      { headers: apiHeaders, signal: AbortSignal.timeout(5e3) }
     );
-    if (rawRes.ok) {
-      const json = await rawRes.json();
-      const ver = String(json?.version || "").trim();
+    if (res.ok) {
+      const json = await res.json();
+      const content = json?.content ? Buffer.from(String(json.content).replace(/\s+/g, ""), "base64").toString("utf8") : "";
+      const parsed = content ? JSON.parse(content) : null;
+      const ver = String(parsed?.version || "").trim();
       if (ver) {
         return {
           remoteVersion: ver,
@@ -13436,15 +13439,13 @@ async function fetchRemoteReleaseInfo(pluginDir) {
   } catch {
   }
   try {
-    const res = await fetch(
-      `https://api.github.com/repos/RunAiWan/antigravity-plugins/contents/${pluginDir}/plugin.json?ref=main`,
-      { headers: apiHeaders, signal: AbortSignal.timeout(5e3) }
+    const rawRes = await fetch(
+      `https://raw.githubusercontent.com/RunAiWan/antigravity-plugins/main/${pluginDir}/plugin.json?t=${Date.now()}`,
+      { headers: rawHeaders, signal: AbortSignal.timeout(5e3) }
     );
-    if (res.ok) {
-      const json = await res.json();
-      const content = json?.content ? Buffer.from(String(json.content).replace(/\s+/g, ""), "base64").toString("utf8") : "";
-      const parsed = content ? JSON.parse(content) : null;
-      const ver = String(parsed?.version || "").trim();
+    if (rawRes.ok) {
+      const json = await rawRes.json();
+      const ver = String(json?.version || "").trim();
       if (ver) {
         return {
           remoteVersion: ver,
