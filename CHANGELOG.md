@@ -1,5 +1,8 @@
 # 更新日志 (Changelog)
 
+## git-panel v2.0.45 (2026-12-31)
+- 更换 GitFlow 工作台侧边图标为 layers，避免与内置源代码管理分支图标重复
+
 ## git-panel v2.0.44 (2026-12-31)
 - 适配 SevMind 插件协议层改名：`window.sevmind`、`sevmind-plugin.json`、`engines.sevmind`、`--sevmind-*` 主题令牌；构建产物迁移到 `dist/sevmind-plugin`
 

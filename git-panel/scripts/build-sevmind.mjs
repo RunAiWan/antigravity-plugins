@@ -101,7 +101,7 @@ const manifest = {
       {
         id: 'git-panel',
         title: displayName,
-        icon: 'branch',
+        icon: 'layers',
         entry: 'panel.html',
         ui: 'html',
         whenHidden: 'keep',
