@@ -1,0 +1,1812 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AI 协议转换</title>
+<link rel="icon" href="data:," />
+<script src="/preload.js"></script>
+<style>
+  :root {
+    --agb-bg: var(--background, #141518);
+    --agb-fg: var(--foreground, #eceef2);
+    --agb-fg-soft: color-mix(in srgb, var(--agb-fg) 68%, var(--agb-bg));
+    --agb-fg-mute: color-mix(in srgb, var(--agb-fg) 48%, var(--agb-bg));
+    --agb-surface: color-mix(in srgb, var(--agb-fg) 5%, var(--agb-bg));
+    --agb-surface-2: color-mix(in srgb, var(--agb-fg) 9%, var(--agb-bg));
+    --agb-border: color-mix(in srgb, var(--agb-fg) 14%, var(--agb-bg));
+    --agb-border-strong: color-mix(in srgb, var(--agb-fg) 24%, var(--agb-bg));
+    --agb-accent: #3b82f6;
+    --agb-accent-fg: #ffffff;
+    --agb-green: #22c55e;
+    --agb-amber: #f59e0b;
+    --agb-red: #ef4444;
+    --agb-cyan: #06b6d4;
+    --agb-green-text: #4ade80;
+    --agb-blue-text: #60a5fa;
+    --agb-amber-text: #fbbf24;
+    --agb-red-text: #f87171;
+    --agb-pop-bg: color-mix(in srgb, var(--agb-fg) 9%, var(--agb-bg));
+    --agb-pop-hover: color-mix(in srgb, var(--agb-fg) 15%, var(--agb-pop-bg));
+    --agb-pop-sel: color-mix(in srgb, var(--agb-accent) 22%, var(--agb-pop-bg));
+    --agb-pop-sel-hover: color-mix(in srgb, var(--agb-accent) 30%, var(--agb-pop-bg));
+    --agb-pop-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    --agb-radius: 8px;
+  }
+
+  :root[data-theme="light"] {
+    --agb-surface: color-mix(in srgb, var(--agb-fg) 3.5%, var(--agb-bg));
+    --agb-surface-2: color-mix(in srgb, var(--agb-fg) 7%, var(--agb-bg));
+    --agb-border: color-mix(in srgb, var(--agb-fg) 13%, var(--agb-bg));
+    --agb-border-strong: color-mix(in srgb, var(--agb-fg) 22%, var(--agb-bg));
+    --agb-accent: #2563eb;
+    --agb-green: #16a34a;
+    --agb-amber: #d97706;
+    --agb-red: #dc2626;
+    --agb-cyan: #0891b2;
+    --agb-green-text: #166534;
+    --agb-blue-text: #1d4ed8;
+    --agb-amber-text: #92400e;
+    --agb-red-text: #991b1b;
+    --agb-pop-bg: #ffffff;
+    --agb-pop-hover: color-mix(in srgb, var(--agb-fg) 7.5%, #ffffff);
+    --agb-pop-sel: color-mix(in srgb, var(--agb-accent) 12%, #ffffff);
+    --agb-pop-sel-hover: color-mix(in srgb, var(--agb-accent) 18%, #ffffff);
+    --agb-pop-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    height: 100%;
+    background: var(--agb-bg);
+    color: var(--agb-fg);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", "Segoe UI Emoji", sans-serif;
+    font-size: 13px;
+    line-height: 1.45;
+    overflow: hidden;
+  }
+
+  ::-webkit-scrollbar { width: 5px; height: 5px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: transparent;
+    border-radius: 999px;
+  }
+  .sb-visible::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--agb-fg) 24%, transparent);
+  }
+  .sb-visible::-webkit-scrollbar-thumb:hover,
+  ::-webkit-scrollbar-thumb:active {
+    background: color-mix(in srgb, var(--agb-fg) 42%, transparent);
+  }
+
+  .wrap {
+    height: 100%;
+    padding: 10px 12px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    overflow: hidden;
+  }
+
+  .card {
+    background: var(--agb-surface);
+    border: 1px solid var(--agb-border);
+    border-radius: var(--agb-radius);
+    padding: 10px 12px;
+    flex-shrink: 0;
+  }
+
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .col { display: flex; flex-direction: column; gap: 6px; }
+
+  .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--agb-fg-mute); }
+  .dot.on { background: var(--agb-green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--agb-green) 22%, transparent); }
+  .dot.err { background: var(--agb-red); }
+
+  .title { font-weight: 600; font-size: 14px; letter-spacing: -0.01em; }
+  .sub { font-size: 12px; color: var(--agb-fg-soft); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; }
+
+  .badge {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 2px 7px; border-radius: 5px; font-size: 11.5px;
+    border: 1px solid var(--agb-border);
+    background: var(--agb-surface-2);
+    color: var(--agb-fg-soft);
+    white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+  }
+  .badge-green {
+    background: color-mix(in srgb, var(--agb-green) 14%, var(--agb-bg));
+    border-color: color-mix(in srgb, var(--agb-green) 36%, var(--agb-bg));
+    color: var(--agb-green-text);
+  }
+  .badge-blue {
+    background: color-mix(in srgb, var(--agb-accent) 14%, var(--agb-bg));
+    border-color: color-mix(in srgb, var(--agb-accent) 36%, var(--agb-bg));
+    color: var(--agb-blue-text);
+  }
+  .badge-amber {
+    background: color-mix(in srgb, var(--agb-amber) 14%, var(--agb-bg));
+    border-color: color-mix(in srgb, var(--agb-amber) 38%, var(--agb-bg));
+    color: var(--agb-amber-text);
+  }
+  .badge-red {
+    background: color-mix(in srgb, var(--agb-red) 13%, var(--agb-bg));
+    border-color: color-mix(in srgb, var(--agb-red) 36%, var(--agb-bg));
+    color: var(--agb-red-text);
+  }
+  .badge-click { cursor: pointer; }
+  .badge-click:hover { border-color: var(--agb-accent); }
+  .badge-xs {
+    padding: 0 5px;
+    font-size: 10.5px;
+    line-height: 16px;
+    border-radius: 4px;
+    font-weight: 500;
+  }
+
+  button {
+    font: inherit; cursor: pointer;
+    border-radius: 6px;
+    border: 1px solid var(--agb-border-strong);
+    background: var(--agb-surface-2);
+    color: var(--agb-fg);
+    padding: 4px 10px;
+    font-size: 12px;
+    transition: background .12s, border-color .12s, opacity .12s;
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    white-space: nowrap;
+  }
+  button:hover:not(:disabled) { border-color: var(--agb-accent); background: color-mix(in srgb, var(--agb-accent) 12%, var(--agb-surface-2)); }
+  button:disabled { opacity: 0.48; cursor: not-allowed; }
+  .btn-primary {
+    background: var(--agb-accent); border-color: var(--agb-accent); color: var(--agb-accent-fg); font-weight: 500;
+  }
+  .btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--agb-accent) 88%, #000); border-color: var(--agb-accent); }
+  .btn-danger {
+    background: color-mix(in srgb, var(--agb-red) 13%, var(--agb-bg));
+    border-color: color-mix(in srgb, var(--agb-red) 36%, var(--agb-bg));
+    color: var(--agb-red-text);
+  }
+  .btn-sm { padding: 3px 8px; font-size: 11.5px; }
+  .btn-green {
+    background: color-mix(in srgb, var(--agb-green) 13%, var(--agb-bg));
+    border-color: color-mix(in srgb, var(--agb-green) 36%, var(--agb-bg));
+    color: var(--agb-green-text);
+  }
+
+  .tabs {
+    position: relative;
+    display: flex; border-bottom: 1px solid var(--agb-border); gap: 2px; flex-shrink: 0;
+  }
+  .tab {
+    flex: 1; text-align: center; padding: 8px 6px 9px; font-size: 12.5px; font-weight: 500;
+    color: var(--agb-fg-soft); background: transparent; border: none; border-radius: 0;
+    transition: color .16s ease;
+  }
+  .tab:hover:not(:disabled),
+  .tab:active:not(:disabled) {
+    color: var(--agb-fg);
+    background: transparent;
+    border-color: transparent;
+  }
+  .tab:focus-visible { outline: none; color: var(--agb-fg); }
+  .tab.active,
+  .tab.active:hover:not(:disabled) {
+    color: var(--agb-accent);
+    background: transparent;
+    border-color: transparent;
+  }
+  .tab-indicator {
+    position: absolute;
+    left: 0; bottom: -1px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--agb-accent);
+    pointer-events: none;
+    will-change: transform, width;
+    transition:
+      transform .22s cubic-bezier(.22, 1, .36, 1),
+      width .22s cubic-bezier(.22, 1, .36, 1);
+  }
+  .tab-indicator.no-anim { transition: none !important; }
+
+  .panel { display: none; flex: 1; min-height: 0; flex-direction: column; gap: 10px; }
+  .panel.active { display: flex; }
+  #panelModels { overflow: hidden; }
+  #panelCcSwitch, #panelSettings { overflow-y: auto; padding-right: 2px; padding-bottom: 12px; }
+
+  .pills { display: flex; gap: 6px; flex-wrap: wrap; }
+  .pill {
+    padding: 3px 9px; border-radius: 999px; font-size: 11.5px;
+    background: var(--agb-surface); border: 1px solid var(--agb-border); color: var(--agb-fg-soft);
+  }
+  .pill.active {
+    background: color-mix(in srgb, var(--agb-accent) 18%, var(--agb-bg));
+    border-color: var(--agb-accent); color: var(--agb-fg); font-weight: 500;
+  }
+
+  input[type="text"], input[type="password"], input[type="number"], select {
+    width: 100%; padding: 6px 9px; border-radius: 6px;
+    border: 1px solid var(--agb-border-strong);
+    background: var(--agb-bg); color: var(--agb-fg);
+    font: inherit; font-size: 12.5px; outline: none;
+    transition: border-color .14s ease, box-shadow .14s ease, background-color .14s ease;
+  }
+  select {
+    appearance: none; -webkit-appearance: none;
+    padding-right: 28px; cursor: pointer;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%239aa0ac' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 9px center;
+  }
+  :root[data-theme="light"] select {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%2364748b' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  }
+  select:hover { border-color: color-mix(in srgb, var(--agb-accent) 65%, var(--agb-border-strong)); }
+  select option {
+    background: var(--agb-bg);
+    color: var(--agb-fg);
+  }
+  input:focus, select:focus {
+    border-color: var(--agb-accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--agb-accent) 20%, transparent);
+  }
+  label.field-label { display: block; font-size: 12px; color: var(--agb-fg-soft); margin-bottom: 4px; font-weight: 500; }
+
+  .model-list {
+    flex: 1; min-height: 0; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 7px;
+    padding-right: 4px; padding-bottom: 6px;
+  }
+  .model-card {
+    background: var(--agb-surface); border: 1px solid var(--agb-border);
+    border-radius: 7px; padding: 8px 10px;
+    display: flex; flex-direction: column; gap: 6px;
+    flex-shrink: 0;
+  }
+  .model-id { font-weight: 600; font-size: 13px; word-break: break-all; }
+
+  .banner {
+    padding: 9px 11px; border-radius: 7px; font-size: 12px; flex-shrink: 0;
+    border: 1px solid color-mix(in srgb, var(--agb-amber) 42%, var(--agb-bg));
+    background: color-mix(in srgb, var(--agb-amber) 12%, var(--agb-bg));
+    color: var(--agb-fg); display: flex; flex-direction: column; gap: 6px;
+  }
+  .banner.err {
+    border-color: color-mix(in srgb, var(--agb-red) 45%, var(--agb-bg));
+    background: color-mix(in srgb, var(--agb-red) 12%, var(--agb-bg));
+  }
+
+  /* Searchable custom select */
+  .agb-cselect { position: relative; width: 100%; }
+  .agb-cselect-btn {
+    width: 100%; justify-content: space-between; text-align: left;
+    padding: 6px 10px; background: var(--agb-bg); border: 1px solid var(--agb-border-strong);
+    font-size: 12.5px; font-weight: 400; color: var(--agb-fg);
+  }
+  .agb-cselect-btn:hover:not(:disabled) {
+    background: var(--agb-bg);
+    border-color: var(--agb-accent);
+  }
+  .agb-cselect-btn.open {
+    border-color: var(--agb-accent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--agb-accent) 45%, transparent);
+  }
+  .agb-cselect-pop {
+    position: fixed; z-index: 200;
+    background: var(--agb-pop-bg);
+    border: 1px solid var(--agb-border-strong);
+    border-radius: 8px;
+    box-shadow: var(--agb-pop-shadow);
+    padding: 6px;
+    display: none; flex-direction: column; gap: 6px;
+  }
+  .agb-cselect-pop.open { display: flex; }
+  .agb-cselect-list {
+    max-height: 220px; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 2px;
+    padding-right: 2px;
+  }
+  .agb-cselect-item {
+    width: 100%; justify-content: space-between; text-align: left;
+    border: none; background: transparent; padding: 6px 8px; border-radius: 5px; font-size: 12.5px;
+    flex-shrink: 0;
+  }
+  .agb-cselect-item:hover:not(:disabled), .agb-cselect-item.hi {
+    background: var(--agb-pop-hover);
+    border-color: transparent;
+  }
+  .agb-cselect-item.sel {
+    background: var(--agb-pop-sel);
+    color: var(--agb-fg); font-weight: 600;
+  }
+  .agb-cselect-item.sel:hover:not(:disabled) {
+    background: var(--agb-pop-sel-hover);
+  }
+
+  /* Inline compact effort dropdown on model card */
+  .agb-effort-trigger {
+    padding: 3px 7px 3px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--agb-border-strong);
+    background: var(--agb-surface-2);
+    color: var(--agb-fg);
+    font-size: 11.5px; font-weight: 500;
+    justify-content: space-between; gap: 6px;
+    transition: border-color .14s ease, background-color .14s ease, box-shadow .14s ease;
+  }
+  .agb-effort-trigger.has-level {
+    background: color-mix(in srgb, var(--agb-accent) 12%, var(--agb-surface-2));
+    border-color: color-mix(in srgb, var(--agb-accent) 38%, var(--agb-border-strong));
+  }
+  .agb-effort-trigger.is-off {
+    background: color-mix(in srgb, var(--agb-amber) 10%, var(--agb-surface-2));
+    border-color: color-mix(in srgb, var(--agb-amber) 34%, var(--agb-border-strong));
+  }
+  .agb-effort-trigger:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--agb-accent) 16%, var(--agb-surface-2));
+    border-color: color-mix(in srgb, var(--agb-accent) 75%, var(--agb-border-strong));
+  }
+  .agb-effort-trigger.open,
+  .agb-effort-trigger:focus-visible {
+    outline: none;
+    background: color-mix(in srgb, var(--agb-accent) 16%, var(--agb-surface-2));
+    border-color: var(--agb-accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--agb-accent) 24%, transparent);
+  }
+  .agb-effort-pop-head {
+    position: relative; z-index: 1;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 3px 8px 5px;
+    margin-bottom: 2px;
+    border-bottom: 1px solid var(--agb-border);
+    font-size: 11px; color: var(--agb-fg-mute);
+  }
+  .agb-effort-pop-tag {
+    color: var(--agb-green-text);
+    font-weight: 500;
+  }
+  .agb-effort-trigger-main {
+    display: inline-flex; align-items: center; gap: 6px; min-width: 0;
+  }
+  .agb-effort-caret {
+    width: 12px; height: 12px; flex-shrink: 0;
+    color: var(--agb-fg-soft);
+    transition: transform .16s ease, color .14s ease;
+  }
+  .agb-effort-trigger.open .agb-effort-caret {
+    transform: rotate(180deg);
+    color: var(--agb-accent);
+  }
+  .agb-effort-dot {
+    width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0;
+    background: var(--agb-fg-mute);
+    transition: transform .14s ease;
+  }
+  .agb-effort-dot[data-tone="cyan"] { background: var(--agb-cyan); }
+  .agb-effort-dot[data-tone="blue"] { background: var(--agb-blue-text); }
+  .agb-effort-dot[data-tone="blue-strong"] { background: var(--agb-accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--agb-accent) 22%, transparent); }
+  .agb-effort-dot[data-tone="amber"] { background: var(--agb-amber); }
+  .agb-effort-dot[data-tone="green"] { background: var(--agb-green); }
+  .agb-effort-dot[data-tone="red"] { background: var(--agb-red); }
+  .agb-effort-hint {
+    font-size: 11px; font-weight: 400; color: var(--agb-fg-mute);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    transition: color .14s ease;
+  }
+  .agb-effort-pop {
+    position: fixed; z-index: 220;
+    min-width: 178px;
+    background: var(--agb-pop-bg);
+    border: 1px solid var(--agb-border-strong);
+    border-radius: 9px;
+    box-shadow: var(--agb-pop-shadow);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    padding: 5px;
+    display: none; flex-direction: column; gap: 2px;
+    isolation: isolate;
+  }
+  .agb-effort-pop.open {
+    display: flex;
+    animation: agbPopIn .12s ease-out;
+  }
+  @keyframes agbPopIn {
+    from { opacity: 0; transform: translateY(-3px) scale(.985); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  .agb-effort-slider {
+    position: absolute;
+    left: 5px; right: 5px; top: 0;
+    border-radius: 6px;
+    background: var(--agb-pop-hover);
+    pointer-events: none;
+    z-index: 0;
+    opacity: 0;
+    will-change: transform, height, opacity;
+    transition:
+      transform .16s cubic-bezier(.22, 1, .36, 1),
+      height .16s cubic-bezier(.22, 1, .36, 1),
+      opacity .12s ease,
+      background-color .14s ease;
+  }
+  .agb-effort-slider.on-sel {
+    background: var(--agb-pop-sel-hover);
+  }
+  .agb-effort-slider.no-anim {
+    transition: none !important;
+  }
+  .agb-effort-opt {
+    position: relative; z-index: 1;
+    width: 100%; border: none; background: transparent;
+    padding: 6px 8px; border-radius: 6px;
+    font-size: 12px; color: var(--agb-fg);
+    justify-content: space-between; text-align: left; gap: 10px;
+    transition: color .12s ease, background-color .12s ease;
+  }
+  .agb-effort-opt:hover:not(:disabled),
+  .agb-effort-opt.hi {
+    background: transparent;
+    border-color: transparent;
+  }
+  .agb-effort-opt:hover:not(:disabled) .agb-effort-dot,
+  .agb-effort-opt.hi .agb-effort-dot {
+    transform: scale(1.22);
+  }
+  .agb-effort-opt:hover:not(:disabled) .agb-effort-hint,
+  .agb-effort-opt.hi .agb-effort-hint {
+    color: var(--agb-fg-soft);
+  }
+  .agb-effort-opt.sel {
+    background: var(--agb-pop-sel);
+    color: var(--agb-fg);
+    font-weight: 600;
+  }
+  .agb-effort-opt.sel:hover:not(:disabled),
+  .agb-effort-opt.sel.hi {
+    background: transparent;
+    border-color: transparent;
+  }
+  .agb-effort-opt.sel .agb-effort-hint {
+    color: var(--agb-fg-soft);
+  }
+  .agb-effort-opt-right {
+    display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
+  }
+  .agb-effort-check {
+    width: 13px; height: 13px; color: var(--agb-accent); flex-shrink: 0;
+  }
+  .agb-effort-divider {
+    position: relative; z-index: 1;
+    height: 1px; margin: 2px 4px;
+    background: var(--agb-border);
+  }
+
+  .kv { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; background: var(--agb-bg); border: 1px solid var(--agb-border); border-radius: 6px; }
+  .empty { text-align: center; padding: 20px 10px; color: var(--agb-fg-mute); font-size: 12px; }
+
+  .toast {
+    position: fixed; left: 12px; right: 12px; bottom: 12px; z-index: 100;
+    padding: 9px 12px; border-radius: 7px; font-size: 12px;
+    background: var(--agb-surface-2); border: 1px solid var(--agb-border-strong);
+    color: var(--agb-fg); box-shadow: 0 6px 20px rgba(0,0,0,.35);
+    display: none; cursor: pointer; max-height: 110px; overflow-y: auto;
+  }
+  .toast.show { display: block; }
+  .toast.ok { border-color: color-mix(in srgb, var(--agb-green) 50%, var(--agb-bg)); }
+  .toast.err { border-color: color-mix(in srgb, var(--agb-red) 55%, var(--agb-bg)); }
+
+  .modal-mask {
+    position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 90;
+    display: none; align-items: center; justify-content: center; padding: 14px;
+  }
+  .modal-mask.open { display: flex; }
+  .modal-box {
+    width: 100%; max-width: 520px; max-height: 82vh; display: flex; flex-direction: column;
+    background: var(--agb-bg); border: 1px solid var(--agb-border-strong); border-radius: 10px; overflow: hidden;
+  }
+  .modal-head { padding: 10px 12px; border-bottom: 1px solid var(--agb-border); display: flex; align-items: center; justify-content: space-between; }
+  .modal-body { padding: 10px 12px; overflow-y: auto; flex: 1; }
+  pre.log-view { margin: 0; white-space: pre-wrap; word-break: break-all; font-size: 11.5px; color: var(--agb-fg-soft); }
+
+  .agb-switch { position: relative; display: inline-flex; align-items: center; width: 42px; height: 24px; flex: none; }
+  .agb-switch input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0; cursor: pointer; z-index: 1; }
+  .agb-switch input:disabled { cursor: not-allowed; }
+  .agb-switch-track { display: block; width: 42px; height: 24px; border-radius: 999px; background: rgba(128,128,128,.35); transition: background .18s; }
+  .agb-switch-thumb { position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.35); transition: transform .18s; pointer-events: none; }
+  .agb-switch input:checked + .agb-switch-track { background: #2563eb; }
+  .agb-switch input:checked + .agb-switch-track + .agb-switch-thumb { transform: translateX(18px); }
+  .agb-switch input:disabled + .agb-switch-track { opacity: .72; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <!-- Header Status Card -->
+  <div class="card col">
+    <div class="row-between">
+      <div class="row">
+        <span id="statusDot" class="dot"></span>
+        <span class="title">AI 协议转换</span>
+        <span id="statusBadge" class="badge">检测中...</span>
+        <span id="modeBadge" class="badge" style="display:none;"></span>
+      </div>
+      <div class="row" style="gap:5px;">
+        <button id="btnToggle" class="btn-sm">启动</button>
+        <button id="btnRestart" class="btn-sm">重启</button>
+        <button id="btnLogs" class="btn-sm">日志</button>
+      </div>
+    </div>
+    <div class="row" style="gap:6px;">
+      <span id="listenBadge" class="badge badge-green mono badge-click" title="点击复制本地桥接地址">http://127.0.0.1:18910/v1</span>
+      <span id="upstreamBadge" class="badge mono" title="当前上游网关">→ -</span>
+      <span id="statsBadge" class="badge" title="本次运行请求统计">转换 0 · 透传 0</span>
+    </div>
+    <div id="errBanner" class="banner err" style="display:none;"></div>
+  </div>
+
+  <!-- Tabs -->
+  <div class="tabs" id="tabsBar">
+    <button class="tab active" data-tab="models" id="tabModels">模型与测可用</button>
+    <button class="tab" data-tab="ccswitch" id="tabCcSwitch">接入 AGY</button>
+    <button class="tab" data-tab="settings" id="tabSettings">网关配置</button>
+    <div class="tab-indicator" id="tabIndicator" aria-hidden="true"></div>
+  </div>
+
+  <!-- Tab 1: Models & Testing -->
+  <div id="panelModels" class="panel active">
+    <div id="noKeyBanner" class="banner" style="display:none;">
+      <div><strong>尚未配置 API Key</strong>：请前往「网关配置」填写或从 CC Switch 一键导入，即可拉取模型并同步接入 AGY。</div>
+      <div><button id="btnGoSettings" class="btn-sm btn-primary">去配置</button></div>
+    </div>
+
+    <div class="row-between" style="flex-shrink:0;">
+      <div class="pills" id="filterPills">
+        <button class="pill active" data-filter="all">全部 (0)</button>
+        <button class="pill" data-filter="anthropic-bridge">协议转换 (0)</button>
+        <button class="pill" data-filter="openai-passthrough">原生透传 (0)</button>
+        <button class="pill" data-filter="ok">可用 (0)</button>
+      </div>
+    </div>
+
+    <div class="row" style="flex-shrink:0;">
+      <input id="modelSearch" type="text" placeholder="搜索模型 ID、协议或能力（如 推理 / 图片 / 1M）..." style="flex:1; min-width:120px;" />
+      <button id="btnBatchTest" class="btn-primary btn-sm" title="并发测试当前列表内所有模型可用性">⚡ 一键全测</button>
+      <button id="btnRefreshModels" class="btn-sm" title="强制向上游网关重新拉取最新模型列表（跳过 5 分钟缓存）">刷新</button>
+    </div>
+
+    <div id="modelList" class="model-list">
+      <div class="empty">正在拉取上游模型列表...</div>
+    </div>
+  </div>
+
+  <!-- Tab 2: CC Switch / AGY Integration -->
+  <div id="panelCcSwitch" class="panel">
+    <div class="card col" style="gap:9px;">
+      <div class="row-between">
+        <span class="title">一键同步到 CC Switch (AGY)</span>
+        <span id="ccInstallBadge" class="badge">检测中</span>
+      </div>
+      <div class="sub">
+        将 AGY 的请求地址指向本地桥接端口，协议自动设为 <code>Google GenAI (genai)</code> 以完整支持聊天传图与 <code>read_file</code> 看图，自动写入全部模型并满足上下文 ≥ 2×输出 规则（写入前自动备份数据库）。
+      </div>
+
+      <div id="ccFormArea" class="col" style="gap:9px;">
+        <div>
+          <label class="field-label">目标 AGY 渠道</label>
+          <select id="ccTargetSelect"></select>
+        </div>
+        <div>
+          <label class="field-label">渠道显示名称</label>
+          <input id="ccProviderName" type="text" placeholder="例如：公司网关" />
+        </div>
+        <div>
+          <label class="field-label">默认模型（支持搜索）</label>
+          <div class="agb-cselect" id="defaultModelSelect">
+            <button type="button" class="agb-cselect-btn" id="defaultModelBtn">
+              <span id="defaultModelLabel">请选择默认模型</span>
+              <span style="opacity:.6;">▾</span>
+            </button>
+            <div class="agb-cselect-pop" id="defaultModelPop">
+              <input type="text" id="defaultModelSearch" placeholder="输入模型名筛选..." />
+              <div class="agb-cselect-list" id="defaultModelList"></div>
+            </div>
+          </div>
+        </div>
+        <div class="row-between" style="margin-top:2px;">
+          <span id="ccSyncHint" class="sub">同步后若 CC Switch 正打开，重启一次即可刷新</span>
+          <button id="btnSyncCc" class="btn-primary">🚀 一键同步到 AGY</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card col" style="gap:7px;">
+      <div class="title">手动配置参数（未装 CC Switch 时使用）</div>
+      <div class="kv">
+        <span class="sub">请求地址</span>
+        <div class="row" style="gap:6px;">
+          <span id="manualUrl" class="mono">http://127.0.0.1:18910/v1</span>
+          <button id="btnCopyManualUrl" class="btn-sm">复制</button>
+        </div>
+      </div>
+      <div class="kv">
+        <span class="sub">模型协议</span>
+        <span class="mono">Google GenAI (genai，推荐含看图) / OpenAI 兼容</span>
+      </div>
+      <div class="kv">
+        <span class="sub">API Key</span>
+        <span class="sub">填你原本的网关 Key 即可（桥接自动透传）</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tab 3: Gateway Settings -->
+  <div id="panelSettings" class="panel">
+    <div id="ccImportCard" class="card col" style="display:none; gap:8px;">
+      <div class="row-between">
+        <span class="title">从 CC Switch 一键导入</span>
+        <span class="badge badge-blue">免手动复制</span>
+      </div>
+      <div class="sub">检测到你本机 CC Switch 中已配置上游网关，点击即可自动读取地址与 Key：</div>
+      <div id="ccImportList" class="col" style="gap:6px;"></div>
+    </div>
+
+    <div class="card col" style="gap:9px;">
+      <div class="title">上游网关与本地端口</div>
+      <div>
+        <label class="field-label">上游网关地址（填根地址或带 /v1 均可）</label>
+        <input id="cfgUpstream" type="text" placeholder="https://your-ai-gateway.example.com" />
+      </div>
+      <div>
+        <label class="field-label">API Key <span id="cfgKeyMask" class="mono" style="margin-left:6px; opacity:.75;"></span></label>
+        <div class="row" style="gap:6px;">
+          <input id="cfgApiKey" type="password" placeholder="留空则保持当前已保存的 Key 不变" style="flex:1;" />
+          <button id="btnClearKey" class="btn-sm btn-danger" style="display:none;">清除</button>
+        </div>
+      </div>
+      <div class="row">
+        <div style="flex:1;">
+          <label class="field-label">本地监听端口</label>
+          <input id="cfgPort" type="number" min="1024" max="65535" value="18910" />
+        </div>
+        <label class="row" style="margin-top:18px; cursor:pointer; user-select:none;">
+          <input id="cfgAutoStart" type="checkbox" checked />
+          <span class="sub">随插件自动启动</span>
+        </label>
+      </div>
+      <div class="row-between" style="margin-top:4px;">
+        <span class="sub">仅保存于本机 <code>~/.ai-gateway-bridge/config.json</code></span>
+        <button id="btnSaveCfg" class="btn-primary">保存并测试连接</button>
+      </div>
+    </div>
+
+    <div class="card col" style="gap:8px;">
+      <div class="row-between">
+        <span class="title">后台运行模式</span>
+        <span id="daemonStateBadge" class="badge">随插件运行</span>
+      </div>
+      <div id="daemonHint" class="sub">
+        开启后桥接服务会独立于 Antigravity 后台常驻，关闭 Antigravity 后其它客户端仍可继续访问本地端口，并支持开机自启；随时可一键关闭卸载。
+      </div>
+      <div class="row-between" style="margin-top:2px;">
+        <span id="daemonPlatformHint" class="sub"></span>
+        <button id="btnToggleDaemon" class="btn-sm btn-primary">开启后台独立常驻</button>
+      </div>
+    </div>
+
+    <div class="card col" style="gap:8px;" id="contextUnlockCard">
+      <div class="row-between">
+        <span class="title">解锁 256K 上下文上限</span>
+        <label class="agb-switch" title="解锁 Antigravity 语言服务 256K 上下文上限" id="ctxUnlockSwitchLabel">
+          <input id="ctxUnlockSwitch" type="checkbox" disabled />
+          <span class="agb-switch-track"></span>
+          <span class="agb-switch-thumb"></span>
+        </label>
+      </div>
+      <div id="ctxUnlockHint" class="sub">正在检测解锁状态...</div>
+      <div class="row-between" style="margin-top:2px;">
+        <span id="ctxUnlockState" class="sub"></span>
+        <span id="ctxUnlockVersion" class="sub mono"></span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Logs Modal -->
+<div id="logsModal" class="modal-mask">
+  <div class="modal-box">
+    <div class="modal-head">
+      <span class="title">桥接运行日志</span>
+      <div class="row" style="gap:6px;">
+        <button id="btnReloadLogs" class="btn-sm">刷新</button>
+        <button id="btnCloseLogs" class="btn-sm">关闭</button>
+      </div>
+    </div>
+    <div class="modal-body">
+      <pre id="logsContent" class="log-view">暂无日志</pre>
+    </div>
+  </div>
+</div>
+
+<div id="effortSelectPop" class="agb-effort-pop" role="listbox" aria-label="可选思考等级"></div>
+<div id="toast" class="toast"></div>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const state = {
+    overview: null,
+    models: [],
+    testResults: {}, // modelId -> { ok, status, latencyMs, routeMode, preview, error, errorKind, testing }
+    filter: 'all',
+    search: '',
+    batchTesting: false,
+    selectedDefaultModel: '',
+    cselectHi: -1,
+    contextUnlock: null,
+    contextUnlockBusy: false,
+  };
+  const ALL_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+  const EFFORT_OPTIONS = [
+    { value: '', label: '跟随客户端', hint: '自动', tone: 'mute' },
+    { value: 'off', label: '关闭思考', hint: 'off', tone: 'red' },
+    { value: 'low', label: 'low', hint: '2K', tone: 'cyan' },
+    { value: 'medium', label: 'medium', hint: '8K', tone: 'blue' },
+    { value: 'high', label: 'high', hint: '16K', tone: 'blue-strong' },
+    { value: 'xhigh', label: 'xhigh', hint: '24K', tone: 'amber' },
+    { value: 'max', label: 'max', hint: '32K', tone: 'green' },
+  ];
+  let activeEffortTrigger = null;
+  let effortPopHi = -1;
+
+  function getEffortOption(val) {
+    return EFFORT_OPTIONS.find(o => o.value === (val || '')) || EFFORT_OPTIONS[0];
+  }
+  function applyEffortTriggerState(trigger, val) {
+    const opt = getEffortOption(val);
+    const isTier = Boolean(opt.value && opt.value !== 'off');
+    trigger.dataset.value = opt.value;
+    trigger.classList.toggle('has-level', isTier);
+    trigger.classList.toggle('is-off', opt.value === 'off');
+    trigger.title = `思考等级：${opt.label}（点击切换，选择后立即生效）`;
+    trigger.innerHTML = renderEffortTriggerInner(opt.value);
+  }
+  function renderEffortTriggerInner(val) {
+    const opt = getEffortOption(val);
+    const isTier = Boolean(opt.value && opt.value !== 'off');
+    return `
+      <span class="agb-effort-trigger-main">
+        <span class="agb-effort-dot" data-tone="${opt.tone}"></span>
+        <span class="${isTier ? 'mono' : ''}">${esc(opt.label)}</span>
+      </span>
+      <svg class="agb-effort-caret" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+        <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    `;
+  }
+  function closeEffortPop() {
+    const pop = $('effortSelectPop');
+    if (pop) pop.classList.remove('open');
+    if (activeEffortTrigger) {
+      activeEffortTrigger.classList.remove('open');
+      activeEffortTrigger.setAttribute('aria-expanded', 'false');
+      activeEffortTrigger = null;
+    }
+    effortPopHi = -1;
+  }
+  function positionEffortPop(trigger) {
+    const pop = $('effortSelectPop');
+    if (!pop || !trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const popWidth = Math.max(rect.width, 174);
+    const left = Math.max(8, Math.min(rect.right - popWidth, window.innerWidth - popWidth - 8));
+    pop.style.width = popWidth + 'px';
+    pop.style.left = left + 'px';
+    const estHeight = 282;
+    const spaceBelow = window.innerHeight - rect.bottom - 10;
+    const spaceAbove = rect.top - 10;
+    if (spaceBelow >= estHeight || spaceBelow >= spaceAbove) {
+      pop.style.top = (rect.bottom + 5) + 'px';
+      pop.style.bottom = 'auto';
+    } else {
+      pop.style.top = 'auto';
+      pop.style.bottom = (window.innerHeight - rect.top + 5) + 'px';
+    }
+  }
+  function moveEffortSlider(targetBtn, instant = false) {
+    const pop = $('effortSelectPop');
+    const slider = pop?.querySelector('.agb-effort-slider');
+    if (!slider || !targetBtn) return;
+    const isHidden = slider.style.opacity !== '1';
+    if (instant || isHidden) slider.classList.add('no-anim');
+    slider.style.transform = `translateY(${targetBtn.offsetTop}px)`;
+    slider.style.height = targetBtn.offsetHeight + 'px';
+    slider.classList.toggle('on-sel', targetBtn.classList.contains('sel'));
+    if (instant || isHidden) {
+      void slider.offsetHeight;
+      slider.classList.remove('no-anim');
+    }
+    slider.style.opacity = '1';
+  }
+  function hideEffortSlider() {
+    const pop = $('effortSelectPop');
+    const slider = pop?.querySelector('.agb-effort-slider');
+    if (slider) slider.style.opacity = '0';
+    pop?.querySelectorAll('.agb-effort-opt.hi').forEach(el => el.classList.remove('hi'));
+  }
+  async function commitModelEffort(model, trigger, nextVal) {
+    const prevVal = model.defaultEffort || '';
+    if (nextVal === prevVal) return;
+    applyEffortTriggerState(trigger, nextVal);
+    trigger.disabled = true;
+    try {
+      await api('/api/models/config', 'POST', {
+        modelId: model.id,
+        effortVariants: ALL_EFFORTS,
+        defaultEffort: nextVal,
+      });
+      model.effortVariants = [...ALL_EFFORTS];
+      model.defaultEffort = nextVal;
+      const opt = getEffortOption(nextVal);
+      showToast(`已切换 ${model.id} 思考等级：${opt.label}（立即生效）`);
+    } catch (e) {
+      applyEffortTriggerState(trigger, prevVal);
+      showToast(e.message, 'err');
+    } finally {
+      trigger.disabled = false;
+    }
+  }
+  function openEffortPop(trigger, model) {
+    const pop = $('effortSelectPop');
+    if (!pop || !trigger || !model) return;
+    if (activeEffortTrigger === trigger && pop.classList.contains('open')) {
+      closeEffortPop();
+      return;
+    }
+    closeEffortPop();
+    activeEffortTrigger = trigger;
+    const curVal = model.defaultEffort || '';
+    pop.innerHTML = '';
+    const head = document.createElement('div');
+    head.className = 'agb-effort-pop-head';
+    head.innerHTML = '<span>可选思考等级</span><span class="agb-effort-pop-tag">选择即生效</span>';
+    pop.appendChild(head);
+    const slider = document.createElement('div');
+    slider.className = 'agb-effort-slider';
+    slider.setAttribute('aria-hidden', 'true');
+    pop.appendChild(slider);
+    EFFORT_OPTIONS.forEach((opt, idx) => {
+      if (idx === 2) {
+        const div = document.createElement('div');
+        div.className = 'agb-effort-divider';
+        pop.appendChild(div);
+      }
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const isSel = opt.value === curVal;
+      btn.className = 'agb-effort-opt' + (isSel ? ' sel' : '');
+      btn.setAttribute('role', 'option');
+      btn.setAttribute('aria-selected', isSel ? 'true' : 'false');
+      btn.dataset.val = opt.value;
+      btn.innerHTML = `
+        <span class="agb-effort-trigger-main">
+          <span class="agb-effort-dot" data-tone="${opt.tone}"></span>
+          <span class="${opt.value && opt.value !== 'off' ? 'mono' : ''}">${esc(opt.label)}</span>
+        </span>
+        <span class="agb-effort-opt-right">
+          <span class="agb-effort-hint">${esc(opt.hint)}</span>
+          ${isSel
+            ? '<svg class="agb-effort-check" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M3 7.3L5.7 10L11 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+            : '<span style="width:13px;"></span>'}
+        </span>
+      `;
+      btn.addEventListener('pointerenter', () => {
+        effortPopHi = idx;
+        pop.querySelectorAll('.agb-effort-opt.hi').forEach(el => el.classList.remove('hi'));
+        btn.classList.add('hi');
+        moveEffortSlider(btn);
+      });
+      btn.addEventListener('click', () => {
+        closeEffortPop();
+        trigger.focus();
+        commitModelEffort(model, trigger, opt.value);
+      });
+      pop.appendChild(btn);
+    });
+    effortPopHi = EFFORT_OPTIONS.findIndex(o => o.value === curVal);
+    positionEffortPop(trigger);
+    trigger.classList.add('open');
+    trigger.setAttribute('aria-expanded', 'true');
+    pop.classList.add('open');
+  }
+  $('effortSelectPop').addEventListener('pointerleave', hideEffortSlider);
+
+  let toastTimer = null;
+  function showToast(msg, type = 'ok') {
+    const el = $('toast');
+    el.textContent = msg;
+    el.className = 'toast show ' + (type === 'err' ? 'err' : 'ok');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.className = 'toast'; }, type === 'err' ? 5000 : 2800);
+  }
+  $('toast').addEventListener('click', () => { $('toast').className = 'toast'; });
+
+  async function api(url, method = 'GET', body = null) {
+    const opts = { method, headers: {} };
+    if (body !== null) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    // 合并进 git-panel 后运行在同源 iframe 内：优先借用父页面 sidecar.fetch（自带 token），
+    // 其次使用 iframe 自身 preload 注入的 window.sidecar，最后回退原生 fetch。
+    let parentSidecar = null;
+    try {
+      if (window.parent && window.parent !== window && window.parent.sidecar && typeof window.parent.sidecar.fetch === 'function') {
+        parentSidecar = window.parent.sidecar;
+      }
+    } catch {}
+    const ownSidecar = (window.sidecar && typeof window.sidecar.fetch === 'function') ? window.sidecar : null;
+    const sidecarHost = parentSidecar || ownSidecar;
+    const fetcher = sidecarHost ? sidecarHost.fetch.bind(sidecarHost) : window.fetch.bind(window);
+    const resp = await fetcher(url, opts);
+    const data = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+    if (!resp.ok || data?.ok === false && data?.error && !('status' in data)) {
+      throw new Error(data?.error || `请求失败 (${resp.status})`);
+    }
+    return data;
+  }
+
+  async function copyText(text, label = '已复制') {
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(`${label}：${text}`);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      showToast(`${label}：${text}`);
+    }
+  }
+
+  // Host theme sync + automatic dark/light luminance detection
+  function syncThemeMode() {
+    const bg = getComputedStyle(document.body).backgroundColor || '';
+    const m = bg.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/);
+    let isLight = false;
+    if (m) {
+      const lum = (0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3])) / 255;
+      isLight = lum > 0.55;
+    } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+      isLight = true;
+    }
+    document.documentElement.dataset.theme = isLight ? 'light' : 'dark';
+    document.documentElement.style.colorScheme = isLight ? 'light' : 'dark';
+  }
+  function applyHostVars(vars) {
+    if (!vars || typeof vars !== 'object') return;
+    for (const [k, v] of Object.entries(vars)) {
+      if (k.startsWith('--') && typeof v === 'string') {
+        document.documentElement.style.setProperty(k, v);
+      }
+    }
+    requestAnimationFrame(syncThemeMode);
+  }
+  window.addEventListener('message', ev => {
+    const d = ev?.data;
+    if (d && d.type === 'theme-change' && d.data?.cssVariables) {
+      applyHostVars(d.data.cssVariables);
+    }
+  });
+  new MutationObserver(() => requestAnimationFrame(syncThemeMode))
+    .observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
+  if (window.matchMedia) {
+    const mq = window.matchMedia('(prefers-color-scheme: light)');
+    if (typeof mq.addEventListener === 'function') mq.addEventListener('change', syncThemeMode);
+    else if (typeof mq.addListener === 'function') mq.addListener(syncThemeMode);
+  }
+  syncThemeMode();
+
+  // Tab switching + smooth sliding indicator
+  function updateTabIndicator(instant = false) {
+    const ind = $('tabIndicator');
+    const active = document.querySelector('#tabsBar .tab.active');
+    if (!ind || !active) return;
+    if (instant) ind.classList.add('no-anim');
+    ind.style.transform = `translateX(${active.offsetLeft}px)`;
+    ind.style.width = active.offsetWidth + 'px';
+    if (instant) {
+      void ind.offsetWidth;
+      ind.classList.remove('no-anim');
+    }
+  }
+  function switchTab(name) {
+    closeEffortPop();
+    document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+    $('panelModels').classList.toggle('active', name === 'models');
+    $('panelCcSwitch').classList.toggle('active', name === 'ccswitch');
+    $('panelSettings').classList.toggle('active', name === 'settings');
+    updateTabIndicator(false);
+  }
+  document.querySelectorAll('.tab').forEach(btn => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+  $('btnGoSettings').addEventListener('click', () => switchTab('settings'));
+  requestAnimationFrame(() => updateTabIndicator(true));
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(() => updateTabIndicator(true)).observe($('tabsBar'));
+  } else {
+    window.addEventListener('resize', () => updateTabIndicator(true));
+  }
+
+  function renderHeader() {
+    const ov = state.overview;
+    if (!ov) return;
+    const st = ov.status;
+    $('statusDot').className = 'dot ' + (st.running ? 'on' : (st.lastError ? 'err' : ''));
+    $('statusBadge').textContent = st.running ? '运行中' : '已停止';
+    $('statusBadge').className = 'badge ' + (st.running ? 'badge-green' : 'badge-red');
+    const isDaemon = st.mode === 'daemon' || st.daemonInstalled;
+    if (st.running) {
+      $('modeBadge').style.display = 'inline-flex';
+      $('modeBadge').textContent = isDaemon ? '独立常驻' : '随插件运行';
+      $('modeBadge').className = 'badge ' + (isDaemon ? 'badge-blue' : '');
+      $('modeBadge').title = isDaemon
+        ? `独立后台常驻中 (PID ${st.pid || '-'})，关闭 Antigravity 后仍会继续运行`
+        : '随 Antigravity 自动启停，关闭软件后停止';
+    } else {
+      $('modeBadge').style.display = 'none';
+    }
+    $('btnToggle').textContent = st.running ? '停止' : '启动';
+    $('btnToggle').className = 'btn-sm ' + (st.running ? 'btn-danger' : 'btn-green');
+    $('listenBadge').textContent = st.listenUrl;
+    $('manualUrl').textContent = st.listenUrl;
+    $('upstreamBadge').textContent = '→ ' + (st.upstream || '未配置');
+    $('statsBadge').textContent = `转换 ${st.stats?.anthropicBridged || 0} · 透传 ${st.stats?.openaiPassthrough || 0}`;
+
+    if (st.lastError) {
+      $('errBanner').style.display = 'flex';
+      $('errBanner').textContent = '启动失败：' + st.lastError;
+    } else {
+      $('errBanner').style.display = 'none';
+    }
+    $('noKeyBanner').style.display = ov.config.hasApiKey ? 'none' : 'flex';
+  }
+
+  function renderContextUnlock() {
+    const sw = $('ctxUnlockSwitch');
+    if (!sw) return;
+    const cu = state.contextUnlock;
+    const hint = $('ctxUnlockHint');
+    const stateText = $('ctxUnlockState');
+    const verText = $('ctxUnlockVersion');
+    if (!cu) {
+      sw.checked = false; sw.disabled = true;
+      hint.textContent = '暂无法读取解锁状态';
+      stateText.textContent = '';
+      verText.textContent = '';
+      return;
+    }
+    verText.textContent = cu.version ? `Antigravity ${cu.version}` : '';
+    if (!cu.supported) {
+      sw.checked = false; sw.disabled = true;
+      hint.textContent = cu.reason || '当前环境不支持 256K 上下文解锁';
+      stateText.textContent = '';
+      return;
+    }
+    if (cu.unlocked) {
+      sw.checked = true;
+      sw.disabled = true;
+      stateText.textContent = '已解锁';
+      hint.textContent = cu.needsRestart
+        ? '已解锁：请重启 Antigravity 后生效（完全退出并重新打开一次即可）。'
+        : '已解锁：语言服务上下文上限已解除，按模型配置的 maxTokens 计算。';
+    } else {
+      sw.checked = false;
+      sw.disabled = state.contextUnlockBusy;
+      stateText.textContent = state.contextUnlockBusy ? '正在解锁...' : '未解锁';
+      hint.textContent = '打开开关会修改 Antigravity 语言服务并自动重签名，需要重启 Antigravity 后生效。';
+    }
+  }
+
+  function renderSettings() {
+    const ov = state.overview;
+    if (!ov) return;
+    $('cfgUpstream').value = ov.config.upstreamBase || '';
+    $('cfgPort').value = ov.config.port || 18910;
+    $('cfgAutoStart').checked = ov.config.autoStart !== false;
+    $('cfgKeyMask').textContent = ov.config.hasApiKey ? `已保存 (${ov.config.apiKeyMask})` : '未配置';
+    $('btnClearKey').style.display = ov.config.hasApiKey ? 'inline-flex' : 'none';
+
+    const st = ov.status || {};
+    const daemonOn = Boolean(st.mode === 'daemon' || st.daemonInstalled);
+    $('daemonStateBadge').textContent = daemonOn ? `独立常驻中${st.pid ? ' · PID ' + st.pid : ''}` : '随插件运行';
+    $('daemonStateBadge').className = 'badge ' + (daemonOn ? 'badge-blue' : '');
+    $('daemonPlatformHint').textContent = st.daemonPlatformHint || '';
+    $('btnToggleDaemon').textContent = daemonOn ? '关闭并卸载后台常驻' : '开启后台独立常驻';
+    $('btnToggleDaemon').className = 'btn-sm ' + (daemonOn ? 'btn-danger' : 'btn-primary');
+    renderContextUnlock();
+
+    const cands = ov.ccSwitch?.importCandidates || [];
+    if (cands.length > 0) {
+      $('ccImportCard').style.display = 'flex';
+      $('ccImportList').innerHTML = '';
+      for (const c of cands) {
+        const row = document.createElement('div');
+        row.className = 'kv';
+        const left = document.createElement('div');
+        left.className = 'col';
+        left.style.gap = '2px';
+        left.innerHTML = `<div class="row" style="gap:5px;"><span style="font-weight:600;">${esc(c.name)}</span><span class="badge">${esc(c.appType)}</span></div>
+          <div class="mono sub">${esc(c.upstreamBase)} · ${esc(c.keyMask)}</div>`;
+        const btn = document.createElement('button');
+        btn.className = 'btn-sm btn-primary';
+        btn.textContent = '导入';
+        btn.addEventListener('click', async () => {
+          btn.disabled = true; btn.textContent = '导入中...';
+          try {
+            const res = await api('/api/ccswitch/import', 'POST', { providerId: c.id, appType: c.appType });
+            showToast(`已导入「${res.sourceName}」配置`);
+            await loadAll(true);
+            switchTab('models');
+          } catch (e) {
+            showToast(e.message, 'err');
+          } finally {
+            btn.disabled = false; btn.textContent = '导入';
+          }
+        });
+        row.appendChild(left);
+        row.appendChild(btn);
+        $('ccImportList').appendChild(row);
+      }
+    } else {
+      $('ccImportCard').style.display = 'none';
+    }
+  }
+
+  function renderCcSwitch() {
+    const ov = state.overview;
+    if (!ov) return;
+    const cc = ov.ccSwitch || {};
+    $('ccInstallBadge').textContent = cc.installed ? '已检测到 CC Switch' : '未检测到 CC Switch';
+    $('ccInstallBadge').className = 'badge ' + (cc.installed ? 'badge-green' : 'badge-amber');
+    $('ccFormArea').style.display = cc.installed ? 'flex' : 'none';
+    if (!cc.installed) return;
+
+    const sel = $('ccTargetSelect');
+    const prevVal = sel.value;
+    sel.innerHTML = '';
+    const agyList = (cc.agyProviders || []).filter(p => p.id !== 'default');
+    for (const p of agyList) {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = `${p.name}${p.isBridged ? ' [已桥接]' : ''}${p.isCurrent ? ' (当前激活)' : ''}`;
+      sel.appendChild(opt);
+    }
+    const newOpt = document.createElement('option');
+    newOpt.value = '__new__';
+    newOpt.textContent = '+ 新建 AGY 渠道';
+    sel.appendChild(newOpt);
+
+    const preferId = prevVal || ov.config.targetAgyProviderId || agyList.find(p => p.isBridged)?.id || agyList[0]?.id || '__new__';
+    sel.value = [...sel.options].some(o => o.value === preferId) ? preferId : '__new__';
+    syncProviderNameInput();
+
+    if (!state.selectedDefaultModel) {
+      state.selectedDefaultModel = ov.config.defaultModel || state.models.find(m => m.routeMode === 'anthropic-bridge')?.id || state.models[0]?.id || '';
+    }
+    updateDefaultModelLabel();
+  }
+
+  function syncProviderNameInput() {
+    const ov = state.overview;
+    const val = $('ccTargetSelect').value;
+    const found = (ov?.ccSwitch?.agyProviders || []).find(p => p.id === val);
+    if (found) $('ccProviderName').value = found.name;
+    else if (!$('ccProviderName').value) $('ccProviderName').value = 'AI 协议转换';
+  }
+  $('ccTargetSelect').addEventListener('change', syncProviderNameInput);
+
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  }
+
+  function formatTestBadge(tr) {
+    if (!tr) return '';
+    if (tr.testing) return `<span class="badge badge-amber">测试中...</span>`;
+    if (tr.ok) {
+      return `<span class="badge badge-green" title="返回预览：${esc(tr.preview || 'OK')}">✓ 可用 · ${tr.latencyMs}ms</span>`;
+    }
+    const map = {
+      quota: `✕ 额度超限 (${tr.status || 422})`,
+      auth: `✕ 鉴权失败 (${tr.status || 401})`,
+      channel: `✕ 无可用通道 (${tr.status || 503})`,
+      timeout: '✕ 请求超时',
+      other: `✕ 不可用 (${tr.status || 'ERR'})`,
+    };
+    const label = map[tr.errorKind] || map.other;
+    const cls = tr.errorKind === 'quota' ? 'badge-amber' : 'badge-red';
+    return `<span class="badge ${cls}" title="${esc(tr.error || '')}">${esc(label)}</span>`;
+  }
+
+  function renderPills() {
+    const total = state.models.length;
+    const bridged = state.models.filter(m => m.routeMode === 'anthropic-bridge').length;
+    const pass = state.models.filter(m => m.routeMode === 'openai-passthrough').length;
+    const okCount = state.models.filter(m => state.testResults[m.id]?.ok).length;
+    $('tabModels').textContent = `模型与测可用 (${total})`;
+    const counts = { all: total, 'anthropic-bridge': bridged, 'openai-passthrough': pass, ok: okCount };
+    const names = { all: '全部', 'anthropic-bridge': '协议转换', 'openai-passthrough': '原生透传', ok: '已测可用' };
+    $('filterPills').querySelectorAll('.pill').forEach(btn => {
+      const k = btn.dataset.filter;
+      btn.textContent = `${names[k]} (${counts[k]})`;
+      btn.classList.toggle('active', state.filter === k);
+    });
+  }
+
+  function fmtCtx(n) {
+    const num = Number(n || 0);
+    if (!Number.isFinite(num) || num <= 0) return '';
+    if (num >= 1000000) return `${+(num / 1000000).toFixed(1).replace(/\.0$/, '')}M`;
+    if (num % 1000 === 0) return `${num / 1000}K`;
+    return `${Math.round(num / 1024)}K`;
+  }
+
+  function getModelCapText(m) {
+    const parts = [];
+    const ctx = fmtCtx(m.maxTokens);
+    if (ctx) parts.push(ctx);
+    if (Array.isArray(m.effortVariants) && m.effortVariants.length > 0) parts.push('推理');
+    if (m.supportsImages) parts.push('图片');
+    return parts.join(' · ');
+  }
+
+  function isDefaultBaseModel(modelId) {
+    const def = state.selectedDefaultModel || '';
+    return def === modelId || def.startsWith(modelId + '@');
+  }
+
+  function getFilteredModels() {
+    const q = state.search.trim().toLowerCase();
+    const filtered = state.models.filter(m => {
+      if (state.filter === 'anthropic-bridge' && m.routeMode !== 'anthropic-bridge') return false;
+      if (state.filter === 'openai-passthrough' && m.routeMode !== 'openai-passthrough') return false;
+      if (state.filter === 'ok' && !state.testResults[m.id]?.ok) return false;
+      if (q) {
+        const hay = `${m.id} ${m.ownedBy} ${m.routeMode} ${(m.endpoints || []).join(' ')} ${getModelCapText(m)}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    // Always pin the default model strictly at index 0
+    return filtered.sort((a, b) => {
+      const ad = isDefaultBaseModel(a.id) ? 0 : 1;
+      const bd = isDefaultBaseModel(b.id) ? 0 : 1;
+      return ad - bd;
+    });
+  }
+
+  function renderModels() {
+    renderPills();
+    const list = getFilteredModels();
+    const box = $('modelList');
+    if (state.models.length === 0) {
+      box.innerHTML = `<div class="empty">${state.overview?.config?.hasApiKey ? '暂无模型，请点击右上角「刷新」重试' : '请先在「网关配置」填写或导入 API Key'}</div>`;
+      return;
+    }
+    if (list.length === 0) {
+      box.innerHTML = '<div class="empty">没有匹配的模型</div>';
+      return;
+    }
+    closeEffortPop();
+    box.innerHTML = '';
+    for (const m of list) {
+      const tr = state.testResults[m.id];
+      const card = document.createElement('div');
+      card.className = 'model-card';
+      const routeBadge = m.routeMode === 'anthropic-bridge'
+        ? `<span class="badge badge-blue" title="上游仅支持 Anthropic，插件自动转为 GenAI / OpenAI 供 AGY 使用（含图片与多轮工具）">Anthropic → GenAI/OpenAI</span>`
+        : `<span class="badge" title="上游原生支持 OpenAI，插件支持 GenAI 转换与 OpenAI 透传">OpenAI / GenAI</span>`;
+      const isDefault = state.selectedDefaultModel === m.id;
+      const defaultTag = isDefault ? `<span class="badge badge-green badge-xs">默认</span>` : '';
+      const efforts = Array.isArray(m.effortVariants) ? m.effortVariants : [];
+      const capText = getModelCapText(m);
+      const capTitle = [
+        m.maxTokens ? `上下文 ${Number(m.maxTokens).toLocaleString()}` : '',
+        m.maxOutputTokens ? `最大输出 ${Number(m.maxOutputTokens).toLocaleString()}` : '',
+        efforts.length ? `支持推理 (${efforts.join('/')})` : '无推理档位',
+        m.supportsImages ? '支持图片输入' : '纯文本',
+      ].filter(Boolean).join(' · ');
+      const capBadge = capText ? `<span class="badge" title="${esc(capTitle)}">${esc(capText)}</span>` : '';
+      const curEff = m.defaultEffort || '';
+      card.innerHTML = `
+        <div class="row-between">
+          <div class="row" style="gap:6px; min-width:0;">
+            <span class="model-id mono">${esc(m.id)}</span>
+            ${defaultTag}
+          </div>
+          <div class="row" style="gap:5px;">
+            <button type="button" class="agb-effort-trigger" aria-haspopup="listbox" aria-expanded="false"></button>
+            <button class="btn-sm btn-copy-id">复制</button>
+            <button class="btn-sm btn-green btn-test-one" ${tr?.testing ? 'disabled' : ''}>${tr?.testing ? '测中...' : '⚡ 测可用'}</button>
+          </div>
+        </div>
+        <div class="row" style="gap:5px;">
+          ${routeBadge}
+          ${capBadge}
+          ${formatTestBadge(tr)}
+        </div>
+      `;
+      const effTrigger = card.querySelector('.agb-effort-trigger');
+      applyEffortTriggerState(effTrigger, curEff);
+      effTrigger.addEventListener('click', e => {
+        e.stopPropagation();
+        openEffortPop(effTrigger, m);
+      });
+      effTrigger.addEventListener('keydown', e => {
+        const pop = $('effortSelectPop');
+        const isPopOpen = activeEffortTrigger === effTrigger && pop.classList.contains('open');
+        if (e.key === 'Escape') {
+          if (isPopOpen) { e.preventDefault(); closeEffortPop(); }
+          return;
+        }
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          if (!isPopOpen) { openEffortPop(effTrigger, m); return; }
+          const items = [...pop.querySelectorAll('.agb-effort-opt')];
+          if (!items.length) return;
+          effortPopHi = e.key === 'ArrowDown'
+            ? (effortPopHi + 1) % items.length
+            : (effortPopHi - 1 + items.length) % items.length;
+          items.forEach((el, i) => el.classList.toggle('hi', i === effortPopHi));
+          if (items[effortPopHi]) moveEffortSlider(items[effortPopHi]);
+          return;
+        }
+        if ((e.key === 'Enter' || e.key === ' ') && isPopOpen) {
+          e.preventDefault();
+          const items = [...pop.querySelectorAll('.agb-effort-opt')];
+          const target = items[effortPopHi >= 0 ? effortPopHi : 0];
+          if (target) target.click();
+        }
+      });
+      card.querySelector('.btn-copy-id').addEventListener('click', () => copyText(m.id, '已复制模型名'));
+      card.querySelector('.btn-test-one').addEventListener('click', () => runSingleTest(m.id));
+
+      box.appendChild(card);
+    }
+  }
+
+  async function runSingleTest(modelId) {
+    state.testResults[modelId] = { testing: true };
+    renderModels();
+    try {
+      const res = await api('/api/models/test', 'POST', { modelId });
+      state.testResults[modelId] = res;
+      if (res.ok) showToast(`${modelId} 可用 (${res.latencyMs}ms)`);
+      else showToast(`${modelId} 测试失败：${res.error}`, 'err');
+      // Refresh header stats
+      const ov = await api('/api/overview');
+      state.overview = ov;
+      renderHeader();
+    } catch (e) {
+      state.testResults[modelId] = { ok: false, error: e.message, errorKind: 'other' };
+      showToast(e.message, 'err');
+    }
+    renderModels();
+    renderDefaultModelOptions();
+  }
+
+  $('btnBatchTest').addEventListener('click', async () => {
+    if (state.batchTesting) return;
+    const targets = getFilteredModels().map(m => m.id);
+    if (targets.length === 0) return showToast('当前列表没有可测试的模型', 'err');
+    state.batchTesting = true;
+    $('btnBatchTest').disabled = true;
+    $('btnBatchTest').textContent = `测试中 (0/${targets.length})...`;
+    for (const id of targets) state.testResults[id] = { testing: true };
+    renderModels();
+
+    let done = 0;
+    let okCount = 0;
+    const queue = [...targets];
+    async function worker() {
+      while (queue.length > 0) {
+        const id = queue.shift();
+        try {
+          const res = await api('/api/models/test', 'POST', { modelId: id });
+          state.testResults[id] = res;
+          if (res.ok) okCount += 1;
+        } catch (e) {
+          state.testResults[id] = { ok: false, error: e.message, errorKind: 'other' };
+        }
+        done += 1;
+        $('btnBatchTest').textContent = `测试中 (${done}/${targets.length})...`;
+        renderModels();
+      }
+    }
+    await Promise.all([worker(), worker(), worker()]);
+    state.batchTesting = false;
+    $('btnBatchTest').disabled = false;
+    $('btnBatchTest').textContent = '⚡ 一键全测';
+    showToast(`批量测试完成：${okCount}/${targets.length} 个模型可用`);
+    try {
+      state.overview = await api('/api/overview');
+      renderHeader();
+    } catch {}
+    renderDefaultModelOptions();
+  });
+
+  // Searchable default model dropdown
+  function updateDefaultModelLabel() {
+    $('defaultModelLabel').textContent = state.selectedDefaultModel || '请选择默认模型';
+  }
+  function renderDefaultModelOptions() {
+    const q = $('defaultModelSearch').value.trim().toLowerCase();
+    const list = $('defaultModelList');
+    const items = state.models
+      .filter(m => !q || m.id.toLowerCase().includes(q))
+      .sort((a, b) => (a.id === state.selectedDefaultModel ? 0 : 1) - (b.id === state.selectedDefaultModel ? 0 : 1));
+    list.innerHTML = '';
+    state.cselectHi = -1;
+    if (items.length === 0) {
+      list.innerHTML = '<div class="empty" style="padding:10px;">无匹配模型</div>';
+      return;
+    }
+    items.forEach((m) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const isSel = m.id === state.selectedDefaultModel;
+      btn.className = 'agb-cselect-item' + (isSel ? ' sel' : '');
+      btn.dataset.id = m.id;
+      const tr = state.testResults[m.id];
+      const tag = tr?.ok ? '✓ 可用' : (tr && !tr.testing ? '✕ 不可用' : (m.routeMode === 'anthropic-bridge' ? '转换' : '透传'));
+      btn.innerHTML = `<span class="mono">${esc(m.id)}</span><span class="row" style="gap:6px;"><span class="sub">${esc(tag)}</span>${isSel ? '<span style="color:var(--agb-accent);font-weight:700;">✓</span>' : ''}</span>`;
+      btn.addEventListener('click', () => {
+        state.selectedDefaultModel = m.id;
+        updateDefaultModelLabel();
+        closeDefaultModelPop();
+        renderModels();
+      });
+      list.appendChild(btn);
+    });
+  }
+  function positionDefaultModelPop() {
+    const pop = $('defaultModelPop');
+    const btn = $('defaultModelBtn');
+    const list = $('defaultModelList');
+    const rect = btn.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+    pop.style.left = rect.left + 'px';
+    pop.style.width = rect.width + 'px';
+    if (spaceBelow >= 190 || spaceBelow >= spaceAbove) {
+      pop.style.top = (rect.bottom + 4) + 'px';
+      pop.style.bottom = 'auto';
+      list.style.maxHeight = Math.min(240, Math.max(110, spaceBelow - 52)) + 'px';
+    } else {
+      pop.style.top = 'auto';
+      pop.style.bottom = (window.innerHeight - rect.top + 4) + 'px';
+      list.style.maxHeight = Math.min(240, Math.max(110, spaceAbove - 52)) + 'px';
+    }
+  }
+  function openDefaultModelPop() {
+    const pop = $('defaultModelPop');
+    $('defaultModelBtn').classList.add('open');
+    positionDefaultModelPop();
+    pop.classList.add('open');
+    $('defaultModelSearch').value = '';
+    renderDefaultModelOptions();
+    setTimeout(() => $('defaultModelSearch').focus(), 20);
+  }
+  function closeDefaultModelPop() {
+    $('defaultModelPop').classList.remove('open');
+    $('defaultModelBtn').classList.remove('open');
+  }
+  window.addEventListener('resize', () => {
+    if ($('defaultModelPop').classList.contains('open')) positionDefaultModelPop();
+    if ($('effortSelectPop').classList.contains('open') && activeEffortTrigger) positionEffortPop(activeEffortTrigger);
+  });
+  $('panelCcSwitch').addEventListener('scroll', () => {
+    if ($('defaultModelPop').classList.contains('open')) closeDefaultModelPop();
+  });
+  $('modelList').addEventListener('scroll', () => {
+    if ($('effortSelectPop').classList.contains('open')) closeEffortPop();
+  });
+  $('defaultModelBtn').addEventListener('click', () => {
+    if ($('defaultModelPop').classList.contains('open')) closeDefaultModelPop();
+    else openDefaultModelPop();
+  });
+  $('defaultModelSearch').addEventListener('input', renderDefaultModelOptions);
+  $('defaultModelSearch').addEventListener('keydown', e => {
+    const items = [...$('defaultModelList').querySelectorAll('.agb-cselect-item')];
+    if (e.key === 'Escape') { closeDefaultModelPop(); return; }
+    if (!items.length) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      state.cselectHi = (state.cselectHi + 1) % items.length;
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      state.cselectHi = (state.cselectHi - 1 + items.length) % items.length;
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const target = items[state.cselectHi >= 0 ? state.cselectHi : 0];
+      if (target) target.click();
+      return;
+    } else return;
+    items.forEach((el, i) => el.classList.toggle('hi', i === state.cselectHi));
+    items[state.cselectHi]?.scrollIntoView({ block: 'nearest' });
+  });
+  document.addEventListener('click', e => {
+    if (!$('defaultModelSelect').contains(e.target)) closeDefaultModelPop();
+    if ($('effortSelectPop').classList.contains('open') && !$('effortSelectPop').contains(e.target) && (!activeEffortTrigger || !activeEffortTrigger.contains(e.target))) {
+      closeEffortPop();
+    }
+  });
+
+  // Event bindings
+  $('filterPills').querySelectorAll('.pill').forEach(btn => {
+    btn.addEventListener('click', () => { state.filter = btn.dataset.filter; renderModels(); });
+  });
+  $('modelSearch').addEventListener('input', e => { state.search = e.target.value; renderModels(); });
+
+  $('listenBadge').addEventListener('click', () => copyText($('listenBadge').textContent, '已复制本地地址'));
+  $('btnCopyManualUrl').addEventListener('click', () => copyText($('manualUrl').textContent, '已复制请求地址'));
+
+  $('btnToggle').addEventListener('click', async () => {
+    const running = state.overview?.status?.running;
+    try {
+      const res = await api(running ? '/api/bridge/stop' : '/api/bridge/start', 'POST');
+      state.overview.status = res.status;
+      renderHeader();
+      showToast(running ? '已停止桥接服务' : '桥接服务已启动');
+    } catch (e) { showToast(e.message, 'err'); }
+  });
+
+  $('btnRestart').addEventListener('click', async () => {
+    try {
+      const res = await api('/api/bridge/restart', 'POST');
+      state.overview.status = res.status;
+      renderHeader();
+      showToast('桥接服务已重启');
+    } catch (e) { showToast(e.message, 'err'); }
+  });
+
+  $('btnRefreshModels').addEventListener('click', () => loadModels(true, true));
+
+  $('btnSaveCfg').addEventListener('click', async () => {
+    const btn = $('btnSaveCfg');
+    btn.disabled = true; btn.textContent = '保存中...';
+    try {
+      await api('/api/config', 'POST', {
+        upstreamBase: $('cfgUpstream').value.trim(),
+        apiKey: $('cfgApiKey').value.trim(),
+        port: Number($('cfgPort').value) || 18910,
+        autoStart: $('cfgAutoStart').checked,
+      });
+      $('cfgApiKey').value = '';
+      await loadAll(true);
+      showToast(`配置已保存，已拉取 ${state.models.length} 个模型`);
+      if (state.models.length > 0) switchTab('models');
+    } catch (e) {
+      showToast(e.message, 'err');
+    } finally {
+      btn.disabled = false; btn.textContent = '保存并测试连接';
+    }
+  });
+
+  $('btnClearKey').addEventListener('click', async () => {
+    try {
+      await api('/api/config', 'POST', { clearApiKey: true });
+      await loadAll(false);
+      showToast('已清除保存的 API Key');
+    } catch (e) { showToast(e.message, 'err'); }
+  });
+
+  $('btnToggleDaemon').addEventListener('click', async () => {
+    const btn = $('btnToggleDaemon');
+    const currentlyOn = Boolean(state.overview?.status?.mode === 'daemon' || state.overview?.status?.daemonInstalled);
+    const enable = !currentlyOn;
+    btn.disabled = true;
+    btn.textContent = enable ? '正在开启常驻...' : '正在关闭卸载...';
+    try {
+      const res = await api('/api/daemon/toggle', 'POST', { enable });
+      state.overview = await api('/api/overview');
+      renderHeader();
+      renderSettings();
+      showToast(enable ? '已开启后台独立常驻，关闭 Antigravity 后仍会保持运行' : '已关闭独立常驻，切换回随 Antigravity 启停');
+    } catch (e) {
+      showToast(e.message, 'err');
+      try {
+        state.overview = await api('/api/overview');
+        renderHeader();
+        renderSettings();
+      } catch {}
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('ctxUnlockSwitch').addEventListener('change', async e => {
+    const sw = e.target;
+    if (!sw.checked) {
+      // 单向开关：关闭状态不可手动回退，已解锁后开关禁用
+      sw.checked = false;
+      return;
+    }
+    if (state.contextUnlockBusy) return;
+    state.contextUnlockBusy = true;
+    renderContextUnlock();
+    try {
+      const res = await api('/api/context-unlock/apply', 'POST');
+      if (!res.ok) throw new Error(res.error || '解锁失败');
+      state.contextUnlock = res.status || await api('/api/context-unlock/status');
+      if (res.alreadyUnlocked) {
+        showToast('语言服务已解锁，无需重复操作');
+      } else {
+        showToast('已解锁，请重启 Antigravity 后生效');
+      }
+    } catch (err) {
+      showToast(err.message, 'err');
+      try { state.contextUnlock = await api('/api/context-unlock/status'); } catch {}
+    } finally {
+      state.contextUnlockBusy = false;
+      renderContextUnlock();
+    }
+  });
+
+  $('btnSyncCc').addEventListener('click', async () => {
+    const btn = $('btnSyncCc');
+    btn.disabled = true; btn.textContent = '同步中...';
+    try {
+      const res = await api('/api/ccswitch/sync', 'POST', {
+        targetProviderId: $('ccTargetSelect').value,
+        providerName: $('ccProviderName').value.trim() || '',
+        defaultModel: state.selectedDefaultModel,
+      });
+      if (res.defaultModel) {
+        state.selectedDefaultModel = res.defaultModel;
+        updateDefaultModelLabel();
+      }
+      showToast(`已同步 ${res.modelCount} 个模型到「${res.name}」（默认 ${res.defaultModel}），重启 CC Switch 即可生效`);
+      state.overview = await api('/api/overview');
+      renderModels();
+      renderCcSwitch();
+    } catch (e) {
+      showToast(e.message, 'err');
+    } finally {
+      btn.disabled = false; btn.textContent = '🚀 一键同步到 AGY';
+    }
+  });
+
+  // Logs modal
+  async function loadLogs() {
+    const res = await api('/api/logs');
+    $('logsContent').textContent = (res.logs && res.logs.length) ? res.logs.join('\n') : '暂无日志';
+  }
+  $('btnLogs').addEventListener('click', async () => {
+    $('logsModal').classList.add('open');
+    await loadLogs();
+  });
+  $('btnReloadLogs').addEventListener('click', async () => {
+    const btn = $('btnReloadLogs');
+    btn.disabled = true; btn.textContent = '刷新中...';
+    try {
+      await loadLogs();
+      showToast('日志已刷新');
+    } catch (e) {
+      showToast(e.message, 'err');
+    } finally {
+      btn.disabled = false; btn.textContent = '刷新';
+    }
+  });
+  $('btnCloseLogs').addEventListener('click', () => $('logsModal').classList.remove('open'));
+  $('logsModal').addEventListener('click', e => { if (e.target === $('logsModal')) $('logsModal').classList.remove('open'); });
+
+  async function loadModels(force = false, notify = false) {
+    if (!state.overview?.config?.hasApiKey) {
+      state.models = [];
+      renderModels();
+      if (notify) showToast('请先在「网关配置」填写或导入 API Key', 'err');
+      return;
+    }
+    const btn = $('btnRefreshModels');
+    const prevIds = new Set(state.models.map(m => m.id));
+    if (notify && btn) {
+      btn.disabled = true;
+      btn.textContent = '刷新中...';
+    }
+    try {
+      const res = await api('/api/models', 'POST', { force });
+      const nextList = res.models || [];
+      state.models = nextList;
+      if (res.status) state.overview.status = res.status;
+      renderHeader();
+      renderModels();
+      renderCcSwitch();
+      if (notify) {
+        const nextIds = new Set(nextList.map(m => m.id));
+        const added = nextList.filter(m => !prevIds.has(m.id)).length;
+        const removed = [...prevIds].filter(id => !nextIds.has(id)).length;
+        if (added > 0 || removed > 0) {
+          const diffParts = [];
+          if (added > 0) diffParts.push(`新增 ${added}`);
+          if (removed > 0) diffParts.push(`移除 ${removed}`);
+          showToast(`已刷新模型列表：共 ${nextList.length} 个（${diffParts.join(' / ')}）`);
+        } else {
+          showToast(`已刷新模型列表（共 ${nextList.length} 个，已是最新）`);
+        }
+      }
+    } catch (e) {
+      $('modelList').innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+      showToast(e.message, 'err');
+    } finally {
+      if (notify && btn) {
+        btn.disabled = false;
+        btn.textContent = '刷新';
+      }
+    }
+  }
+
+  async function loadAll(forceModels = false) {
+    try {
+      state.overview = await api('/api/overview');
+      try { state.contextUnlock = await api('/api/context-unlock/status'); } catch { state.contextUnlock = null; }
+      renderHeader();
+      renderSettings();
+      renderCcSwitch();
+      await loadModels(forceModels);
+    } catch (e) {
+      showToast('初始化失败：' + e.message, 'err');
+    }
+  }
+
+  // Cross-platform (macOS + Windows Electron) hover/scroll reveal scrollbars without layout shift
+  (() => {
+    let hovered = null;
+    const scrollTimers = new WeakMap();
+    const isScrollable = el => {
+      if (!(el instanceof Element)) return false;
+      const cs = getComputedStyle(el);
+      const oy = cs.overflowY === 'auto' || cs.overflowY === 'scroll';
+      const ox = cs.overflowX === 'auto' || cs.overflowX === 'scroll';
+      return (oy && el.scrollHeight > el.clientHeight + 1) || (ox && el.scrollWidth > el.clientWidth + 1);
+    };
+    const findScrollable = node => {
+      let cur = node instanceof Element ? node : null;
+      while (cur && cur !== document.documentElement) {
+        if (isScrollable(cur)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    };
+    const setHovered = next => {
+      if (hovered === next) return;
+      if (hovered && !scrollTimers.has(hovered)) hovered.classList.remove('sb-visible');
+      hovered = next;
+      if (hovered) hovered.classList.add('sb-visible');
+    };
+    document.addEventListener('pointermove', e => setHovered(findScrollable(e.target)), { passive: true });
+    document.documentElement.addEventListener('pointerleave', () => setHovered(null));
+    document.addEventListener('scroll', e => {
+      const el = e.target instanceof Element ? e.target : null;
+      if (!el) return;
+      el.classList.add('sb-visible');
+      clearTimeout(scrollTimers.get(el));
+      scrollTimers.set(el, setTimeout(() => {
+        scrollTimers.delete(el);
+        if (hovered !== el) el.classList.remove('sb-visible');
+      }, 900));
+    }, true);
+  })();
+
+  loadAll(false);
+})();
+</script>
+</body>
+</html>

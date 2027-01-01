@@ -811,8 +811,8 @@ async function handleCommit(pushAfter = false): Promise<void> {
   padding: 0 8px;
   white-space: pre;
 }
-.diff-hunk { color: color-mix(in srgb, #0284c7 80%, var(--gb-fg)); background: rgba(56, 189, 248, 0.1); }
+.diff-hunk { color: var(--gb-diff-hunk-fg); background: var(--gb-diff-hunk-bg); }
 .diff-meta { color: var(--gb-muted); }
-.diff-add { color: color-mix(in srgb, var(--gb-green) 78%, var(--gb-fg)); background: rgba(24, 160, 88, 0.16); }
-.diff-del { color: color-mix(in srgb, var(--gb-red) 82%, var(--gb-fg)); background: rgba(208, 48, 80, 0.16); }
+.diff-add { color: var(--gb-diff-add-fg); background: var(--gb-diff-add-bg); }
+.diff-del { color: var(--gb-diff-del-fg); background: var(--gb-diff-del-bg); }
 </style>

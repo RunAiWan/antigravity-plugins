@@ -4,7 +4,7 @@ import { apiGet, apiPost, copyToClipboard } from '@/api/client';
 import { isWinPlatform, normalizeWsPath, samePath } from '@/utils/path';
 import { showToast } from '@/stores/toast';
 
-export type MainTab = 'local' | 'remote' | 'worktrees' | 'changes' | 'stash' | 'commits' | 'services';
+export type MainTab = 'local' | 'remote' | 'worktrees' | 'changes' | 'stash' | 'commits' | 'services' | 'aigw';
 
 const PENDING_TAB_KEY = 'gp_pending_tab';
 let loadStateSeq = 0;

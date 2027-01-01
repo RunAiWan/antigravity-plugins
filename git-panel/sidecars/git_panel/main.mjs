@@ -4,7 +4,7 @@
 // src/server/index.ts
 import { readFileSync as readFileSync17 } from "node:fs";
 import { join as join17 } from "node:path";
-import { Response } from "sidecar_sdk";
+import { Response as Response2 } from "sidecar_sdk";
 
 // src/server/platform/runtime.ts
 import { execFile, spawn, spawnSync } from "node:child_process";
@@ -15894,6 +15894,3586 @@ function registerServiceRoutes(app2) {
   }, "POST");
 }
 
+// src/server/ai-gateway/routes.ts
+import fs5 from "node:fs";
+import os5 from "node:os";
+import path5 from "node:path";
+import { Response } from "sidecar_sdk";
+
+// src/server/ai-gateway/bridge.ts
+import http2 from "node:http";
+import crypto2 from "node:crypto";
+
+// src/server/ai-gateway/genai_bridge.ts
+import crypto from "node:crypto";
+function safeParseJsonObject(raw) {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
+  if (typeof raw === "string" && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+      return { value: parsed };
+    } catch {
+      return { raw };
+    }
+  }
+  return {};
+}
+function normalizeMimeType(raw) {
+  const m = String(raw || "").trim().toLowerCase();
+  if (m === "image/jpg") return "image/jpeg";
+  return m;
+}
+function isTextMimeType(mime) {
+  return mime.startsWith("text/") || mime === "application/json" || mime === "application/xml" || mime === "application/javascript" || mime === "application/x-javascript" || mime === "application/x-typescript" || mime === "application/x-python-code";
+}
+function normalizeGeminiSchema(schema, isRoot = true) {
+  if (!schema || typeof schema !== "object" || Array.isArray(schema)) {
+    return isRoot ? { type: "object", properties: {} } : { type: "string" };
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(schema)) {
+    if (k === "nullable" || k === "propertyOrdering" || k === "example") continue;
+    if (k === "type") {
+      const t = String(v || "").toLowerCase();
+      if (t && t !== "type_unspecified") out.type = t;
+    } else if (k === "properties" && v && typeof v === "object" && !Array.isArray(v)) {
+      const props = {};
+      for (const [pk, pv] of Object.entries(v)) {
+        props[pk] = normalizeGeminiSchema(pv, false);
+      }
+      out.properties = props;
+    } else if (k === "items") {
+      out.items = Array.isArray(v) ? v.map((item) => normalizeGeminiSchema(item, false)) : normalizeGeminiSchema(v, false);
+    } else if ((k === "anyOf" || k === "oneOf" || k === "allOf") && Array.isArray(v)) {
+      out[k] = v.map((item) => normalizeGeminiSchema(item, false));
+    } else if (k === "additionalProperties" && v && typeof v === "object") {
+      out.additionalProperties = normalizeGeminiSchema(v, false);
+    } else {
+      out[k] = v;
+    }
+  }
+  if (isRoot) {
+    if (!out.type) out.type = "object";
+    if (out.type === "object" && !out.properties) out.properties = {};
+  }
+  return out;
+}
+function extractInlinePart(part) {
+  const inline = part?.inlineData || part?.inline_data;
+  if (inline && typeof inline === "object" && inline.data) {
+    const mime = normalizeMimeType(inline.mimeType || inline.mime_type || "application/octet-stream");
+    const b64 = String(inline.data).replace(/\s+/g, "");
+    if (mime.startsWith("image/")) {
+      return { type: "image_url", image_url: { url: `data:${mime};base64,${b64}` } };
+    }
+    if (isTextMimeType(mime)) {
+      try {
+        const decoded = Buffer.from(b64, "base64").toString("utf8");
+        return { type: "text", text: decoded };
+      } catch {
+      }
+    }
+    const label = inline.displayName || inline.display_name || mime;
+    return { type: "text", text: `[Attached binary file: ${label} (${mime})]` };
+  }
+  const fileData = part?.fileData || part?.file_data;
+  if (fileData && typeof fileData === "object") {
+    const uri = String(fileData.fileUri || fileData.file_uri || "").trim();
+    const mime = normalizeMimeType(fileData.mimeType || fileData.mime_type || "");
+    if (/^https?:\/\//i.test(uri) && (!mime || mime.startsWith("image/"))) {
+      return { type: "image_url", image_url: { url: uri } };
+    }
+    if (uri) {
+      return { type: "text", text: `[Attached file URI: ${uri}${mime ? ` (${mime})` : ""}]` };
+    }
+  }
+  return null;
+}
+function genaiToOpenaiRequest(modelId, genaiBody, isStream) {
+  const messages = [];
+  const sysInst = genaiBody?.systemInstruction || genaiBody?.system_instruction;
+  if (sysInst) {
+    const sysParts = Array.isArray(sysInst.parts) ? sysInst.parts : typeof sysInst === "string" ? [{ text: sysInst }] : [];
+    const sysText = sysParts.map((p) => typeof p === "string" ? p : typeof p?.text === "string" ? p.text : "").filter(Boolean).join("\n\n");
+    if (sysText.trim()) {
+      messages.push({ role: "system", content: sysText });
+    }
+  }
+  const pendingCallIds = /* @__PURE__ */ new Map();
+  const pushCallId = (name, id) => {
+    const key = String(name || "tool");
+    if (!pendingCallIds.has(key)) pendingCallIds.set(key, []);
+    pendingCallIds.get(key).push(id);
+  };
+  const shiftCallId = (name) => {
+    const key = String(name || "tool");
+    const q = pendingCallIds.get(key);
+    if (q && q.length > 0) return q.shift();
+    return `call_${crypto.randomBytes(8).toString("hex")}`;
+  };
+  const contents = Array.isArray(genaiBody?.contents) ? genaiBody.contents : [];
+  for (const turn of contents) {
+    if (!turn || typeof turn !== "object") continue;
+    const role = turn.role === "model" || turn.role === "assistant" ? "assistant" : "user";
+    const parts = Array.isArray(turn.parts) ? turn.parts : [];
+    if (role === "assistant") {
+      const textChunks = [];
+      const toolCalls = [];
+      for (const p of parts) {
+        if (!p || typeof p !== "object") continue;
+        if (p.thought === true && !p.functionCall && !p.function_call) continue;
+        if (typeof p.text === "string" && p.text.length > 0) {
+          textChunks.push(p.text);
+        }
+        const fc = p.functionCall || p.function_call;
+        if (fc && typeof fc === "object" && fc.name) {
+          const id = String(fc.id || `call_${crypto.randomBytes(8).toString("hex")}`);
+          pushCallId(fc.name, id);
+          toolCalls.push({
+            id,
+            type: "function",
+            function: {
+              name: String(fc.name),
+              arguments: JSON.stringify(fc.args ?? {})
+            }
+          });
+        }
+      }
+      const joinedText = textChunks.join("");
+      if (joinedText || toolCalls.length > 0) {
+        const msg = {
+          role: "assistant",
+          content: joinedText || (toolCalls.length > 0 ? null : "")
+        };
+        if (toolCalls.length > 0) msg.tool_calls = toolCalls;
+        messages.push(msg);
+      }
+      continue;
+    }
+    const toolMsgs = [];
+    const userParts = [];
+    for (const p of parts) {
+      if (!p || typeof p !== "object") continue;
+      const fr = p.functionResponse || p.function_response;
+      if (fr && typeof fr === "object") {
+        const fnName = String(fr.name || "tool");
+        const callId = fr.id ? String(fr.id) : shiftCallId(fnName);
+        const respText = typeof fr.response === "string" ? fr.response : JSON.stringify(fr.response ?? {});
+        const extraParts = [];
+        if (Array.isArray(fr.parts)) {
+          for (const fp of fr.parts) {
+            const converted = extractInlinePart(fp);
+            if (converted) extraParts.push(converted);
+            else if (typeof fp?.text === "string" && fp.text) {
+              extraParts.push({ type: "text", text: fp.text });
+            }
+          }
+        }
+        const hasImages = extraParts.some((ep) => ep.type === "image_url");
+        let toolContent;
+        if (hasImages) {
+          toolContent = [];
+          if (respText) toolContent.push({ type: "text", text: respText });
+          toolContent.push(...extraParts);
+        } else if (extraParts.length > 0) {
+          const extraText = extraParts.map((ep) => ep.text || "").filter(Boolean).join("\n");
+          toolContent = [respText, extraText].filter(Boolean).join("\n");
+        } else {
+          toolContent = respText;
+        }
+        toolMsgs.push({
+          role: "tool",
+          tool_call_id: callId,
+          name: fnName,
+          content: toolContent
+        });
+        continue;
+      }
+      if (typeof p.text === "string" && p.text.length > 0) {
+        userParts.push({ type: "text", text: p.text });
+        continue;
+      }
+      const media = extractInlinePart(p);
+      if (media) userParts.push(media);
+    }
+    for (const tm of toolMsgs) messages.push(tm);
+    if (userParts.length > 0) {
+      const content = userParts.length === 1 && userParts[0].type === "text" ? userParts[0].text : userParts;
+      messages.push({ role: "user", content });
+    }
+  }
+  const genCfg = genaiBody?.generationConfig || genaiBody?.generation_config || {};
+  const out = {
+    model: modelId,
+    messages,
+    stream: Boolean(isStream)
+  };
+  const maxOut = Number(genCfg.maxOutputTokens ?? genCfg.max_output_tokens);
+  if (Number.isFinite(maxOut) && maxOut > 0) out.max_tokens = Math.trunc(maxOut);
+  if (typeof genCfg.temperature === "number" && Number.isFinite(genCfg.temperature)) {
+    out.temperature = genCfg.temperature;
+  }
+  const topP = genCfg.topP ?? genCfg.top_p;
+  if (typeof topP === "number" && Number.isFinite(topP)) {
+    out.top_p = topP;
+  }
+  const stops = genCfg.stopSequences || genCfg.stop_sequences;
+  if (Array.isArray(stops) && stops.length > 0) {
+    const cleanStops = stops.filter((s) => typeof s === "string" && s.length > 0);
+    if (cleanStops.length > 0) out.stop = cleanStops;
+  }
+  const thinkCfg = genCfg.thinkingConfig || genCfg.thinking_config;
+  if (thinkCfg && typeof thinkCfg === "object") {
+    const budget = Number(thinkCfg.thinkingBudget ?? thinkCfg.thinking_budget);
+    const level = String(thinkCfg.thinkingLevel ?? thinkCfg.thinking_level ?? "").trim().toLowerCase();
+    if (Number.isFinite(budget) && budget > 0) {
+      out.thinking = { type: "enabled", budget_tokens: Math.trunc(budget) };
+    } else if (level && ["minimal", "low", "medium", "high"].includes(level)) {
+      out.reasoning_effort = level;
+    }
+  }
+  const rawTools = Array.isArray(genaiBody?.tools) ? genaiBody.tools : [];
+  const openaiTools = [];
+  for (const t of rawTools) {
+    if (!t || typeof t !== "object") continue;
+    const decls = t.functionDeclarations || t.function_declarations;
+    if (!Array.isArray(decls)) continue;
+    for (const d of decls) {
+      if (!d || typeof d !== "object" || !d.name) continue;
+      const rawSchema = d.parametersJsonSchema || d.parameters_json_schema || d.parameters;
+      openaiTools.push({
+        type: "function",
+        function: {
+          name: String(d.name),
+          description: typeof d.description === "string" ? d.description : "",
+          parameters: normalizeGeminiSchema(rawSchema, true)
+        }
+      });
+    }
+  }
+  if (openaiTools.length > 0) {
+    out.tools = openaiTools;
+    const toolCfg = genaiBody?.toolConfig || genaiBody?.tool_config;
+    const fcc = toolCfg?.functionCallingConfig || toolCfg?.function_calling_config;
+    if (fcc && typeof fcc === "object") {
+      const mode = String(fcc.mode || "").toUpperCase();
+      const allowed = Array.isArray(fcc.allowedFunctionNames || fcc.allowed_function_names) ? fcc.allowedFunctionNames || fcc.allowed_function_names : [];
+      if (mode === "NONE") out.tool_choice = "none";
+      else if (mode === "ANY") {
+        out.tool_choice = allowed.length === 1 ? { type: "function", function: { name: String(allowed[0]) } } : "required";
+      } else if (mode === "AUTO") {
+        out.tool_choice = "auto";
+      }
+    }
+  }
+  return out;
+}
+function flattenToolImagesForOpenai(messages) {
+  const out = [];
+  let pendingImages = [];
+  const flushImages = () => {
+    if (pendingImages.length === 0) return;
+    out.push({
+      role: "user",
+      content: [
+        { type: "text", text: "[Tool output image(s) attached below]" },
+        ...pendingImages
+      ]
+    });
+    pendingImages = [];
+  };
+  for (const msg of messages) {
+    if (msg.role === "tool" && Array.isArray(msg.content)) {
+      const textParts = [];
+      for (const p of msg.content) {
+        if (p?.type === "image_url") pendingImages.push(p);
+        else if (typeof p?.text === "string" && p.text) textParts.push(p.text);
+      }
+      out.push({
+        ...msg,
+        content: textParts.join("\n") || "(see attached image below)"
+      });
+      continue;
+    }
+    if (msg.role !== "tool") flushImages();
+    out.push(msg);
+  }
+  flushImages();
+  return out;
+}
+function convertErrorToGenai(status, rawText) {
+  let message = rawText || `Upstream error (${status})`;
+  try {
+    const parsed = JSON.parse(rawText);
+    if (parsed?.error?.message) message = String(parsed.error.message);
+    else if (typeof parsed?.message === "string") message = parsed.message;
+  } catch {
+  }
+  const statusMap = {
+    400: "INVALID_ARGUMENT",
+    401: "UNAUTHENTICATED",
+    403: "PERMISSION_DENIED",
+    404: "NOT_FOUND",
+    422: "RESOURCE_EXHAUSTED",
+    429: "RESOURCE_EXHAUSTED",
+    500: "INTERNAL",
+    503: "UNAVAILABLE"
+  };
+  return {
+    error: {
+      code: Number(status) || 500,
+      message,
+      status: statusMap[status] || "UNKNOWN"
+    }
+  };
+}
+function mapFinishReasonToGenai(reason) {
+  if (reason === "max_tokens" || reason === "length") return "MAX_TOKENS";
+  if (reason === "content_filter") return "SAFETY";
+  return "STOP";
+}
+function mapAnthropicUsageToGenai(u) {
+  if (!u || typeof u !== "object") return void 0;
+  const baseIn = Number(u.input_tokens || 0);
+  const cacheCreate = Number(u.cache_creation_input_tokens || 0);
+  const cacheRead = Number(u.cache_read_input_tokens || 0);
+  const promptTokenCount = baseIn + cacheCreate + cacheRead;
+  const candidatesTokenCount = Number(u.output_tokens || 0);
+  const out = {
+    promptTokenCount,
+    candidatesTokenCount,
+    totalTokenCount: promptTokenCount + candidatesTokenCount
+  };
+  if (cacheRead > 0) out.cachedContentTokenCount = cacheRead;
+  return out;
+}
+function mapOpenaiUsageToGenai(u) {
+  if (!u || typeof u !== "object") return void 0;
+  const promptTokenCount = Number(u.prompt_tokens || 0);
+  const candidatesTokenCount = Number(u.completion_tokens || 0);
+  const totalTokenCount = Number(u.total_tokens || promptTokenCount + candidatesTokenCount);
+  const out = { promptTokenCount, candidatesTokenCount, totalTokenCount };
+  const cached = Number(u.prompt_tokens_details?.cached_tokens || 0);
+  if (cached > 0) out.cachedContentTokenCount = cached;
+  return out;
+}
+function makeGenaiChunk({ parts = [], finishReason, usageMetadata, modelVersion }) {
+  const candidate = {
+    index: 0,
+    content: { role: "model", parts }
+  };
+  if (finishReason) candidate.finishReason = finishReason;
+  const obj = { candidates: [candidate] };
+  if (usageMetadata) obj.usageMetadata = usageMetadata;
+  if (modelVersion) obj.modelVersion = modelVersion;
+  return obj;
+}
+function writeGenaiStreamHeaders(res, useSse) {
+  if (useSse) {
+    res.writeHead(200, {
+      "content-type": "text/event-stream; charset=utf-8",
+      "cache-control": "no-cache, no-transform",
+      "connection": "keep-alive",
+      "x-accel-buffering": "no"
+    });
+  } else {
+    res.writeHead(200, {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-cache, no-transform"
+    });
+  }
+}
+function anthropicToGenaiResponse(anth, fallbackModel) {
+  const blocks = Array.isArray(anth?.content) ? anth.content : [];
+  const parts = [];
+  for (const b of blocks) {
+    if (!b || typeof b !== "object") continue;
+    if (b.type === "thinking" && b.thinking) {
+      parts.push({ text: String(b.thinking), thought: true });
+    } else if (b.type === "text" && b.text) {
+      parts.push({ text: String(b.text) });
+    } else if (b.type === "tool_use") {
+      parts.push({
+        functionCall: {
+          id: String(b.id || `call_${crypto.randomBytes(8).toString("hex")}`),
+          name: String(b.name || "tool"),
+          args: safeParseJsonObject(b.input)
+        }
+      });
+    }
+  }
+  return makeGenaiChunk({
+    parts,
+    finishReason: mapFinishReasonToGenai(anth?.stop_reason),
+    usageMetadata: mapAnthropicUsageToGenai(anth?.usage),
+    modelVersion: anth?.model || fallbackModel
+  });
+}
+async function pipeAnthropicStreamToGenai(upstreamResp, res, fallbackModel, useSse) {
+  writeGenaiStreamHeaders(res, useSse);
+  const bufferedChunks = [];
+  let modelVersion = fallbackModel;
+  let finalStopReason = null;
+  let finished = false;
+  const usageState = { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+  const blockMap = /* @__PURE__ */ new Map();
+  const emitChunk = (chunk) => {
+    if (res.writableEnded) return;
+    if (useSse) res.write(`data: ${JSON.stringify(chunk)}
+
+`);
+    else bufferedChunks.push(chunk);
+  };
+  const handleEvent = (eventName, dataStr) => {
+    if (!dataStr || dataStr === "[DONE]") return;
+    let ev;
+    try {
+      ev = JSON.parse(dataStr);
+    } catch {
+      return;
+    }
+    const type = ev.type || eventName;
+    if (type === "message_start") {
+      const msg = ev.message || {};
+      if (msg.model) modelVersion = String(msg.model);
+      if (msg.usage) {
+        if (typeof msg.usage.input_tokens === "number") usageState.input_tokens = msg.usage.input_tokens;
+        if (typeof msg.usage.output_tokens === "number") usageState.output_tokens = msg.usage.output_tokens;
+        if (typeof msg.usage.cache_creation_input_tokens === "number") usageState.cache_creation_input_tokens = msg.usage.cache_creation_input_tokens;
+        if (typeof msg.usage.cache_read_input_tokens === "number") usageState.cache_read_input_tokens = msg.usage.cache_read_input_tokens;
+      }
+      return;
+    }
+    if (type === "content_block_start") {
+      const idx = ev.index ?? 0;
+      const cb = ev.content_block || {};
+      if (cb.type === "tool_use") {
+        blockMap.set(idx, {
+          type: "tool_use",
+          id: String(cb.id || `call_${crypto.randomBytes(8).toString("hex")}`),
+          name: String(cb.name || "tool"),
+          initialInput: cb.input,
+          jsonBuf: ""
+        });
+      } else if (cb.type === "text") {
+        blockMap.set(idx, { type: "text" });
+        if (typeof cb.text === "string" && cb.text) {
+          emitChunk(makeGenaiChunk({ parts: [{ text: cb.text }], modelVersion }));
+        }
+      } else if (cb.type === "thinking") {
+        blockMap.set(idx, { type: "thinking" });
+        if (typeof cb.thinking === "string" && cb.thinking) {
+          emitChunk(makeGenaiChunk({ parts: [{ text: cb.thinking, thought: true }], modelVersion }));
+        }
+      }
+      return;
+    }
+    if (type === "content_block_delta") {
+      const idx = ev.index ?? 0;
+      const delta = ev.delta || {};
+      if (delta.type === "text_delta" && typeof delta.text === "string" && delta.text) {
+        emitChunk(makeGenaiChunk({ parts: [{ text: delta.text }], modelVersion }));
+      } else if (delta.type === "thinking_delta" && typeof delta.thinking === "string" && delta.thinking) {
+        emitChunk(makeGenaiChunk({ parts: [{ text: delta.thinking, thought: true }], modelVersion }));
+      } else if (delta.type === "input_json_delta" && typeof delta.partial_json === "string") {
+        const info = blockMap.get(idx);
+        if (info && info.type === "tool_use") info.jsonBuf += delta.partial_json;
+      }
+      return;
+    }
+    if (type === "content_block_stop") {
+      const idx = ev.index ?? 0;
+      const info = blockMap.get(idx);
+      if (info && info.type === "tool_use") {
+        const args = info.jsonBuf ? safeParseJsonObject(info.jsonBuf) : safeParseJsonObject(info.initialInput);
+        emitChunk(makeGenaiChunk({
+          parts: [{ functionCall: { id: info.id, name: info.name, args } }],
+          modelVersion
+        }));
+        blockMap.delete(idx);
+      }
+      return;
+    }
+    if (type === "message_delta") {
+      if (ev.usage) {
+        if (typeof ev.usage.input_tokens === "number" && ev.usage.input_tokens > 0) usageState.input_tokens = ev.usage.input_tokens;
+        if (typeof ev.usage.output_tokens === "number") usageState.output_tokens = ev.usage.output_tokens;
+        if (typeof ev.usage.cache_creation_input_tokens === "number") usageState.cache_creation_input_tokens = ev.usage.cache_creation_input_tokens;
+        if (typeof ev.usage.cache_read_input_tokens === "number") usageState.cache_read_input_tokens = ev.usage.cache_read_input_tokens;
+      }
+      if (ev.delta?.stop_reason) finalStopReason = ev.delta.stop_reason;
+      return;
+    }
+    if (type === "message_stop") {
+      if (!finished) {
+        finished = true;
+        emitChunk(makeGenaiChunk({
+          parts: [],
+          finishReason: mapFinishReasonToGenai(finalStopReason),
+          usageMetadata: mapAnthropicUsageToGenai(usageState),
+          modelVersion
+        }));
+      }
+    }
+  };
+  const reader = upstreamResp.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let currentEvent = "";
+  let dataLines = [];
+  const flushEvent = () => {
+    if (dataLines.length > 0) {
+      handleEvent(currentEvent, dataLines.join("\n"));
+      dataLines = [];
+    }
+    currentEvent = "";
+  };
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nl;
+      while ((nl = buffer.indexOf("\n")) !== -1) {
+        let line = buffer.slice(0, nl);
+        buffer = buffer.slice(nl + 1);
+        if (line.endsWith("\r")) line = line.slice(0, -1);
+        if (line === "") flushEvent();
+        else if (line.startsWith("event:")) currentEvent = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    if (buffer.trim().startsWith("data:")) dataLines.push(buffer.trim().slice(5).trimStart());
+    flushEvent();
+    if (!finished) {
+      finished = true;
+      emitChunk(makeGenaiChunk({
+        parts: [],
+        finishReason: mapFinishReasonToGenai(finalStopReason),
+        usageMetadata: mapAnthropicUsageToGenai(usageState),
+        modelVersion
+      }));
+    }
+  } finally {
+    if (!res.writableEnded) {
+      if (!useSse) res.write(JSON.stringify(bufferedChunks));
+      res.end();
+    }
+  }
+}
+function openaiToGenaiResponse(openaiObj, fallbackModel) {
+  const choice = openaiObj?.choices?.[0] || {};
+  const msg = choice.message || {};
+  const parts = [];
+  const reasoning = msg.reasoning_content || msg.reasoning;
+  if (typeof reasoning === "string" && reasoning) {
+    parts.push({ text: reasoning, thought: true });
+  }
+  if (typeof msg.content === "string" && msg.content) {
+    parts.push({ text: msg.content });
+  }
+  if (Array.isArray(msg.tool_calls)) {
+    for (const tc of msg.tool_calls) {
+      if (!tc || typeof tc !== "object") continue;
+      const fn = tc.function || {};
+      parts.push({
+        functionCall: {
+          id: String(tc.id || `call_${crypto.randomBytes(8).toString("hex")}`),
+          name: String(fn.name || tc.name || "tool"),
+          args: safeParseJsonObject(fn.arguments ?? tc.arguments)
+        }
+      });
+    }
+  }
+  return makeGenaiChunk({
+    parts,
+    finishReason: mapFinishReasonToGenai(choice.finish_reason),
+    usageMetadata: mapOpenaiUsageToGenai(openaiObj?.usage),
+    modelVersion: openaiObj?.model || fallbackModel
+  });
+}
+async function pipeOpenaiStreamToGenai(upstreamResp, res, fallbackModel, useSse) {
+  writeGenaiStreamHeaders(res, useSse);
+  const bufferedChunks = [];
+  let modelVersion = fallbackModel;
+  let finalFinishReason = null;
+  let usageMetadata = void 0;
+  let finished = false;
+  const toolAccum = /* @__PURE__ */ new Map();
+  const emitChunk = (chunk) => {
+    if (res.writableEnded) return;
+    if (useSse) res.write(`data: ${JSON.stringify(chunk)}
+
+`);
+    else bufferedChunks.push(chunk);
+  };
+  const flushToolCalls = () => {
+    if (toolAccum.size === 0) return;
+    const sorted = [...toolAccum.entries()].sort((a, b) => a[0] - b[0]);
+    const parts = sorted.map(([, tc]) => ({
+      functionCall: {
+        id: tc.id || `call_${crypto.randomBytes(8).toString("hex")}`,
+        name: tc.name || "tool",
+        args: safeParseJsonObject(tc.argsBuf)
+      }
+    }));
+    toolAccum.clear();
+    emitChunk(makeGenaiChunk({ parts, modelVersion }));
+  };
+  const handleData = (dataStr) => {
+    if (!dataStr || dataStr === "[DONE]") return;
+    let ev;
+    try {
+      ev = JSON.parse(dataStr);
+    } catch {
+      return;
+    }
+    if (ev.model) modelVersion = String(ev.model);
+    if (ev.usage) usageMetadata = mapOpenaiUsageToGenai(ev.usage);
+    const choice = ev.choices?.[0];
+    if (!choice) return;
+    const delta = choice.delta || {};
+    const reasoning = delta.reasoning_content || delta.reasoning;
+    if (typeof reasoning === "string" && reasoning) {
+      emitChunk(makeGenaiChunk({ parts: [{ text: reasoning, thought: true }], modelVersion }));
+    }
+    if (typeof delta.content === "string" && delta.content) {
+      emitChunk(makeGenaiChunk({ parts: [{ text: delta.content }], modelVersion }));
+    }
+    if (Array.isArray(delta.tool_calls)) {
+      for (const tc of delta.tool_calls) {
+        const idx = typeof tc.index === "number" ? tc.index : 0;
+        let entry = toolAccum.get(idx);
+        if (!entry) {
+          entry = { id: "", name: "", argsBuf: "" };
+          toolAccum.set(idx, entry);
+        }
+        if (tc.id) entry.id = String(tc.id);
+        if (tc.function?.name) entry.name += String(tc.function.name);
+        if (typeof tc.function?.arguments === "string") entry.argsBuf += tc.function.arguments;
+      }
+    }
+    if (choice.finish_reason) {
+      finalFinishReason = choice.finish_reason;
+    }
+  };
+  const reader = upstreamResp.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nl;
+      while ((nl = buffer.indexOf("\n")) !== -1) {
+        let line = buffer.slice(0, nl);
+        buffer = buffer.slice(nl + 1);
+        if (line.endsWith("\r")) line = line.slice(0, -1);
+        if (line.startsWith("data:")) handleData(line.slice(5).trimStart());
+      }
+    }
+    if (buffer.trim().startsWith("data:")) handleData(buffer.trim().slice(5).trimStart());
+    flushToolCalls();
+    if (!finished) {
+      finished = true;
+      emitChunk(makeGenaiChunk({
+        parts: [],
+        finishReason: mapFinishReasonToGenai(finalFinishReason),
+        usageMetadata,
+        modelVersion
+      }));
+    }
+  } finally {
+    if (!res.writableEnded) {
+      if (!useSse) res.write(JSON.stringify(bufferedChunks));
+      res.end();
+    }
+  }
+}
+
+// src/server/ai-gateway/bridge.ts
+var MODELS_TTL_MS = 5 * 60 * 1e3;
+var MAX_BODY_BYTES = 64 * 1024 * 1024;
+function normalizeUpstreamBase(raw) {
+  const s = String(raw || "").trim().replace(/\/+$/, "");
+  if (!s) return "";
+  return s.replace(/\/v1$/i, "");
+}
+function extractApiKey(req, fallbackKey = "") {
+  const auth = req.headers["authorization"];
+  if (typeof auth === "string" && auth.trim()) {
+    const m = auth.trim().match(/^Bearer\s+(.+)$/i);
+    const key = (m ? m[1] : auth).trim();
+    if (key && key !== "sk-bridge") return key;
+  }
+  const xKey = req.headers["x-api-key"] || req.headers["x-goog-api-key"];
+  if (typeof xKey === "string" && xKey.trim() && xKey.trim() !== "sk-bridge") {
+    return xKey.trim();
+  }
+  try {
+    const qKey = new URL(req.url || "/", "http://localhost").searchParams.get("key");
+    if (qKey && qKey.trim() && qKey.trim() !== "sk-bridge") return qKey.trim();
+  } catch {
+  }
+  return String(fallbackKey || "").trim();
+}
+function hashKey(key) {
+  return crypto2.createHash("sha256").update(key || "").digest("hex").slice(0, 16);
+}
+async function readBody(req) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > MAX_BODY_BYTES) {
+      const err = new Error("Request body too large");
+      err.statusCode = 413;
+      throw err;
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+function sendJson(res, status, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(body)
+  });
+  res.end(body);
+}
+function safeParseJsonObject2(raw) {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
+  if (typeof raw === "string" && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+      return { value: parsed };
+    } catch {
+      return { raw };
+    }
+  }
+  return {};
+}
+function normalizeSchema(schema) {
+  if (!schema || typeof schema !== "object" || Array.isArray(schema)) {
+    return { type: "object", properties: {} };
+  }
+  const out = { ...schema };
+  if (!out.type) out.type = "object";
+  if (out.type === "object" && !out.properties) out.properties = {};
+  return out;
+}
+function convertImageUrl(imageUrlObj) {
+  const url = typeof imageUrlObj === "string" ? imageUrlObj : imageUrlObj?.url;
+  if (typeof url !== "string" || !url.trim()) return null;
+  const dataMatch = url.match(/^data:([^;]+);base64,(.+)$/s);
+  if (dataMatch) {
+    let mediaType = dataMatch[1].trim().toLowerCase();
+    if (mediaType === "image/jpg") mediaType = "image/jpeg";
+    return {
+      type: "image",
+      source: {
+        type: "base64",
+        media_type: mediaType,
+        data: dataMatch[2].replace(/\s+/g, "")
+      }
+    };
+  }
+  if (/^https?:\/\//i.test(url)) {
+    return { type: "image", source: { type: "url", url } };
+  }
+  return null;
+}
+function extractTextFromContent(content) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.map((part) => {
+      if (typeof part === "string") return part;
+      if (part && typeof part === "object" && (part.type === "text" || part.type === "input_text")) {
+        return String(part.text ?? "");
+      }
+      return "";
+    }).filter(Boolean).join("\n");
+  }
+  return "";
+}
+function convertContentPartsToBlocks(content) {
+  if (typeof content === "string") {
+    return content ? [{ type: "text", text: content }] : [];
+  }
+  if (!Array.isArray(content)) return [];
+  const blocks = [];
+  for (const part of content) {
+    if (typeof part === "string") {
+      if (part) blocks.push({ type: "text", text: part });
+      continue;
+    }
+    if (!part || typeof part !== "object") continue;
+    if (part.type === "text" || part.type === "input_text") {
+      const t = String(part.text ?? "");
+      if (t) blocks.push({ type: "text", text: t });
+    } else if (part.type === "image_url") {
+      const img = convertImageUrl(part.image_url);
+      if (img) blocks.push(img);
+    } else if (part.type === "image" && part.source) {
+      blocks.push(part);
+    }
+  }
+  return blocks;
+}
+function convertToolResultContent(content) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    const blocks = convertContentPartsToBlocks(content);
+    if (blocks.length > 0) return blocks;
+    return JSON.stringify(content);
+  }
+  if (content === null || content === void 0) return "";
+  return typeof content === "object" ? JSON.stringify(content) : String(content);
+}
+function openaiToAnthropicRequest(body, modelConfig = null) {
+  const systemParts = [];
+  const rawTurns = [];
+  const messages = Array.isArray(body.messages) ? body.messages : [];
+  for (const msg of messages) {
+    if (!msg || typeof msg !== "object") continue;
+    const role = msg.role;
+    if (role === "system" || role === "developer") {
+      const txt = extractTextFromContent(msg.content);
+      if (txt.trim()) systemParts.push(txt);
+      continue;
+    }
+    if (role === "user") {
+      const blocks = convertContentPartsToBlocks(msg.content);
+      if (blocks.length > 0) rawTurns.push({ role: "user", content: blocks });
+      continue;
+    }
+    if (role === "assistant") {
+      const blocks = [...convertContentPartsToBlocks(msg.content)];
+      if (Array.isArray(msg.tool_calls)) {
+        for (const tc of msg.tool_calls) {
+          if (!tc || typeof tc !== "object") continue;
+          const fn = tc.function || {};
+          blocks.push({
+            type: "tool_use",
+            id: String(tc.id || `toolu_${crypto2.randomBytes(10).toString("hex")}`),
+            name: String(fn.name || tc.name || "tool"),
+            input: safeParseJsonObject2(fn.arguments ?? tc.arguments)
+          });
+        }
+      } else if (msg.function_call && typeof msg.function_call === "object") {
+        blocks.push({
+          type: "tool_use",
+          id: `toolu_${crypto2.randomBytes(10).toString("hex")}`,
+          name: String(msg.function_call.name || "function"),
+          input: safeParseJsonObject2(msg.function_call.arguments)
+        });
+      }
+      if (blocks.length > 0) rawTurns.push({ role: "assistant", content: blocks });
+      continue;
+    }
+    if (role === "tool" || role === "function") {
+      const toolUseId = String(msg.tool_call_id || msg.id || `toolu_${crypto2.randomBytes(8).toString("hex")}`);
+      rawTurns.push({
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: toolUseId,
+            content: convertToolResultContent(msg.content)
+          }
+        ]
+      });
+    }
+  }
+  const merged = [];
+  for (const turn of rawTurns) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.role === turn.role) {
+      prev.content.push(...turn.content);
+    } else {
+      merged.push({ role: turn.role, content: [...turn.content] });
+    }
+  }
+  if (merged.length === 0 || merged[0].role !== "user") {
+    merged.unshift({ role: "user", content: [{ type: "text", text: "." }] });
+  }
+  let maxTokens = Number(body.max_completion_tokens ?? body.max_tokens ?? 16384);
+  if (!Number.isFinite(maxTokens) || maxTokens < 1) maxTokens = 16384;
+  maxTokens = Math.trunc(maxTokens);
+  const out = {
+    model: body.model,
+    max_tokens: maxTokens,
+    messages: merged,
+    stream: Boolean(body.stream)
+  };
+  if (systemParts.length > 0) {
+    out.system = systemParts.join("\n\n");
+  }
+  const effortBudgets = { minimal: 1024, low: 2048, medium: 8192, high: 16384, xhigh: 24576, max: 32768 };
+  const configuredEffort = typeof modelConfig?.defaultEffort === "string" ? modelConfig.defaultEffort.trim().toLowerCase() : "";
+  let thinkingEnabled = false;
+  if (configuredEffort === "off" || configuredEffort === "none") {
+    thinkingEnabled = false;
+  } else if (configuredEffort && effortBudgets[configuredEffort] && maxTokens > 1024) {
+    let budget = effortBudgets[configuredEffort];
+    if (budget >= maxTokens) budget = Math.max(1024, Math.floor(maxTokens * 0.6));
+    if (budget < maxTokens && budget >= 1024) {
+      out.thinking = { type: "enabled", budget_tokens: budget };
+      thinkingEnabled = true;
+    }
+  } else if (body.thinking && typeof body.thinking === "object" && body.thinking.type === "enabled") {
+    let budget = Number(body.thinking.budget_tokens || 8192);
+    if (!Number.isFinite(budget) || budget < 1024) budget = 2048;
+    if (budget >= maxTokens) budget = Math.max(1024, Math.floor(maxTokens * 0.6));
+    if (budget < maxTokens && budget >= 1024) {
+      out.thinking = { type: "enabled", budget_tokens: Math.trunc(budget) };
+      thinkingEnabled = true;
+    }
+  } else {
+    const clientEffort = (typeof body.reasoning_effort === "string" && body.reasoning_effort.trim() || typeof body.reasoning?.effort === "string" && body.reasoning.effort.trim() || "").toLowerCase();
+    if (clientEffort && clientEffort !== "none" && clientEffort !== "off" && effortBudgets[clientEffort] && maxTokens > 1024) {
+      let budget = effortBudgets[clientEffort];
+      if (budget >= maxTokens) budget = Math.max(1024, Math.floor(maxTokens * 0.6));
+      if (budget < maxTokens && budget >= 1024) {
+        out.thinking = { type: "enabled", budget_tokens: budget };
+        thinkingEnabled = true;
+      }
+    }
+  }
+  if (!thinkingEnabled) {
+    if (typeof body.temperature === "number" && Number.isFinite(body.temperature)) {
+      out.temperature = Math.max(0, Math.min(1, body.temperature));
+    }
+    if (typeof body.top_p === "number" && Number.isFinite(body.top_p)) {
+      out.top_p = body.top_p;
+    }
+  }
+  if (typeof body.stop === "string" && body.stop) {
+    out.stop_sequences = [body.stop];
+  } else if (Array.isArray(body.stop)) {
+    const stops = body.stop.filter((s) => typeof s === "string" && s.length > 0);
+    if (stops.length > 0) out.stop_sequences = stops;
+  }
+  const toolChoiceNone = body.tool_choice === "none";
+  if (!toolChoiceNone && Array.isArray(body.tools) && body.tools.length > 0) {
+    const tools = [];
+    for (const t of body.tools) {
+      if (!t || typeof t !== "object") continue;
+      if (t.type === "function" && t.function) {
+        tools.push({
+          name: String(t.function.name || "tool"),
+          description: typeof t.function.description === "string" ? t.function.description : "",
+          input_schema: normalizeSchema(t.function.parameters)
+        });
+      } else if (t.name && t.input_schema) {
+        tools.push(t);
+      }
+    }
+    if (tools.length > 0) {
+      out.tools = tools;
+      if (body.tool_choice === "auto") out.tool_choice = { type: "auto" };
+      else if (body.tool_choice === "required") out.tool_choice = { type: "any" };
+      else if (body.tool_choice && typeof body.tool_choice === "object") {
+        const fnName = body.tool_choice.function?.name || body.tool_choice.name;
+        if (fnName) out.tool_choice = { type: "tool", name: String(fnName) };
+      }
+    }
+  }
+  return out;
+}
+function mapStopReason(stopReason, hasToolCalls) {
+  if (stopReason === "tool_use" || hasToolCalls) return "tool_calls";
+  if (stopReason === "max_tokens") return "length";
+  if (stopReason === "end_turn" || stopReason === "stop_sequence") return "stop";
+  return "stop";
+}
+function mapUsage(u) {
+  if (!u || typeof u !== "object") return void 0;
+  const baseIn = Number(u.input_tokens || 0);
+  const cacheCreate = Number(u.cache_creation_input_tokens || 0);
+  const cacheRead = Number(u.cache_read_input_tokens || 0);
+  const promptTokens = baseIn + cacheCreate + cacheRead;
+  const completionTokens = Number(u.output_tokens || 0);
+  const out = {
+    prompt_tokens: promptTokens,
+    completion_tokens: completionTokens,
+    total_tokens: promptTokens + completionTokens
+  };
+  if (cacheRead > 0) out.prompt_tokens_details = { cached_tokens: cacheRead };
+  return out;
+}
+function anthropicToOpenaiResponse(anth, fallbackModel) {
+  const blocks = Array.isArray(anth?.content) ? anth.content : [];
+  let text = "";
+  let reasoning = "";
+  const toolCalls = [];
+  for (const b of blocks) {
+    if (!b || typeof b !== "object") continue;
+    if (b.type === "text") text += String(b.text ?? "");
+    else if (b.type === "thinking") reasoning += String(b.thinking ?? "");
+    else if (b.type === "tool_use") {
+      toolCalls.push({
+        id: String(b.id || `call_${crypto2.randomBytes(8).toString("hex")}`),
+        type: "function",
+        function: {
+          name: String(b.name || "tool"),
+          arguments: JSON.stringify(b.input ?? {})
+        }
+      });
+    }
+  }
+  const message = {
+    role: "assistant",
+    content: text || (toolCalls.length > 0 ? null : "")
+  };
+  if (reasoning) message.reasoning_content = reasoning;
+  if (toolCalls.length > 0) message.tool_calls = toolCalls;
+  const id = typeof anth?.id === "string" && anth.id ? anth.id.replace(/^msg_/, "chatcmpl-") : `chatcmpl-${crypto2.randomBytes(12).toString("hex")}`;
+  const resp = {
+    id,
+    object: "chat.completion",
+    created: Math.floor(Date.now() / 1e3),
+    model: anth?.model || fallbackModel,
+    choices: [{ index: 0, message, finish_reason: mapStopReason(anth?.stop_reason, toolCalls.length > 0) }]
+  };
+  const usage = mapUsage(anth?.usage);
+  if (usage) resp.usage = usage;
+  return resp;
+}
+function convertAnthropicErrorToOpenai(status, rawText) {
+  let message = rawText || `Upstream error (${status})`;
+  let type = "upstream_error";
+  let code = String(status);
+  try {
+    const parsed = JSON.parse(rawText);
+    if (parsed?.error) {
+      message = parsed.error.message || message;
+      type = parsed.error.type || type;
+      code = parsed.error.code || code;
+    }
+  } catch {
+  }
+  return { error: { message, type, code } };
+}
+async function pipeAnthropicStreamToOpenai(upstreamResp, res, fallbackModel, includeUsage) {
+  res.writeHead(200, {
+    "content-type": "text/event-stream; charset=utf-8",
+    "cache-control": "no-cache, no-transform",
+    "connection": "keep-alive",
+    "x-accel-buffering": "no"
+  });
+  let completionId = `chatcmpl-${crypto2.randomBytes(12).toString("hex")}`;
+  let modelName = fallbackModel;
+  const created = Math.floor(Date.now() / 1e3);
+  let sentRole = false;
+  let nextToolCallIndex = 0;
+  let hadToolCalls = false;
+  let finished = false;
+  let finalStopReason = null;
+  const usageState = { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+  const blockMap = /* @__PURE__ */ new Map();
+  const writeChunk = (payload) => {
+    if (res.writableEnded) return;
+    res.write(`data: ${JSON.stringify(payload)}
+
+`);
+  };
+  const emitDelta = (delta, finishReason = null) => {
+    writeChunk({
+      id: completionId,
+      object: "chat.completion.chunk",
+      created,
+      model: modelName,
+      choices: [{ index: 0, delta, finish_reason: finishReason }]
+    });
+  };
+  const ensureRole = () => {
+    if (!sentRole) {
+      sentRole = true;
+      emitDelta({ role: "assistant" }, null);
+    }
+  };
+  const handleEvent = (eventName, dataStr) => {
+    if (!dataStr || dataStr === "[DONE]") return;
+    let ev;
+    try {
+      ev = JSON.parse(dataStr);
+    } catch {
+      return;
+    }
+    const type = ev.type || eventName;
+    if (type === "message_start") {
+      const msg = ev.message || {};
+      if (msg.id) completionId = String(msg.id).replace(/^msg_/, "chatcmpl-");
+      if (msg.model) modelName = String(msg.model);
+      if (msg.usage) {
+        if (typeof msg.usage.input_tokens === "number") usageState.input_tokens = msg.usage.input_tokens;
+        if (typeof msg.usage.output_tokens === "number") usageState.output_tokens = msg.usage.output_tokens;
+        if (typeof msg.usage.cache_creation_input_tokens === "number") usageState.cache_creation_input_tokens = msg.usage.cache_creation_input_tokens;
+        if (typeof msg.usage.cache_read_input_tokens === "number") usageState.cache_read_input_tokens = msg.usage.cache_read_input_tokens;
+      }
+      ensureRole();
+      return;
+    }
+    if (type === "content_block_start") {
+      ensureRole();
+      const idx = ev.index ?? 0;
+      const cb = ev.content_block || {};
+      if (cb.type === "tool_use") {
+        const tcIdx = nextToolCallIndex++;
+        hadToolCalls = true;
+        blockMap.set(idx, { type: "tool_use", tcIdx, initialInput: cb.input, hasJsonDelta: false });
+        emitDelta({
+          tool_calls: [{
+            index: tcIdx,
+            id: String(cb.id || `call_${crypto2.randomBytes(8).toString("hex")}`),
+            type: "function",
+            function: { name: String(cb.name || "tool"), arguments: "" }
+          }]
+        });
+      } else if (cb.type === "text") {
+        blockMap.set(idx, { type: "text" });
+        if (typeof cb.text === "string" && cb.text) emitDelta({ content: cb.text });
+      } else if (cb.type === "thinking") {
+        blockMap.set(idx, { type: "thinking" });
+        if (typeof cb.thinking === "string" && cb.thinking) emitDelta({ reasoning_content: cb.thinking });
+      }
+      return;
+    }
+    if (type === "content_block_delta") {
+      ensureRole();
+      const idx = ev.index ?? 0;
+      const delta = ev.delta || {};
+      if (delta.type === "text_delta" && typeof delta.text === "string" && delta.text) {
+        emitDelta({ content: delta.text });
+      } else if (delta.type === "thinking_delta" && typeof delta.thinking === "string" && delta.thinking) {
+        emitDelta({ reasoning_content: delta.thinking });
+      } else if (delta.type === "input_json_delta") {
+        const info = blockMap.get(idx);
+        const tcIdx = info ? info.tcIdx : Math.max(0, nextToolCallIndex - 1);
+        const part = typeof delta.partial_json === "string" ? delta.partial_json : "";
+        if (part) {
+          if (info) info.hasJsonDelta = true;
+          emitDelta({ tool_calls: [{ index: tcIdx, function: { arguments: part } }] });
+        }
+      }
+      return;
+    }
+    if (type === "content_block_stop") {
+      const idx = ev.index ?? 0;
+      const info = blockMap.get(idx);
+      if (info && info.type === "tool_use" && !info.hasJsonDelta) {
+        emitDelta({ tool_calls: [{ index: info.tcIdx, function: { arguments: JSON.stringify(info.initialInput ?? {}) } }] });
+      }
+      return;
+    }
+    if (type === "message_delta") {
+      if (ev.usage) {
+        if (typeof ev.usage.input_tokens === "number" && ev.usage.input_tokens > 0) usageState.input_tokens = ev.usage.input_tokens;
+        if (typeof ev.usage.output_tokens === "number") usageState.output_tokens = ev.usage.output_tokens;
+        if (typeof ev.usage.cache_creation_input_tokens === "number") usageState.cache_creation_input_tokens = ev.usage.cache_creation_input_tokens;
+        if (typeof ev.usage.cache_read_input_tokens === "number") usageState.cache_read_input_tokens = ev.usage.cache_read_input_tokens;
+      }
+      if (ev.delta?.stop_reason) finalStopReason = ev.delta.stop_reason;
+      return;
+    }
+    if (type === "message_stop") {
+      if (!finished) {
+        finished = true;
+        emitDelta({}, mapStopReason(finalStopReason, hadToolCalls));
+        if (includeUsage) {
+          writeChunk({ id: completionId, object: "chat.completion.chunk", created, model: modelName, choices: [], usage: mapUsage(usageState) });
+        }
+      }
+      return;
+    }
+    if (type === "error") {
+      writeChunk({ error: { message: ev.error?.message || JSON.stringify(ev.error || ev), type: ev.error?.type || "stream_error" } });
+    }
+  };
+  const reader = upstreamResp.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let currentEvent = "";
+  let dataLines = [];
+  const flushEvent = () => {
+    if (dataLines.length > 0) {
+      handleEvent(currentEvent, dataLines.join("\n"));
+      dataLines = [];
+    }
+    currentEvent = "";
+  };
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nl;
+      while ((nl = buffer.indexOf("\n")) !== -1) {
+        let line = buffer.slice(0, nl);
+        buffer = buffer.slice(nl + 1);
+        if (line.endsWith("\r")) line = line.slice(0, -1);
+        if (line === "") flushEvent();
+        else if (line.startsWith("event:")) currentEvent = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    if (buffer.trim().startsWith("data:")) dataLines.push(buffer.trim().slice(5).trimStart());
+    flushEvent();
+    if (!finished) {
+      finished = true;
+      emitDelta({}, mapStopReason(finalStopReason, hadToolCalls));
+      if (includeUsage) {
+        writeChunk({ id: completionId, object: "chat.completion.chunk", created, model: modelName, choices: [], usage: mapUsage(usageState) });
+      }
+    }
+  } finally {
+    if (!res.writableEnded) {
+      res.write("data: [DONE]\n\n");
+      res.end();
+    }
+  }
+}
+function createBridgeManager({ getConfig, onLog = () => {
+}, mode = "sidecar", controlToken = "", onControl = null }) {
+  let server = null;
+  let running = false;
+  let boundHost = "127.0.0.1";
+  let boundPort = 18910;
+  let startedAt = null;
+  let lastError = "";
+  const stats = { total: 0, anthropicBridged: 0, openaiPassthrough: 0, errors: 0 };
+  const modelCache = /* @__PURE__ */ new Map();
+  const forcedAnthropicModels = /* @__PURE__ */ new Set();
+  function getUpstream() {
+    return normalizeUpstreamBase(getConfig().upstreamBase);
+  }
+  function cacheKey(upstream, apiKey) {
+    return `${upstream}|${hashKey(apiKey)}`;
+  }
+  function updateCache(upstream, apiKey, payload) {
+    const rawList = Array.isArray(payload?.data) ? payload.data : [];
+    const endpointsByModel = /* @__PURE__ */ new Map();
+    const list = [];
+    for (const item of rawList) {
+      if (!item || typeof item.id !== "string") continue;
+      const types = Array.isArray(item.supported_endpoint_types) ? item.supported_endpoint_types.map((s) => String(s).toLowerCase()) : [];
+      const set = new Set(types);
+      endpointsByModel.set(item.id, set);
+      const routeMode = forcedAnthropicModels.has(item.id) || set.has("anthropic") && !set.has("openai") ? "anthropic-bridge" : "openai-passthrough";
+      list.push({
+        id: item.id,
+        ownedBy: item.owned_by || "",
+        endpoints: types,
+        routeMode
+      });
+    }
+    modelCache.set(cacheKey(upstream, apiKey), { fetchedAt: Date.now(), list, endpointsByModel });
+    return list;
+  }
+  async function fetchModels(overrideKey, force = false) {
+    const cfg = getConfig();
+    const upstream = getUpstream();
+    if (!upstream) throw new Error("尚未配置上游网关地址");
+    const apiKey = String(overrideKey ?? cfg.apiKey ?? "").trim();
+    const ck = cacheKey(upstream, apiKey);
+    const cached = modelCache.get(ck);
+    if (!force && cached && Date.now() - cached.fetchedAt < MODELS_TTL_MS) {
+      return cached.list;
+    }
+    const resp = await fetch(`${upstream}/v1/models`, {
+      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+      signal: AbortSignal.timeout(12e3)
+    });
+    if (!resp.ok) {
+      const txt = await resp.text();
+      throw new Error(`拉取模型列表失败 (${resp.status}): ${txt.slice(0, 200)}`);
+    }
+    const data = await resp.json();
+    return updateCache(upstream, apiKey, data);
+  }
+  async function getModelEndpoints(upstream, apiKey, modelId) {
+    const ck = cacheKey(upstream, apiKey);
+    let entry = modelCache.get(ck);
+    if (!entry || Date.now() - entry.fetchedAt > MODELS_TTL_MS) {
+      try {
+        await fetchModels(apiKey, true);
+        entry = modelCache.get(ck);
+      } catch (e) {
+        onLog("刷新模型能力缓存失败:", e.message);
+      }
+    }
+    return entry?.endpointsByModel?.get(modelId) || null;
+  }
+  function shouldUseAnthropic(modelId, endpoints) {
+    if (forcedAnthropicModels.has(modelId)) return true;
+    if (!endpoints || endpoints.size === 0) return false;
+    if (endpoints.has("openai")) return false;
+    if (endpoints.has("anthropic")) return true;
+    return false;
+  }
+  async function handleAnthropicBridge(upstream, reqBody, apiKey, res, signal) {
+    stats.anthropicBridged += 1;
+    const modelCfg = getConfig()?.modelConfigs?.[reqBody.model] || null;
+    const anthReq = openaiToAnthropicRequest(reqBody, modelCfg);
+    const includeUsage = reqBody.stream_options?.include_usage !== false;
+    const upstreamResp = await fetch(`${upstream}/v1/messages`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "anthropic-version": "2023-06-01",
+        ...apiKey ? { "x-api-key": apiKey, authorization: `Bearer ${apiKey}` } : {}
+      },
+      body: JSON.stringify(anthReq),
+      signal
+    });
+    if (!upstreamResp.ok) {
+      stats.errors += 1;
+      const errText = await upstreamResp.text();
+      sendJson(res, upstreamResp.status, convertAnthropicErrorToOpenai(upstreamResp.status, errText));
+      return;
+    }
+    const ct = (upstreamResp.headers.get("content-type") || "").toLowerCase();
+    if (anthReq.stream && ct.includes("text/event-stream")) {
+      await pipeAnthropicStreamToOpenai(upstreamResp, res, reqBody.model, includeUsage);
+      return;
+    }
+    const raw = await upstreamResp.json();
+    const openaiObj = anthropicToOpenaiResponse(raw, reqBody.model);
+    if (anthReq.stream) {
+      res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform" });
+      const choice = openaiObj.choices[0];
+      const msg = choice.message;
+      const base = { id: openaiObj.id, object: "chat.completion.chunk", created: openaiObj.created, model: openaiObj.model };
+      const delta = { role: "assistant" };
+      if (msg.reasoning_content) delta.reasoning_content = msg.reasoning_content;
+      if (msg.content) delta.content = msg.content;
+      if (msg.tool_calls) delta.tool_calls = msg.tool_calls.map((tc, index) => ({ index, ...tc }));
+      res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason: null }] })}
+
+`);
+      res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: choice.finish_reason }] })}
+
+`);
+      if (includeUsage && openaiObj.usage) res.write(`data: ${JSON.stringify({ ...base, choices: [], usage: openaiObj.usage })}
+
+`);
+      res.write("data: [DONE]\n\n");
+      res.end();
+      return;
+    }
+    sendJson(res, 200, openaiObj);
+  }
+  async function handlePassthrough(upstream, req, rawBody, res, signal, cacheApiKey = "") {
+    const headers = {};
+    for (const [k, v] of Object.entries(req.headers)) {
+      const lk = k.toLowerCase();
+      if (["host", "connection", "content-length", "accept-encoding", "transfer-encoding"].includes(lk)) continue;
+      if (v !== void 0) headers[k] = v;
+    }
+    const upstreamResp = await fetch(`${upstream}${req.url}`, {
+      method: req.method,
+      headers,
+      body: ["GET", "HEAD"].includes(req.method) ? void 0 : rawBody,
+      signal
+    });
+    const outHeaders = {};
+    upstreamResp.headers.forEach((v, k) => {
+      const lk = k.toLowerCase();
+      if (["content-encoding", "transfer-encoding", "connection", "content-length"].includes(lk)) return;
+      outHeaders[k] = v;
+    });
+    if (cacheApiKey && upstreamResp.ok) {
+      const text = await upstreamResp.text();
+      try {
+        updateCache(upstream, cacheApiKey, JSON.parse(text));
+      } catch {
+      }
+      outHeaders["content-length"] = Buffer.byteLength(text);
+      res.writeHead(upstreamResp.status, outHeaders);
+      res.end(text);
+      return;
+    }
+    res.writeHead(upstreamResp.status, outHeaders);
+    if (!upstreamResp.body) {
+      res.end();
+      return;
+    }
+    const reader = upstreamResp.body.getReader();
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done || res.writableEnded) break;
+        res.write(value);
+      }
+    } finally {
+      if (!res.writableEnded) res.end();
+    }
+  }
+  async function handleChatCompletions(upstream, req, rawBody, res, signal) {
+    stats.total += 1;
+    let reqBody;
+    try {
+      reqBody = JSON.parse(rawBody.toString("utf8"));
+    } catch {
+      stats.errors += 1;
+      sendJson(res, 400, { error: { message: "Invalid JSON request body", type: "invalid_request_error" } });
+      return;
+    }
+    const apiKey = extractApiKey(req, getConfig().apiKey);
+    const modelId = String(reqBody.model || "");
+    const endpoints = modelId ? await getModelEndpoints(upstream, apiKey, modelId) : null;
+    if (shouldUseAnthropic(modelId, endpoints)) {
+      await handleAnthropicBridge(upstream, reqBody, apiKey, res, signal);
+      return;
+    }
+    stats.openaiPassthrough += 1;
+    let forwardBody = rawBody;
+    const modelCfg = getConfig()?.modelConfigs?.[modelId] || null;
+    const configuredEffort = typeof modelCfg?.defaultEffort === "string" ? modelCfg.defaultEffort.trim().toLowerCase() : "";
+    if (configuredEffort) {
+      const patched = { ...reqBody };
+      if (configuredEffort === "off" || configuredEffort === "none") {
+        delete patched.reasoning_effort;
+        delete patched.reasoning;
+        delete patched.thinking;
+      } else if (["minimal", "low", "medium", "high", "xhigh", "max"].includes(configuredEffort)) {
+        patched.reasoning_effort = configuredEffort;
+      }
+      forwardBody = Buffer.from(JSON.stringify(patched), "utf8");
+    }
+    const upstreamResp = await fetch(`${upstream}/v1/chat/completions`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...apiKey ? { authorization: `Bearer ${apiKey}` } : {}
+      },
+      body: forwardBody,
+      signal
+    });
+    if ((upstreamResp.status === 503 || upstreamResp.status === 404) && modelId) {
+      const errText = await upstreamResp.text();
+      if (/No available channel|model_not_found|not supported/i.test(errText)) {
+        onLog(`模型 ${modelId} 不支持 OpenAI 端点，自动切换为 Anthropic 转换`);
+        forcedAnthropicModels.add(modelId);
+        stats.openaiPassthrough = Math.max(0, stats.openaiPassthrough - 1);
+        await handleAnthropicBridge(upstream, reqBody, apiKey, res, signal);
+        return;
+      }
+      stats.errors += 1;
+      res.writeHead(upstreamResp.status, { "content-type": upstreamResp.headers.get("content-type") || "application/json" });
+      res.end(errText);
+      return;
+    }
+    if (!upstreamResp.ok) stats.errors += 1;
+    const outHeaders = {};
+    upstreamResp.headers.forEach((v, k) => {
+      const lk = k.toLowerCase();
+      if (["content-encoding", "transfer-encoding", "connection", "content-length"].includes(lk)) return;
+      outHeaders[k] = v;
+    });
+    res.writeHead(upstreamResp.status, outHeaders);
+    if (!upstreamResp.body) {
+      res.end();
+      return;
+    }
+    const reader = upstreamResp.body.getReader();
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done || res.writableEnded) break;
+        res.write(value);
+      }
+    } finally {
+      if (!res.writableEnded) res.end();
+    }
+  }
+  async function handleGenaiToAnthropic(upstream, openaiBody, modelId, isStream, useSse, apiKey, res, signal) {
+    stats.anthropicBridged += 1;
+    const modelCfg = getConfig()?.modelConfigs?.[modelId] || null;
+    const anthReq = openaiToAnthropicRequest(openaiBody, modelCfg);
+    const upstreamResp = await fetch(`${upstream}/v1/messages`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "anthropic-version": "2023-06-01",
+        ...apiKey ? { "x-api-key": apiKey, authorization: `Bearer ${apiKey}` } : {}
+      },
+      body: JSON.stringify(anthReq),
+      signal
+    });
+    if (!upstreamResp.ok) {
+      stats.errors += 1;
+      const errText = await upstreamResp.text();
+      sendJson(res, upstreamResp.status, convertErrorToGenai(upstreamResp.status, errText));
+      return;
+    }
+    const ct = (upstreamResp.headers.get("content-type") || "").toLowerCase();
+    if (isStream && ct.includes("text/event-stream")) {
+      await pipeAnthropicStreamToGenai(upstreamResp, res, modelId, useSse);
+      return;
+    }
+    const raw = await upstreamResp.json();
+    const genaiObj = anthropicToGenaiResponse(raw, modelId);
+    if (isStream) {
+      if (useSse) {
+        res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform" });
+        res.write(`data: ${JSON.stringify(genaiObj)}
+
+`);
+        res.end();
+      } else {
+        sendJson(res, 200, [genaiObj]);
+      }
+      return;
+    }
+    sendJson(res, 200, genaiObj);
+  }
+  async function handleGenaiGenerateContent(upstream, req, rawBody, modelId, isStream, useSse, res, signal) {
+    stats.total += 1;
+    let genaiBody;
+    try {
+      genaiBody = JSON.parse(rawBody.toString("utf8"));
+    } catch {
+      stats.errors += 1;
+      sendJson(res, 400, convertErrorToGenai(400, "Invalid JSON request body"));
+      return;
+    }
+    const apiKey = extractApiKey(req, getConfig().apiKey);
+    const openaiBody = genaiToOpenaiRequest(modelId, genaiBody, isStream);
+    const endpoints = modelId ? await getModelEndpoints(upstream, apiKey, modelId) : null;
+    if (shouldUseAnthropic(modelId, endpoints)) {
+      await handleGenaiToAnthropic(upstream, openaiBody, modelId, isStream, useSse, apiKey, res, signal);
+      return;
+    }
+    stats.openaiPassthrough += 1;
+    const patched = {
+      ...openaiBody,
+      messages: flattenToolImagesForOpenai(openaiBody.messages || [])
+    };
+    if (isStream) {
+      patched.stream_options = { include_usage: true };
+    }
+    const modelCfg = getConfig()?.modelConfigs?.[modelId] || null;
+    const configuredEffort = typeof modelCfg?.defaultEffort === "string" ? modelCfg.defaultEffort.trim().toLowerCase() : "";
+    if (configuredEffort) {
+      if (configuredEffort === "off" || configuredEffort === "none") {
+        delete patched.reasoning_effort;
+        delete patched.reasoning;
+        delete patched.thinking;
+      } else if (["minimal", "low", "medium", "high", "xhigh", "max"].includes(configuredEffort)) {
+        patched.reasoning_effort = configuredEffort;
+      }
+    }
+    delete patched.thinking;
+    const upstreamResp = await fetch(`${upstream}/v1/chat/completions`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...apiKey ? { authorization: `Bearer ${apiKey}` } : {}
+      },
+      body: JSON.stringify(patched),
+      signal
+    });
+    if ((upstreamResp.status === 503 || upstreamResp.status === 404) && modelId) {
+      const errText = await upstreamResp.text();
+      if (/No available channel|model_not_found|not supported/i.test(errText)) {
+        onLog(`模型 ${modelId} 不支持 OpenAI 端点，自动切换为 Anthropic 转换 (GenAI)`);
+        forcedAnthropicModels.add(modelId);
+        stats.openaiPassthrough = Math.max(0, stats.openaiPassthrough - 1);
+        await handleGenaiToAnthropic(upstream, openaiBody, modelId, isStream, useSse, apiKey, res, signal);
+        return;
+      }
+      stats.errors += 1;
+      sendJson(res, upstreamResp.status, convertErrorToGenai(upstreamResp.status, errText));
+      return;
+    }
+    if (!upstreamResp.ok) {
+      stats.errors += 1;
+      const errText = await upstreamResp.text();
+      sendJson(res, upstreamResp.status, convertErrorToGenai(upstreamResp.status, errText));
+      return;
+    }
+    const ct = (upstreamResp.headers.get("content-type") || "").toLowerCase();
+    if (isStream && ct.includes("text/event-stream")) {
+      await pipeOpenaiStreamToGenai(upstreamResp, res, modelId, useSse);
+      return;
+    }
+    const raw = await upstreamResp.json();
+    const genaiObj = openaiToGenaiResponse(raw, modelId);
+    if (isStream) {
+      if (useSse) {
+        res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform" });
+        res.write(`data: ${JSON.stringify(genaiObj)}
+
+`);
+        res.end();
+      } else {
+        sendJson(res, 200, [genaiObj]);
+      }
+      return;
+    }
+    sendJson(res, 200, genaiObj);
+  }
+  async function handleRequest(req, res) {
+    const controller = new AbortController();
+    res.on("close", () => {
+      if (!res.writableEnded) controller.abort();
+    });
+    try {
+      const urlPath = (req.url || "/").split("?")[0];
+      const upstream = getUpstream();
+      if (req.method === "GET" && urlPath === "/health") {
+        sendJson(res, 200, getStatus());
+        return;
+      }
+      if (req.method === "POST" && controlToken && (urlPath === "/__control/reload" || urlPath === "/__control/stop")) {
+        const tok = String(req.headers["x-agb-control-token"] || "");
+        if (!tok || tok !== controlToken) {
+          sendJson(res, 403, { ok: false, error: "forbidden" });
+          return;
+        }
+        const action = urlPath.endsWith("/stop") ? "stop" : "reload";
+        const result = onControl ? await onControl(action) : { ok: true };
+        sendJson(res, 200, result || { ok: true });
+        return;
+      }
+      if (!upstream) {
+        sendJson(res, 503, { error: { message: "上游网关地址尚未配置，请在「AI 协议转换」插件面板中填写。", type: "bridge_not_configured" } });
+        return;
+      }
+      if (req.method === "GET" && (urlPath === "/v1/models" || urlPath === "/models")) {
+        req.url = "/v1/models";
+        const apiKey = extractApiKey(req, getConfig().apiKey);
+        if (!req.headers["authorization"] && apiKey) req.headers["authorization"] = `Bearer ${apiKey}`;
+        await handlePassthrough(upstream, req, void 0, res, controller.signal, apiKey);
+        return;
+      }
+      const genaiMatch = urlPath.match(/^\/(?:v1\/)?v1(?:beta|alpha)?\/models\/([^/:]+):(streamGenerateContent|generateContent)$/);
+      if (req.method === "POST" && genaiMatch) {
+        const rawBody2 = await readBody(req);
+        const modelId = decodeURIComponent(genaiMatch[1]);
+        const isStream = genaiMatch[2] === "streamGenerateContent";
+        const qs = new URL(req.url || "/", "http://localhost").searchParams;
+        const useSse = isStream && qs.get("alt") === "sse";
+        await handleGenaiGenerateContent(upstream, req, rawBody2, modelId, isStream, useSse, res, controller.signal);
+        return;
+      }
+      if (req.method === "POST" && (urlPath === "/v1/chat/completions" || urlPath === "/chat/completions")) {
+        const rawBody2 = await readBody(req);
+        await handleChatCompletions(upstream, req, rawBody2, res, controller.signal);
+        return;
+      }
+      if (req.method === "POST" && (urlPath === "/v1/responses" || urlPath === "/responses")) {
+        let rawBody2 = await readBody(req);
+        try {
+          const parsed = JSON.parse(rawBody2.toString("utf8"));
+          const modelCfg = parsed?.model ? getConfig()?.modelConfigs?.[String(parsed.model)] : null;
+          const configuredEffort = typeof modelCfg?.defaultEffort === "string" ? modelCfg.defaultEffort.trim().toLowerCase() : "";
+          if (configuredEffort) {
+            if (configuredEffort === "off" || configuredEffort === "none") {
+              delete parsed.reasoning;
+            } else if (["minimal", "low", "medium", "high", "xhigh", "max"].includes(configuredEffort)) {
+              const prevReasoning = parsed.reasoning && typeof parsed.reasoning === "object" ? parsed.reasoning : {};
+              parsed.reasoning = { ...prevReasoning, effort: configuredEffort };
+            }
+            rawBody2 = Buffer.from(JSON.stringify(parsed), "utf8");
+          }
+        } catch {
+        }
+        await handlePassthrough(upstream, req, rawBody2, res, controller.signal);
+        return;
+      }
+      const rawBody = ["GET", "HEAD"].includes(req.method) ? void 0 : await readBody(req);
+      await handlePassthrough(upstream, req, rawBody, res, controller.signal);
+    } catch (err) {
+      if (controller.signal.aborted || err?.name === "AbortError") return;
+      stats.errors += 1;
+      onLog("请求处理异常:", req.method, req.url, err?.message || err);
+      if (!res.headersSent) {
+        sendJson(res, err?.statusCode || 502, { error: { message: `Bridge error: ${err?.message || String(err)}`, type: "bridge_error" } });
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  }
+  async function start() {
+    if (running && server) return getStatus();
+    const cfg = getConfig();
+    const host = cfg.host || "127.0.0.1";
+    const port = Number(cfg.port) || 18910;
+    lastError = "";
+    await new Promise((resolve15, reject) => {
+      const srv = http2.createServer(handleRequest);
+      srv.once("error", (err) => {
+        lastError = err.code === "EADDRINUSE" ? `端口 ${port} 已被占用，请在配置中更换端口或停止占用进程` : err.message || String(err);
+        running = false;
+        server = null;
+        reject(new Error(lastError));
+      });
+      srv.listen(port, host, () => {
+        server = srv;
+        running = true;
+        boundHost = host;
+        boundPort = port;
+        startedAt = Date.now();
+        lastError = "";
+        onLog(`协议转换服务已启动: http://${host}:${port} -> ${getUpstream() || "(未配置)"}`);
+        resolve15();
+      });
+    });
+    return getStatus();
+  }
+  async function stop() {
+    if (!server) {
+      running = false;
+      return;
+    }
+    const srv = server;
+    server = null;
+    running = false;
+    await new Promise((resolve15) => srv.close(() => resolve15()));
+    onLog("协议转换服务已停止");
+  }
+  async function restart() {
+    await stop();
+    modelCache.clear();
+    forcedAnthropicModels.clear();
+    return await start();
+  }
+  async function testModel(modelId, overrideKey, externalTarget = null) {
+    const targetHost = externalTarget?.host || boundHost;
+    const targetPort = externalTarget?.port || boundPort;
+    if (!running && !externalTarget) throw new Error("本地桥接服务未运行，请先启动服务");
+    const cfg = getConfig();
+    const apiKey = String(overrideKey ?? cfg.apiKey ?? "").trim();
+    const upstream = getUpstream();
+    const endpoints = await getModelEndpoints(upstream, apiKey, modelId);
+    const routeMode = shouldUseAnthropic(modelId, endpoints) ? "anthropic-bridge" : "openai-passthrough";
+    const t0 = Date.now();
+    try {
+      const resp = await fetch(`http://${targetHost}:${targetPort}/v1/chat/completions`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...apiKey ? { authorization: `Bearer ${apiKey}` } : {}
+        },
+        body: JSON.stringify({
+          model: modelId,
+          messages: [{ role: "user", content: "Reply OK" }],
+          max_tokens: 32,
+          stream: false
+        }),
+        signal: AbortSignal.timeout(25e3)
+      });
+      const latencyMs = Date.now() - t0;
+      const text = await resp.text();
+      if (!resp.ok) {
+        let msg = text.slice(0, 260);
+        try {
+          const parsed = JSON.parse(text);
+          if (parsed?.error?.message) msg = String(parsed.error.message).slice(0, 260);
+        } catch {
+        }
+        let errorKind = "other";
+        if (resp.status === 422 || /budget|quota|limit|429/i.test(msg)) errorKind = "quota";
+        else if (resp.status === 401 || resp.status === 403) errorKind = "auth";
+        else if (resp.status === 503 || /no available channel/i.test(msg)) errorKind = "channel";
+        return { ok: false, modelId, status: resp.status, latencyMs, routeMode, error: msg, errorKind };
+      }
+      const data = JSON.parse(text);
+      const msgObj = data?.choices?.[0]?.message || {};
+      const preview = String(msgObj.content || msgObj.reasoning_content || "OK").trim().slice(0, 80);
+      return { ok: true, modelId, status: resp.status, latencyMs, routeMode, preview };
+    } catch (err) {
+      const latencyMs = Date.now() - t0;
+      const isTimeout = err?.name === "TimeoutError" || err?.name === "AbortError";
+      return {
+        ok: false,
+        modelId,
+        status: 0,
+        latencyMs,
+        routeMode,
+        error: isTimeout ? "请求超时 (25s)" : err?.message || String(err),
+        errorKind: isTimeout ? "timeout" : "other"
+      };
+    }
+  }
+  function getStatus() {
+    let cachedModels = 0;
+    for (const v of modelCache.values()) cachedModels = Math.max(cachedModels, v.list.length);
+    return {
+      service: "ai-gateway-bridge",
+      mode,
+      pid: process.pid,
+      running,
+      host: boundHost,
+      port: boundPort,
+      listenUrl: `http://${boundHost}:${boundPort}/v1`,
+      upstream: getUpstream(),
+      startedAt,
+      lastError,
+      cachedModels,
+      forcedAnthropic: [...forcedAnthropicModels],
+      stats: { ...stats }
+    };
+  }
+  return { start, stop, restart, getStatus, fetchModels, testModel, clearCache: () => {
+    modelCache.clear();
+    forcedAnthropicModels.clear();
+  } };
+}
+
+// src/server/ai-gateway/ccswitch.ts
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import crypto3 from "node:crypto";
+import { execFile as execFile8, spawn as spawn6 } from "node:child_process";
+import { promisify } from "node:util";
+var execFileAsync = promisify(execFile8);
+function getCcSwitchDbPath() {
+  return path.join(os.homedir(), ".cc-switch", "cc-switch.db");
+}
+function getBackupDir() {
+  return path.join(os.homedir(), ".cc-switch", "backups");
+}
+async function tryLoadNodeSqlite() {
+  try {
+    const mod = await import("node:sqlite");
+    if (mod?.DatabaseSync) return mod.DatabaseSync;
+  } catch {
+  }
+  return null;
+}
+async function runPythonSqlite(script, payload) {
+  const candidates = process.platform === "win32" ? ["python", "python3", "py"] : ["python3", "python"];
+  const payloadJson = JSON.stringify(payload);
+  let lastErr = null;
+  for (const bin of candidates) {
+    try {
+      const args = bin === "py" ? ["-3", "-c", script] : ["-c", script];
+      const stdout = await new Promise((resolve15, reject) => {
+        const child = spawn6(bin, args, {
+          env: {
+            ...process.env,
+            PYTHONUTF8: "1",
+            PYTHONIOENCODING: "utf-8"
+          },
+          windowsHide: true,
+          stdio: ["pipe", "pipe", "pipe"]
+        });
+        let out = "";
+        let err = "";
+        const timer = setTimeout(() => {
+          try {
+            child.kill();
+          } catch {
+          }
+          reject(new Error("python sqlite 执行超时"));
+        }, 15e3);
+        child.stdout.setEncoding("utf8");
+        child.stderr.setEncoding("utf8");
+        child.stdout.on("data", (chunk) => {
+          out += chunk;
+        });
+        child.stderr.on("data", (chunk) => {
+          err += chunk;
+        });
+        child.on("error", (e) => {
+          clearTimeout(timer);
+          reject(e);
+        });
+        child.on("close", (code) => {
+          clearTimeout(timer);
+          if (code === 0) resolve15(out);
+          else reject(new Error(err.trim() || `exit code ${code}`));
+        });
+        child.stdin.on("error", () => {
+        });
+        child.stdin.end(payloadJson, "utf8");
+      });
+      return JSON.parse(stdout.trim());
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw new Error(`无法读写 CC Switch 数据库（当前运行环境无 node:sqlite 且未找到 python3）: ${lastErr?.message || ""}`);
+}
+function backupDb(dbPath) {
+  const dir = getBackupDir();
+  fs.mkdirSync(dir, { recursive: true });
+  const now = /* @__PURE__ */ new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  const bakPath = path.join(dir, `cc-switch.db.before-agb-${stamp}.bak`);
+  fs.copyFileSync(dbPath, bakPath);
+  try {
+    const files = fs.readdirSync(dir).filter((f) => f.startsWith("cc-switch.db.before-agb-") && f.endsWith(".bak")).sort();
+    while (files.length > 10) {
+      const oldest = files.shift();
+      if (oldest) fs.unlinkSync(path.join(dir, oldest));
+    }
+  } catch {
+  }
+  return bakPath;
+}
+function maskKey(k) {
+  if (!k || k.length <= 10) return k ? "****" : "";
+  return `${k.slice(0, 6)}...${k.slice(-4)}`;
+}
+function extractUpstreamAndKey(appType, cfg) {
+  if (!cfg || typeof cfg !== "object") return null;
+  if (appType === "agy") {
+    const url = cfg.env?.GOOGLE_GEMINI_BASE_URL || "";
+    const key = cfg.env?.GEMINI_API_KEY || "";
+    return { url, key };
+  }
+  if (appType === "claude" || appType === "claude-desktop") {
+    const url = cfg.env?.ANTHROPIC_BASE_URL || "";
+    const key = cfg.env?.ANTHROPIC_AUTH_TOKEN || cfg.env?.ANTHROPIC_API_KEY || "";
+    return { url, key };
+  }
+  if (appType === "codex") {
+    const key = cfg.auth?.OPENAI_API_KEY || "";
+    const rawToml = String(cfg.config || "");
+    const m = rawToml.match(/base_url\s*=\s*"([^"]+)"/);
+    const url = m ? m[1] : "";
+    return { url, key };
+  }
+  return null;
+}
+var ALLOWED_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+function normalizeEffortVariants(list) {
+  if (!Array.isArray(list)) return null;
+  const set = new Set(list.map((s) => String(s || "").trim().toLowerCase()).filter((s) => ALLOWED_EFFORTS.includes(s)));
+  return ALLOWED_EFFORTS.filter((e) => set.has(e));
+}
+function defaultModelOption(modelId, codexCatalogMap = /* @__PURE__ */ new Map()) {
+  const id = String(modelId || "");
+  const low = id.toLowerCase();
+  const fromCodex = codexCatalogMap.get(id);
+  const isDeepseekV4 = /deepseek[-_]?v?4/i.test(low);
+  let maxTokens = fromCodex?.contextWindow || 2e5;
+  if (!fromCodex?.contextWindow) {
+    if (/qwen(3\.7|3\.8|4)|glm-5|gemini[-_]?(2\.5|3|4)|claude.*1m/i.test(low) || isDeepseekV4) {
+      maxTokens = 1e6;
+    } else if (/gpt-6|gpt-5/i.test(low)) {
+      maxTokens = 272e3;
+    } else if (/kimi/i.test(low)) {
+      maxTokens = 262144;
+    } else if (/deepseek/i.test(low)) {
+      maxTokens = 128e3;
+    }
+  }
+  maxTokens = Math.max(16384, Math.trunc(maxTokens));
+  let maxOutputTokens = 65536;
+  if (/gpt-6|gpt-5/i.test(low) && maxTokens >= 5e5) maxOutputTokens = 128e3;
+  else if (/deepseek/i.test(low) && !isDeepseekV4) maxOutputTokens = 32768;
+  maxOutputTokens = Math.max(4096, Math.min(maxOutputTokens, Math.floor(maxTokens / 2)));
+  const isMultimodalDeepseek = /deepseek[-_]?v?4(?:\.\d+)?[-_]?flash|deepseek[-_]?flash|deepseek.*vision/i.test(low);
+  const isMultimodalGlm = /(?:^|[-_/])glm[-_]?5(?:\.\d+)?[-_]?flash|(?:^|[-_/])glm[\d.]*v\b/i.test(low);
+  const supportsImages = fromCodex?.inputModalities ? fromCodex.inputModalities.includes("image") : !(/deepseek/i.test(low) && !isMultimodalDeepseek || /(?:^|[-_/])glm/i.test(low) && !isMultimodalGlm);
+  const opt = { maxTokens, maxOutputTokens, supportsImages };
+  if (Array.isArray(fromCodex?.reasoningLevels) && fromCodex.reasoningLevels.length > 0) {
+    const levels = normalizeEffortVariants(fromCodex.reasoningLevels);
+    if (levels && levels.length > 0) {
+      opt.effortVariants = levels;
+      opt.defaultEffort = levels.includes("medium") ? "medium" : levels[Math.floor(levels.length / 2)];
+    }
+  } else if (/gpt-6|gpt-5|qwen|glm|kimi|deepseek|claude|gemini|reason|think|r1|o1|o3|o4/i.test(low)) {
+    opt.effortVariants = [...ALLOWED_EFFORTS];
+    opt.defaultEffort = "medium";
+  }
+  return opt;
+}
+async function queryAllProviders(dbPath) {
+  const DatabaseSync = await tryLoadNodeSqlite();
+  if (DatabaseSync) {
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      return db.prepare("SELECT id, app_type, name, is_current, settings_config FROM providers").all();
+    } finally {
+      db.close();
+    }
+  }
+  const py = `
+import sys, json, sqlite3
+p = json.loads(sys.stdin.read())
+conn = sqlite3.connect(p['dbPath'])
+cur = conn.cursor()
+cur.execute("SELECT id, app_type, name, is_current, settings_config FROM providers")
+rows = [{"id": r[0], "app_type": r[1], "name": r[2], "is_current": r[3], "settings_config": r[4]} for r in cur.fetchall()]
+print(json.dumps(rows))
+`;
+  return await runPythonSqlite(py, { dbPath });
+}
+function normalizeBridgeBase(raw) {
+  return String(raw || "").trim().replace(/\/+$/, "").replace(/\/v1$/i, "");
+}
+function getGeminiConfigPath() {
+  return path.join(os.homedir(), ".gemini", "config", "config.json");
+}
+function syncActiveGeminiConfig({ listenUrl, apiKey, modelIds, defaultModel, modelOptions }) {
+  const cfgPath = getGeminiConfigPath();
+  if (!fs.existsSync(cfgPath)) return false;
+  try {
+    const raw = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+    const gw = raw?.gateway;
+    if (!gw || !gw.enabled) return false;
+    const targetBase = normalizeBridgeBase(listenUrl);
+    const curBase = normalizeBridgeBase(gw.url);
+    if (!targetBase || curBase !== targetBase) return false;
+    raw.gateway = {
+      ...gw,
+      url: targetBase,
+      apiKey: apiKey || gw.apiKey || "",
+      wireProtocol: "genai"
+    };
+    raw.models = {
+      defaultModelId: defaultModel,
+      list: modelIds.map((id) => {
+        const opt = modelOptions?.[id] || {};
+        const entry = {
+          modelId: id,
+          maxTokens: Number(opt.maxTokens) || 2e5,
+          maxOutputTokens: Number(opt.maxOutputTokens) || 65536
+        };
+        if (opt.supportsImages === true) entry.supportsImages = true;
+        return entry;
+      })
+    };
+    fs.writeFileSync(cfgPath, JSON.stringify(raw, null, 2), "utf8");
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function inspectCcSwitch(listenUrl, upstreamBase) {
+  const dbPath = getCcSwitchDbPath();
+  if (!fs.existsSync(dbPath)) {
+    return { installed: false, dbPath, agyProviders: [], importCandidates: [], activeAgy: null };
+  }
+  const rows = await queryAllProviders(dbPath);
+  const agyProviders = [];
+  const importCandidates = [];
+  let activeAgy = null;
+  const normUpstream = normalizeUpstreamBase(upstreamBase);
+  for (const r of rows) {
+    let cfg = null;
+    try {
+      cfg = JSON.parse(r.settings_config || "{}");
+    } catch {
+    }
+    if (!cfg) continue;
+    if (r.app_type === "agy") {
+      const url = cfg.env?.GOOGLE_GEMINI_BASE_URL || "";
+      const gw = cfg.gateway || {};
+      const info = {
+        id: r.id,
+        name: r.name,
+        isCurrent: Boolean(r.is_current),
+        baseUrl: url,
+        wireProtocol: gw.wireProtocol || "",
+        defaultModel: gw.defaultModel || cfg.env?.GEMINI_MODEL || "",
+        modelCount: Array.isArray(gw.models) ? gw.models.length : 0,
+        isBridged: Boolean(url && listenUrl && normalizeBridgeBase(url) === normalizeBridgeBase(listenUrl)),
+        hasKey: Boolean(cfg.env?.GEMINI_API_KEY),
+        keyMask: maskKey(cfg.env?.GEMINI_API_KEY || ""),
+        modelOptions: gw.modelOptions && typeof gw.modelOptions === "object" ? gw.modelOptions : {}
+      };
+      agyProviders.push(info);
+      if (info.isCurrent) activeAgy = info;
+    }
+    const extracted = extractUpstreamAndKey(r.app_type, cfg);
+    if (extracted && extracted.url && extracted.key) {
+      const cleanUrl = normalizeUpstreamBase(extracted.url);
+      if (cleanUrl && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(cleanUrl)) {
+        importCandidates.push({
+          id: r.id,
+          appType: r.app_type,
+          name: r.name,
+          upstreamBase: cleanUrl,
+          keyMask: maskKey(extracted.key),
+          matchesCurrentUpstream: Boolean(normUpstream && cleanUrl === normUpstream)
+        });
+      }
+    }
+  }
+  return { installed: true, dbPath, agyProviders, importCandidates, activeAgy };
+}
+async function readCredentialsFromCcSwitch(providerId, appType) {
+  const dbPath = getCcSwitchDbPath();
+  if (!fs.existsSync(dbPath)) throw new Error("本机未检测到 CC Switch 数据库");
+  const rows = await queryAllProviders(dbPath);
+  for (const r of rows) {
+    if (r.id === providerId && (!appType || r.app_type === appType)) {
+      const cfg = JSON.parse(r.settings_config || "{}");
+      const extracted = extractUpstreamAndKey(r.app_type, cfg);
+      if (!extracted?.url || !extracted?.key) throw new Error("所选渠道未包含完整的地址或 API Key");
+      return {
+        name: r.name,
+        appType: r.app_type,
+        upstreamBase: normalizeUpstreamBase(extracted.url),
+        apiKey: extracted.key
+      };
+    }
+  }
+  throw new Error("未在 CC Switch 中找到对应渠道");
+}
+async function syncToCcSwitchAgy({ targetProviderId, providerName, listenUrl, apiKey, models, defaultModel, modelConfigs = {} }) {
+  const dbPath = getCcSwitchDbPath();
+  if (!fs.existsSync(dbPath)) throw new Error("本机未检测到 CC Switch（~/.cc-switch/cc-switch.db 不存在）");
+  if (!apiKey) throw new Error("请先填写或导入 API Key 后再同步到 CC Switch");
+  if (!Array.isArray(models) || models.length === 0) throw new Error("模型列表为空，请先测试连接并拉取模型");
+  const rawModelIds = [...new Set(models.map((m) => typeof m === "string" ? m : m.id).filter(Boolean))];
+  const cleanDefault = String(defaultModel || "").split("@")[0];
+  const chosenDefault = rawModelIds.includes(cleanDefault) ? cleanDefault : rawModelIds[0];
+  const modelIds = [chosenDefault, ...rawModelIds.filter((id) => id !== chosenDefault)];
+  const rows = await queryAllProviders(dbPath);
+  const codexCatalogMap = /* @__PURE__ */ new Map();
+  for (const r of rows) {
+    if (r.app_type === "codex") {
+      try {
+        const c = JSON.parse(r.settings_config || "{}");
+        for (const item of c?.modelCatalog?.models || []) {
+          if (item?.model) codexCatalogMap.set(item.model, item);
+        }
+      } catch {
+      }
+    }
+  }
+  const existingRow = targetProviderId ? rows.find((r) => r.app_type === "agy" && r.id === targetProviderId) : null;
+  const existingCfg = existingRow ? (() => {
+    try {
+      return JSON.parse(existingRow.settings_config || "{}");
+    } catch {
+      return {};
+    }
+  })() : {};
+  const prevModelOpts = existingCfg?.gateway?.modelOptions || {};
+  const modelOptions = {};
+  for (const id of modelIds) {
+    const base = defaultModelOption(id, codexCatalogMap);
+    const prev = prevModelOpts[id];
+    let merged = prev && typeof prev === "object" && prev.maxTokens >= 2 * prev.maxOutputTokens ? { ...base, ...prev } : { ...base };
+    if (prev && /deepseek[-_]?v?4/i.test(id) && prev.maxTokens === 128e3 && base.maxTokens > 128e3) {
+      merged.maxTokens = base.maxTokens;
+      if (prev.maxOutputTokens === 32768) merged.maxOutputTokens = base.maxOutputTokens;
+    }
+    if (prev && /gpt-6|gpt-5/i.test(id) && prev.maxOutputTokens === 128e3 && merged.maxTokens <= 3e5) {
+      merged.maxOutputTokens = base.maxOutputTokens;
+    }
+    const userCfg = modelConfigs && typeof modelConfigs === "object" ? modelConfigs[id] : null;
+    if (userCfg && typeof userCfg === "object") {
+      if (Number.isFinite(Number(userCfg.maxTokens)) && Number(userCfg.maxTokens) >= 16384) {
+        merged.maxTokens = Math.trunc(Number(userCfg.maxTokens));
+      }
+      if (Number.isFinite(Number(userCfg.maxOutputTokens)) && Number(userCfg.maxOutputTokens) >= 1024) {
+        merged.maxOutputTokens = Math.trunc(Number(userCfg.maxOutputTokens));
+      }
+      if (typeof userCfg.supportsImages === "boolean") {
+        merged.supportsImages = userCfg.supportsImages;
+      }
+      if (Array.isArray(userCfg.effortVariants)) {
+        const cleaned = normalizeEffortVariants(userCfg.effortVariants);
+        if (cleaned && cleaned.length > 0) merged.effortVariants = cleaned;
+        else {
+          delete merged.effortVariants;
+          delete merged.defaultEffort;
+        }
+      }
+      if (typeof userCfg.defaultEffort === "string") {
+        const eff = userCfg.defaultEffort.trim().toLowerCase();
+        if (eff && ALLOWED_EFFORTS.includes(eff)) merged.defaultEffort = eff;
+      }
+    }
+    if (Array.isArray(merged.effortVariants) && merged.effortVariants.length > 0) {
+      if (!merged.defaultEffort || !merged.effortVariants.includes(merged.defaultEffort)) {
+        merged.defaultEffort = merged.effortVariants.includes("medium") ? "medium" : merged.effortVariants[Math.floor(merged.effortVariants.length / 2)];
+      }
+    } else {
+      delete merged.defaultEffort;
+    }
+    merged.maxTokens = Math.max(16384, Math.trunc(Number(merged.maxTokens) || 2e5));
+    merged.maxOutputTokens = Math.max(1024, Math.min(Math.trunc(Number(merged.maxOutputTokens) || 65536), Math.floor(merged.maxTokens / 2)));
+    modelOptions[id] = merged;
+  }
+  const bridgeBaseUrl = normalizeBridgeBase(listenUrl);
+  const nextCfg = {
+    ...existingCfg,
+    env: {
+      ...existingCfg.env || {},
+      GOOGLE_GEMINI_BASE_URL: bridgeBaseUrl,
+      GEMINI_API_KEY: apiKey,
+      GEMINI_MODEL: chosenDefault
+    },
+    config: {
+      ...existingCfg.config || {},
+      model: { name: chosenDefault }
+    },
+    gateway: {
+      ...existingCfg.gateway || {},
+      wireProtocol: "genai",
+      models: modelIds,
+      defaultModel: chosenDefault,
+      modelOptions
+    }
+  };
+  const backupPath = backupDb(dbPath);
+  const finalName = String(providerName || existingRow?.name || "AI 协议转换").trim();
+  const finalId = existingRow ? existingRow.id : `agb-${crypto3.randomBytes(6).toString("hex")}`;
+  const serialized = JSON.stringify(nextCfg);
+  const DatabaseSync = await tryLoadNodeSqlite();
+  if (DatabaseSync) {
+    const db = new DatabaseSync(dbPath);
+    try {
+      if (existingRow) {
+        db.prepare("UPDATE providers SET name=?, settings_config=? WHERE id=? AND app_type=?").run(finalName, serialized, finalId, "agy");
+      } else {
+        const maxSortRow = db.prepare("SELECT COALESCE(MAX(sort_index), 0) AS m FROM providers WHERE app_type='agy'").get();
+        const sortIndex = Number(maxSortRow?.m || 0) + 1;
+        db.prepare(`
+          INSERT INTO providers (id, app_type, name, settings_config, website_url, category, created_at, sort_index, notes, icon, icon_color, meta, is_current, in_failover_queue)
+          VALUES (?, 'agy', ?, ?, '', 'custom', ?, ?, '由 AI 协议转换插件自动同步', '', '', '{}', 0, 0)
+        `).run(finalId, finalName, serialized, Date.now(), sortIndex);
+      }
+      const integrity = db.prepare("PRAGMA integrity_check").get();
+      if (integrity?.integrity_check !== "ok") throw new Error("SQLite 完整性校验失败");
+    } finally {
+      db.close();
+    }
+  } else {
+    const py = `
+import sys, json, sqlite3, time
+p = json.loads(sys.stdin.read())
+conn = sqlite3.connect(p['dbPath'])
+cur = conn.cursor()
+if p['isUpdate']:
+    cur.execute("UPDATE providers SET name=?, settings_config=? WHERE id=? AND app_type='agy'", (p['name'], p['cfg'], p['id']))
+else:
+    cur.execute("SELECT COALESCE(MAX(sort_index), 0) FROM providers WHERE app_type='agy'")
+    sort_idx = (cur.fetchone()[0] or 0) + 1
+    cur.execute("""
+      INSERT INTO providers (id, app_type, name, settings_config, website_url, category, created_at, sort_index, notes, icon, icon_color, meta, is_current, in_failover_queue)
+      VALUES (?, 'agy', ?, ?, '', 'custom', ?, ?, '由 AI 协议转换插件自动同步', '', '', '{}', 0, 0)
+    """, (p['id'], p['name'], p['cfg'], int(time.time()*1000), sort_idx))
+conn.commit()
+cur.execute("PRAGMA integrity_check")
+assert cur.fetchone()[0] == 'ok'
+print(json.dumps({"ok": True}))
+`;
+    await runPythonSqlite(py, { dbPath, isUpdate: Boolean(existingRow), id: finalId, name: finalName, cfg: serialized });
+  }
+  const geminiConfigSynced = syncActiveGeminiConfig({
+    listenUrl: bridgeBaseUrl,
+    apiKey,
+    modelIds,
+    defaultModel: chosenDefault,
+    modelOptions
+  });
+  return {
+    ok: true,
+    id: finalId,
+    name: finalName,
+    updated: Boolean(existingRow),
+    defaultModel: chosenDefault,
+    modelCount: modelIds.length,
+    listenUrl: bridgeBaseUrl,
+    wireProtocol: "genai",
+    geminiConfigSynced,
+    backupPath
+  };
+}
+
+// src/server/ai-gateway/context_unlock.ts
+import fs3 from "node:fs";
+import os3 from "node:os";
+import path3 from "node:path";
+import crypto4 from "node:crypto";
+import { execFileSync as execFileSync3 } from "node:child_process";
+
+// src/server/ai-gateway/macos-binary-utils.ts
+import fs2 from "node:fs";
+import os2 from "node:os";
+import path2 from "node:path";
+import { execFile as execFile9, execFileSync as execFileSync2, spawnSync as spawnSync2 } from "node:child_process";
+var MH_MAGIC_64 = 4277009103;
+var FAT_MAGIC = 3405691582;
+var FAT_CIGAM = 3199925962;
+var LC_SEGMENT_64 = 25;
+var LC_UUID = 27;
+var CPU_TYPE_ARM64 = 16777228;
+var CPU_TYPE_X86_64 = 16777223;
+function isMachO64Buffer(buf) {
+  return Buffer.isBuffer(buf) && buf.length >= 64 && buf.readUInt32LE(0) === MH_MAGIC_64;
+}
+function parseMachO64(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 64) return null;
+  const magic = buf.readUInt32LE(0);
+  if (magic === FAT_MAGIC || magic === FAT_CIGAM) return null;
+  if (magic !== MH_MAGIC_64) return null;
+  const cputype = buf.readUInt32LE(4);
+  const arch = cputype === CPU_TYPE_ARM64 ? "arm64" : cputype === CPU_TYPE_X86_64 ? "x86-64" : null;
+  const ncmds = buf.readUInt32LE(16);
+  const sizeofcmds = buf.readUInt32LE(20);
+  if (ncmds > 4096 || 32 + sizeofcmds > buf.length) return null;
+  const cmdsEnd = 32 + sizeofcmds;
+  const segments = [];
+  const sections = [];
+  let uuid = null;
+  let hasLinkedit = false;
+  let textSize = 0;
+  let off = 32;
+  for (let c = 0; c < ncmds; c++) {
+    if (off + 8 > cmdsEnd) return null;
+    const cmd = buf.readUInt32LE(off);
+    const cmdsize = buf.readUInt32LE(off + 4);
+    if (cmdsize < 8 || cmdsize % 4 !== 0 || off + cmdsize > cmdsEnd) return null;
+    if (cmd === LC_UUID) {
+      if (cmdsize < 24) return null;
+      uuid = buf.subarray(off + 8, off + 24).toString("hex");
+    } else if (cmd === LC_SEGMENT_64) {
+      if (cmdsize < 72) return null;
+      const segname = buf.subarray(off + 8, off + 24).toString("ascii").replace(/\0.*$/, "");
+      const vmaddr = buf.readBigUInt64LE(off + 24);
+      const vmsize = buf.readBigUInt64LE(off + 32);
+      const rawFileoff = buf.readBigUInt64LE(off + 40);
+      const rawFilesize = buf.readBigUInt64LE(off + 48);
+      const nsects = buf.readUInt32LE(off + 64);
+      if (rawFileoff > BigInt(buf.length) || rawFilesize > BigInt(buf.length) || rawFileoff + rawFilesize > BigInt(buf.length)) {
+        return null;
+      }
+      const fileoff = Number(rawFileoff);
+      const filesize = Number(rawFilesize);
+      if (nsects > 4096 || 72 + nsects * 80 > cmdsize) {
+        return null;
+      }
+      if (segname === "__LINKEDIT") hasLinkedit = true;
+      if (segname === "__TEXT") textSize = filesize;
+      segments.push({ segname, vmaddr, vmsize, fileoff, filesize });
+      let sectOff = off + 72;
+      for (let s = 0; s < nsects; s++) {
+        if (sectOff + 80 > off + cmdsize) return null;
+        const sectname = buf.subarray(sectOff, sectOff + 16).toString("ascii").replace(/\0.*$/, "");
+        const sectSeg = buf.subarray(sectOff + 16, sectOff + 32).toString("ascii").replace(/\0.*$/, "");
+        const addr = buf.readBigUInt64LE(sectOff + 32);
+        const rawSize = buf.readBigUInt64LE(sectOff + 40);
+        const offset = buf.readUInt32LE(sectOff + 48);
+        const flags = buf.readUInt32LE(sectOff + 64);
+        const sectType = flags & 255;
+        const isZerofill = sectType === 1 || sectType === 12;
+        if (!isZerofill && offset > 0 && rawSize > 0n) {
+          if (BigInt(offset) + rawSize > BigInt(buf.length)) {
+            return null;
+          }
+        }
+        const size = Number(rawSize);
+        sections.push({ segname: sectSeg, sectname, addr, size, offset });
+        sectOff += 80;
+      }
+    }
+    off += cmdsize;
+  }
+  const fileOffsetToVA = (foff) => {
+    for (const s of sections) {
+      if (s.size > 0 && s.offset > 0 && foff >= s.offset && foff < s.offset + s.size) {
+        return s.addr + BigInt(foff - s.offset);
+      }
+    }
+    for (const seg of segments) {
+      if (seg.filesize > 0 && foff >= seg.fileoff && foff < seg.fileoff + seg.filesize) {
+        return seg.vmaddr + BigInt(foff - seg.fileoff);
+      }
+    }
+    return 0n;
+  };
+  const vaToFileOffset = (va) => {
+    for (const s of sections) {
+      if (s.size > 0 && s.offset > 0 && va >= s.addr && va < s.addr + BigInt(s.size)) {
+        const foff = s.offset + Number(va - s.addr);
+        return foff >= 0 && foff <= buf.length ? foff : -1;
+      }
+    }
+    for (const seg of segments) {
+      if (seg.filesize > 0 && va >= seg.vmaddr && va < seg.vmaddr + BigInt(seg.filesize)) {
+        const foff = seg.fileoff + Number(va - seg.vmaddr);
+        return foff >= 0 && foff <= buf.length ? foff : -1;
+      }
+    }
+    return -1;
+  };
+  const buildKey = uuid ? `macho:${uuid}:${textSize}` : `macho:${arch || "unknown"}:${textSize}`;
+  return {
+    format: "Mach-O",
+    arch,
+    cputype,
+    uuid,
+    buildKey,
+    hasLinkedit,
+    segments,
+    sections,
+    fileOffsetToVA,
+    vaToFileOffset
+  };
+}
+function extractPlistXml(rawOut) {
+  const out = String(rawOut || "");
+  const idx = out.indexOf("<?xml");
+  if (idx !== -1) return out.slice(idx);
+  const plistIdx = out.indexOf("<plist");
+  if (plistIdx !== -1) return out.slice(plistIdx);
+  return null;
+}
+function extractMachOEntitlementsXmlSync(sourcePath, options = {}) {
+  if (!sourcePath || !fs2.existsSync(sourcePath)) return null;
+  const runSync = typeof options._execFileSync === "function" ? options._execFileSync : execFileSync2;
+  const codesignBin = options.codesignBin || "codesign";
+  try {
+    const out = runSync(codesignBin, ["-d", "--entitlements", "-", "--xml", sourcePath], {
+      encoding: "utf8",
+      timeout: 5e3,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    return extractPlistXml(out);
+  } catch (e) {
+    const fallbackOut = (e && e.stdout ? String(e.stdout) : "") + (e && e.stderr ? String(e.stderr) : "");
+    return extractPlistXml(fallbackOut);
+  }
+}
+function resignMachOFileSync(filePath, entitlementsSourcePath = null, options = {}) {
+  const runSync = typeof options._execFileSync === "function" ? options._execFileSync : execFileSync2;
+  const codesignBin = options.codesignBin || "codesign";
+  const xml = extractMachOEntitlementsXmlSync(entitlementsSourcePath || filePath, options);
+  let entPath = null;
+  try {
+    const args = ["--force", "--sign", "-", "--options", "runtime"];
+    if (xml) {
+      entPath = path2.join(os2.tmpdir(), `ag-ent-${process.pid}-${Date.now()}.plist`);
+      fs2.writeFileSync(entPath, xml, "utf8");
+      args.push("--entitlements", entPath);
+    }
+    args.push(filePath);
+    runSync(codesignBin, args, { encoding: "utf8", timeout: 3e4, stdio: ["ignore", "pipe", "pipe"] });
+    runSync(codesignBin, ["--verify", "--deep", "--strict", "--verbose=1", filePath], {
+      encoding: "utf8",
+      timeout: 15e3,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    return { ok: true, entitlementsPreserved: Boolean(xml), signatureMode: "ad-hoc" };
+  } finally {
+    if (entPath) {
+      try {
+        fs2.unlinkSync(entPath);
+      } catch {
+      }
+    }
+  }
+}
+function shouldResignMachO(buf, options = {}) {
+  if (options.skipCodesign === true) return false;
+  const info = parseMachO64(buf);
+  if (!info) return false;
+  if (options.forceCodesign === true) return true;
+  if (process.platform !== "darwin") return false;
+  return Boolean(info.hasLinkedit);
+}
+function atomicWriteMachOBinarySync(targetPath, buf, options = {}) {
+  const info = parseMachO64(buf);
+  if (!info) {
+    throw new Error("目标 Mach-O 二进制格式损坏或结构异常，拒绝写入");
+  }
+  const dir = path2.dirname(targetPath);
+  const tmpPath = path2.join(dir, `${path2.basename(targetPath)}.tmp_${process.pid}_${Date.now()}`);
+  let signResult = { entitlementsPreserved: false, signatureMode: "unchanged" };
+  try {
+    fs2.writeFileSync(tmpPath, buf);
+    try {
+      fs2.chmodSync(tmpPath, 493);
+    } catch {
+    }
+    if (shouldResignMachO(buf, options)) {
+      signResult = resignMachOFileSync(tmpPath, options.entitlementsSourcePath || targetPath, options);
+    }
+    fs2.renameSync(tmpPath, targetPath);
+    return signResult;
+  } catch (err) {
+    try {
+      if (fs2.existsSync(tmpPath)) fs2.unlinkSync(tmpPath);
+    } catch {
+    }
+    throw err;
+  }
+}
+
+// src/server/ai-gateway/context_unlock.ts
+var DEFAULT_TARGET = "/Applications/Antigravity.app/Contents/Resources/bin/language_server";
+var STATE_DIR = path3.join(os3.homedir(), ".ai-gateway-bridge", "context-unlock");
+var BACKUP_DIR = path3.join(STATE_DIR, "backups");
+var STATE_FILE = path3.join(STATE_DIR, "state.json");
+var LOG_FILE = path3.join(STATE_DIR, "patch.log");
+var NOP_ARM64 = Buffer.from("1f2003d5", "hex");
+var CLAMP_256K_ARM64 = Buffer.from("04009dd26400a0f27f00046b04009dd26400a0f26330849a", "hex");
+var PATCH_256K_ARM64 = Buffer.concat([NOP_ARM64, NOP_ARM64, NOP_ARM64, NOP_ARM64, NOP_ARM64, NOP_ARM64]);
+var FUNC_CHECKPOINT = "utils.GetCheckpointConfig";
+var FUNC_SELECT_EXP_KEY = "config.selectCheckpointExperimentKey";
+var FUNC_APPLY_EXP_OVERRIDE = "config.applyCheckpointExperimentOverride";
+var FUNC_APPLY_FP_OVERRIDE = "config.applyFeatureProviderCheckpointOverrideConfig";
+var statusCache = null;
+var versionCache = null;
+function log(msg) {
+  const line = `[${(/* @__PURE__ */ new Date()).toISOString()}] ${msg}`;
+  try {
+    fs3.mkdirSync(STATE_DIR, { recursive: true });
+    fs3.appendFileSync(LOG_FILE, line + "\n", "utf8");
+  } catch {
+  }
+}
+function sha256File(filePath) {
+  const hash = crypto4.createHash("sha256");
+  const fd = fs3.openSync(filePath, "r");
+  try {
+    const chunk = Buffer.allocUnsafe(4 * 1024 * 1024);
+    let pos = 0;
+    while (true) {
+      const n = fs3.readSync(fd, chunk, 0, chunk.length, pos);
+      if (n <= 0) break;
+      hash.update(chunk.subarray(0, n));
+      pos += n;
+    }
+  } finally {
+    fs3.closeSync(fd);
+  }
+  return hash.digest("hex");
+}
+function writeState(state) {
+  fs3.mkdirSync(STATE_DIR, { recursive: true });
+  const tmp = `${STATE_FILE}.tmp-${process.pid}`;
+  fs3.writeFileSync(tmp, JSON.stringify(state, null, 2) + "\n", "utf8");
+  fs3.renameSync(tmp, STATE_FILE);
+}
+function getAntigravityVersion() {
+  if (versionCache) return versionCache;
+  try {
+    versionCache = execFileSync3("/usr/bin/defaults", [
+      "read",
+      "/Applications/Antigravity.app/Contents/Info.plist",
+      "CFBundleShortVersionString"
+    ], { encoding: "utf8", timeout: 5e3 }).trim() || null;
+  } catch {
+    versionCache = null;
+  }
+  return versionCache;
+}
+function findPclntab(buf) {
+  const magic = Buffer.from([241, 255, 255, 255, 0, 0]);
+  let pos = 0;
+  while (pos < buf.length - 64) {
+    const idx = buf.indexOf(magic, pos);
+    if (idx < 0) break;
+    pos = idx + 1;
+    const minLC = buf[idx + 6];
+    const ptrSize = buf[idx + 7];
+    if ((minLC === 1 || minLC === 2 || minLC === 4) && ptrSize === 8) {
+      const nfunc = Number(buf.readBigUInt64LE(idx + 8));
+      if (nfunc > 1e3 && nfunc < 5e6) {
+        const fnOff = Number(buf.readBigUInt64LE(idx + 32));
+        if (idx + fnOff + 16 <= buf.length) {
+          const head = buf.subarray(idx + fnOff, idx + fnOff + 16);
+          let valid = true;
+          for (const b of head) {
+            if (!(b >= 32 && b < 127 || b === 0)) {
+              valid = false;
+              break;
+            }
+          }
+          if (valid) return { base: idx, nfunc };
+        }
+      }
+    }
+  }
+  throw new Error("未检测到 Go .gopclntab 符号表");
+}
+function buildFunctions(buf, targetShortNames) {
+  const { base, nfunc } = findPclntab(buf);
+  const fnstart = base + Number(buf.readBigUInt64LE(base + 32));
+  const pcln = base + Number(buf.readBigUInt64LE(base + 64));
+  const targetSet = new Set(targetShortNames);
+  const funcs = {};
+  for (let i = 0; i < nfunc; i++) {
+    const off = pcln + i * 8;
+    if (off + 16 > buf.length) break;
+    const entryoff = buf.readUInt32LE(off);
+    const funcoff = buf.readUInt32LE(off + 4);
+    const nextEntry = buf.readUInt32LE(off + 8);
+    const rec = pcln + funcoff;
+    if (rec + 8 > buf.length) continue;
+    const nameoff = buf.readInt32LE(rec + 4);
+    const s = fnstart + nameoff;
+    if (s <= 0 || s >= buf.length) continue;
+    const end = buf.indexOf(0, s);
+    if (end < 0 || end - s > 500) continue;
+    const fullName = buf.subarray(s, end).toString("ascii");
+    const shortName = fullName.split("/").pop();
+    if (targetSet.has(shortName) && !funcs[shortName]) {
+      funcs[shortName] = { entryoff, size: Math.max(0, nextEntry - entryoff), fullName };
+      if (Object.keys(funcs).length >= targetSet.size) break;
+    }
+  }
+  return funcs;
+}
+function decodeArm64BlTarget(instr, pcVA) {
+  if ((instr & 4227858432) >>> 0 !== 2483027968) return null;
+  let imm26 = instr & 67108863;
+  if (imm26 & 33554432) imm26 -= 67108864;
+  return pcVA + BigInt(imm26 * 4);
+}
+function findGate3A(buf, text, symCheckpoint) {
+  const fnOff = text.offset + symCheckpoint.entryoff;
+  const body = buf.subarray(fnOff, Math.min(buf.length, fnOff + (symCheckpoint.size || 1536)));
+  const hits = [];
+  for (let i = 0; i <= body.length - 24; i += 4) {
+    const slice = body.subarray(i, i + 24);
+    if (slice.equals(CLAMP_256K_ARM64)) hits.push({ state: "orig", offset: fnOff + i });
+    else if (slice.equals(PATCH_256K_ARM64)) hits.push({ state: "patched", offset: fnOff + i });
+  }
+  if (hits.length !== 1) {
+    return { ok: false, reason: hits.length === 0 ? "未定位到 256K clamp 指令序列" : "定位到多个 clamp 候选，拒绝猜测" };
+  }
+  return { ok: true, ...hits[0] };
+}
+function isArm64CondBranch(instr) {
+  const op = (instr & 2113929216) >>> 0;
+  return op === 905969664 || op === 872415232;
+}
+function findGate3BSite(buf, text, symFn, symSelect) {
+  const fnOff = text.offset + symFn.entryoff;
+  const size = symFn.size || 512;
+  const fnVA = text.addr + BigInt(symFn.entryoff);
+  const selVA = text.addr + BigInt(symSelect.entryoff);
+  const body = buf.subarray(fnOff, Math.min(buf.length, fnOff + size));
+  const hits = [];
+  for (let rel = 0; rel <= body.length - 8; rel += 4) {
+    const instr = body.readUInt32LE(rel);
+    const target = decodeArm64BlTarget(instr, fnVA + BigInt(rel));
+    if (target !== selVA) continue;
+    const winEnd = Math.min(body.length - 4, rel + 128);
+    for (let j = rel + 4; j <= winEnd; j += 4) {
+      const w = body.readUInt32LE(j);
+      if (isArm64CondBranch(w)) {
+        hits.push({ state: "orig", offset: fnOff + j, instr: w, fnName: symFn.fullName });
+        break;
+      }
+      if (w === 3573751839) {
+        hits.push({ state: "patched", offset: fnOff + j, instr: w, fnName: symFn.fullName });
+        break;
+      }
+    }
+  }
+  if (hits.length !== 1) {
+    return { ok: false, reason: hits.length === 0 ? "未定位到 Gate 3B 跳转站点" : "定位到多个 Gate 3B 候选，拒绝猜测" };
+  }
+  return { ok: true, ...hits[0] };
+}
+function listRunningProcesses(targetPath) {
+  try {
+    const out = execFileSync3("/bin/ps", ["-axo", "pid=,command="], { encoding: "utf8", timeout: 5e3 });
+    const res = [];
+    for (const line of out.split("\n")) {
+      const m = line.trim().match(/^(\d+)\s+(.*)$/);
+      if (!m) continue;
+      const cmd = m[2].trim();
+      if (cmd === targetPath || cmd.startsWith(targetPath + " ")) res.push({ pid: Number(m[1]), command: cmd });
+    }
+    return res;
+  } catch {
+    return [];
+  }
+}
+function getProcessStartMs(pid) {
+  try {
+    const out = execFileSync3("/bin/ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 5e3 }).trim();
+    if (!out) return null;
+    const t = Date.parse(out.replace(/\s+/g, " "));
+    return Number.isFinite(t) ? t : null;
+  } catch {
+    return null;
+  }
+}
+function inspectBinary(buf) {
+  if (!isMachO64Buffer(buf)) return { ok: false, reason: "目标不是 Mach-O 64 位二进制" };
+  const info = parseMachO64(buf);
+  if (!info) return { ok: false, reason: "Mach-O 结构解析失败" };
+  if (info.arch !== "arm64") return { ok: false, reason: `仅支持 arm64，当前为 ${info.arch}` };
+  const text = info.sections.find((s) => s.segname === "__TEXT" && s.sectname === "__text");
+  if (!text) return { ok: false, reason: "未找到 __TEXT,__text 节" };
+  const funcs = buildFunctions(buf, [FUNC_CHECKPOINT, FUNC_SELECT_EXP_KEY, FUNC_APPLY_EXP_OVERRIDE, FUNC_APPLY_FP_OVERRIDE]);
+  if (!funcs[FUNC_CHECKPOINT]) return { ok: false, reason: `缺少符号 ${FUNC_CHECKPOINT}` };
+  if (!funcs[FUNC_SELECT_EXP_KEY]) return { ok: false, reason: `缺少符号 ${FUNC_SELECT_EXP_KEY}` };
+  const gate3a = findGate3A(buf, text, funcs[FUNC_CHECKPOINT]);
+  if (!gate3a.ok) return { ok: false, reason: gate3a.reason };
+  const candidateFns = [FUNC_APPLY_EXP_OVERRIDE, FUNC_APPLY_FP_OVERRIDE].map((n) => funcs[n]).filter(Boolean);
+  if (candidateFns.length === 0) return { ok: false, reason: "缺少 checkpoint override 函数符号" };
+  const matches = [];
+  for (const fn of candidateFns) {
+    const r = findGate3BSite(buf, text, fn, funcs[FUNC_SELECT_EXP_KEY]);
+    if (r.ok) matches.push(r);
+    else if (r.reason && !/^未定位到/.test(r.reason)) return { ok: false, reason: r.reason };
+  }
+  if (matches.length !== 1) {
+    return { ok: false, reason: matches.length === 0 ? "未定位到 Gate 3B 跳转站点（可能 Antigravity 版本结构已变化）" : "同时匹配到多个 Gate 3B 站点，拒绝写入" };
+  }
+  return { ok: true, gate3a, gate3b: matches[0] };
+}
+function getContextUnlockStatus(opts = {}) {
+  const targetPath = opts.targetPath || DEFAULT_TARGET;
+  const platformSupported = process.platform === "darwin" && process.arch === "arm64";
+  if (!platformSupported) {
+    return {
+      supported: false,
+      unlocked: false,
+      needsRestart: false,
+      runningUnlocked: false,
+      targetPath,
+      reason: "仅支持 macOS arm64 的 Antigravity 桌面端解锁"
+    };
+  }
+  if (!fs3.existsSync(targetPath)) {
+    return {
+      supported: false,
+      unlocked: false,
+      needsRestart: false,
+      runningUnlocked: false,
+      targetPath,
+      reason: `未找到目标文件: ${targetPath}`
+    };
+  }
+  let stat;
+  try {
+    stat = fs3.statSync(targetPath);
+  } catch (e) {
+    return { supported: false, unlocked: false, needsRestart: false, runningUnlocked: false, targetPath, reason: e.message };
+  }
+  if (statusCache && statusCache.targetPath === targetPath && statusCache.mtimeMs === stat.mtimeMs && statusCache.size === stat.size) {
+    return { ...statusCache.result, ...computeRuntimeFlags(statusCache.result, targetPath, stat.mtimeMs) };
+  }
+  let buf;
+  try {
+    buf = fs3.readFileSync(targetPath);
+  } catch (e) {
+    return { supported: false, unlocked: false, needsRestart: false, runningUnlocked: false, targetPath, reason: e.message };
+  }
+  const inspected = inspectBinary(buf);
+  const version = getAntigravityVersion();
+  if (!inspected.ok) {
+    const result2 = {
+      supported: false,
+      unlocked: false,
+      needsRestart: false,
+      runningUnlocked: false,
+      targetPath,
+      version,
+      reason: inspected.reason
+    };
+    statusCache = { targetPath, mtimeMs: stat.mtimeMs, size: stat.size, result: result2 };
+    return result2;
+  }
+  const unlocked = inspected.gate3a.state === "patched" && inspected.gate3b.state === "patched";
+  const partial = inspected.gate3a.state !== inspected.gate3b.state;
+  const result = {
+    supported: true,
+    unlocked,
+    partial,
+    needsRestart: false,
+    runningUnlocked: false,
+    targetPath,
+    version,
+    sha256: sha256File(targetPath),
+    reason: partial ? "检测到半补丁状态，请先恢复原版 language_server 再重新解锁" : null,
+    gate3a: { state: inspected.gate3a.state, offset: inspected.gate3a.offset },
+    gate3b: { state: inspected.gate3b.state, offset: inspected.gate3b.offset, fnName: inspected.gate3b.fnName }
+  };
+  statusCache = { targetPath, mtimeMs: stat.mtimeMs, size: stat.size, result };
+  return { ...result, ...computeRuntimeFlags(result, targetPath, stat.mtimeMs) };
+}
+function computeRuntimeFlags(result, targetPath, fileMtimeMs) {
+  if (!result.supported || !result.unlocked) return { needsRestart: false, runningUnlocked: false };
+  const procs = listRunningProcesses(targetPath);
+  if (procs.length === 0) return { needsRestart: false, runningUnlocked: false };
+  let needsRestart = false;
+  let runningUnlocked = false;
+  for (const p of procs) {
+    const st = getProcessStartMs(p.pid);
+    if (st === null || st < fileMtimeMs - 1e3) needsRestart = true;
+    else runningUnlocked = true;
+  }
+  return { needsRestart, runningUnlocked };
+}
+async function applyContextUnlock(opts = {}) {
+  const targetPath = opts.targetPath || DEFAULT_TARGET;
+  const platformSupported = process.platform === "darwin" && process.arch === "arm64";
+  if (!platformSupported) {
+    return { ok: false, error: "仅支持 macOS arm64 的 Antigravity 桌面端解锁" };
+  }
+  if (!fs3.existsSync(targetPath)) {
+    return { ok: false, error: `未找到目标文件: ${targetPath}` };
+  }
+  const buf = fs3.readFileSync(targetPath);
+  const inspected = inspectBinary(buf);
+  if (!inspected.ok) {
+    return { ok: false, error: inspected.reason || "无法识别目标二进制" };
+  }
+  const gate3a = inspected.gate3a;
+  const gate3b = inspected.gate3b;
+  if (gate3a.state === "patched" && gate3b.state === "patched") {
+    statusCache = null;
+    return { ok: true, alreadyUnlocked: true, status: getContextUnlockStatus({ targetPath }) };
+  }
+  if (gate3a.state !== "orig" || gate3b.state !== "orig") {
+    return { ok: false, error: "检测到半补丁状态，请先还原原版 language_server 再重新解锁" };
+  }
+  const currentSha = sha256File(targetPath);
+  fs3.mkdirSync(BACKUP_DIR, { recursive: true });
+  const backupPath = path3.join(BACKUP_DIR, `language_server_${currentSha.slice(0, 12)}.orig`);
+  if (!fs3.existsSync(backupPath)) {
+    fs3.copyFileSync(targetPath, backupPath);
+    const backupSha = sha256File(backupPath);
+    if (backupSha !== currentSha) {
+      try {
+        fs3.unlinkSync(backupPath);
+      } catch {
+      }
+      return { ok: false, error: "原版备份哈希校验不一致，已中止" };
+    }
+  }
+  const version = getAntigravityVersion();
+  fs3.writeFileSync(path3.join(BACKUP_DIR, `language_server_${currentSha.slice(0, 12)}.json`), JSON.stringify({
+    targetPath,
+    version,
+    origSha256: currentSha,
+    backupPath,
+    createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+    mode: "dynamic"
+  }, null, 2) + "\n", "utf8");
+  for (let i = 0; i < 6; i++) NOP_ARM64.copy(buf, gate3a.offset + i * 4);
+  NOP_ARM64.copy(buf, gate3b.offset);
+  let writeRes;
+  try {
+    writeRes = atomicWriteMachOBinarySync(targetPath, buf, {
+      entitlementsSourcePath: targetPath,
+      codesignBin: "/usr/bin/codesign"
+    });
+  } catch (e) {
+    return { ok: false, error: `写入或重签名失败: ${e && e.message ? e.message : e}` };
+  }
+  const verifyBuf = fs3.readFileSync(targetPath);
+  const verify3a = verifyBuf.subarray(gate3a.offset, gate3a.offset + 24).equals(PATCH_256K_ARM64);
+  const verify3b = verifyBuf.readUInt32LE(gate3b.offset) === 3573751839;
+  if (!verify3a || !verify3b) {
+    return { ok: false, error: "补丁写入后校验不通过" };
+  }
+  const afterSha = sha256File(targetPath);
+  const newState = {
+    targetPath,
+    version,
+    origSha256: currentSha,
+    patchedSha256: afterSha,
+    backupPath,
+    patchedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    mode: "dynamic",
+    status: "patched",
+    signatureMode: writeRes.signatureMode,
+    entitlementsPreserved: writeRes.entitlementsPreserved,
+    gate3a: { offset: gate3a.offset, state: "patched" },
+    gate3b: { offset: gate3b.offset, state: "patched", fnName: gate3b.fnName }
+  };
+  writeState(newState);
+  statusCache = null;
+  log(`解锁补丁已写入: version=${version || "?"} origSha=${currentSha.slice(0, 12)} newSha=${afterSha.slice(0, 12)} sig=${writeRes.signatureMode || "?"} ent=${writeRes.entitlementsPreserved ? "yes" : "no"}`);
+  return {
+    ok: true,
+    alreadyUnlocked: false,
+    status: getContextUnlockStatus({ targetPath })
+  };
+}
+
+// src/server/ai-gateway/daemon_manager.ts
+import fs4 from "node:fs";
+import os4 from "node:os";
+import path4 from "node:path";
+import { execFile as execFile10, spawn as spawn7 } from "node:child_process";
+import { promisify as promisify2 } from "node:util";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
+var execFileAsync2 = promisify2(execFile10);
+var __dirname2 = path4.dirname(fileURLToPath2(import.meta.url));
+var DAEMON_SCRIPT = path4.join(__dirname2, "agw-daemon.mjs");
+var CONFIG_DIR = path4.join(os4.homedir(), ".ai-gateway-bridge");
+var PID_FILE = path4.join(CONFIG_DIR, "daemon.pid");
+var LOG_FILE2 = path4.join(CONFIG_DIR, "daemon.log");
+var MAC_LABEL = "com.agb.ai-gateway-bridge";
+function getMacPlistPath() {
+  return path4.join(os4.homedir(), "Library", "LaunchAgents", `${MAC_LABEL}.plist`);
+}
+function getWinStartupVbsPath() {
+  const appData = process.env.APPDATA || path4.join(os4.homedir(), "AppData", "Roaming");
+  return path4.join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "ai-gateway-bridge.vbs");
+}
+function getLinuxUnitPath() {
+  return path4.join(os4.homedir(), ".config", "systemd", "user", "ai-gateway-bridge.service");
+}
+async function resolveNodeRuntime() {
+  if (process.platform === "win32") {
+    try {
+      const { stdout } = await execFileAsync2("where", ["node"], { windowsHide: true, timeout: 4e3 });
+      const first = stdout.split(/\r?\n/).map((s) => s.trim()).find((s) => s && fs4.existsSync(s));
+      if (first) return { bin: first, env: {} };
+    } catch {
+    }
+    return { bin: process.execPath, env: { ELECTRON_RUN_AS_NODE: "1" } };
+  }
+  const candidates = [
+    "/opt/homebrew/bin/node",
+    "/usr/local/bin/node",
+    "/usr/bin/node"
+  ];
+  for (const c of candidates) {
+    if (fs4.existsSync(c)) return { bin: c, env: {} };
+  }
+  try {
+    const { stdout } = await execFileAsync2("/bin/sh", ["-lc", "command -v node"], { timeout: 4e3 });
+    const found = stdout.trim();
+    if (found && fs4.existsSync(found)) return { bin: found, env: {} };
+  } catch {
+  }
+  return { bin: process.execPath, env: { ELECTRON_RUN_AS_NODE: "1" } };
+}
+function xmlEscape(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+function vbsEscape(s) {
+  return String(s).replace(/"/g, '""');
+}
+function readPidMeta() {
+  try {
+    if (!fs4.existsSync(PID_FILE)) return null;
+    return JSON.parse(fs4.readFileSync(PID_FILE, "utf8"));
+  } catch {
+    return null;
+  }
+}
+function isInstalled() {
+  if (process.platform === "darwin") return fs4.existsSync(getMacPlistPath());
+  if (process.platform === "win32") return fs4.existsSync(getWinStartupVbsPath());
+  return fs4.existsSync(getLinuxUnitPath());
+}
+function getPlatformHint() {
+  if (process.platform === "darwin") return "macOS LaunchAgent（开机自启，关闭 Antigravity 后继续运行）";
+  if (process.platform === "win32") return "Windows 用户启动项（静默后台运行、无黑框，关闭 Antigravity 后继续运行）";
+  return "Linux 用户后台服务（关闭 Antigravity 后继续运行）";
+}
+async function probeRunningBridge(host = "127.0.0.1", port = 18910) {
+  try {
+    const resp = await fetch(`http://${host}:${port}/health`, { signal: AbortSignal.timeout(1200) });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    if (data && data.service === "ai-gateway-bridge") return data;
+  } catch {
+  }
+  return null;
+}
+async function waitForDaemonHealth(host, port, timeoutMs = 6e3) {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    const health = await probeRunningBridge(host, port);
+    if (health && health.mode === "daemon" && health.running) return health;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return null;
+}
+async function sendDaemonControl(action, host = "127.0.0.1", port = 18910) {
+  const meta = readPidMeta();
+  if (!meta?.controlToken) return false;
+  const targetPort = meta.port || port;
+  const targetHost = meta.host || host;
+  try {
+    const resp = await fetch(`http://${targetHost}:${targetPort}/__control/${action}`, {
+      method: "POST",
+      headers: { "x-agb-control-token": meta.controlToken },
+      signal: AbortSignal.timeout(3e3)
+    });
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+async function installAndStartDaemon({ host = "127.0.0.1", port = 18910 }) {
+  fs4.mkdirSync(CONFIG_DIR, { recursive: true });
+  const runtime = await resolveNodeRuntime();
+  if (process.platform === "darwin") {
+    const plistPath = getMacPlistPath();
+    fs4.mkdirSync(path4.dirname(plistPath), { recursive: true });
+    const uid = typeof process.getuid === "function" ? process.getuid() : 501;
+    try {
+      await execFileAsync2("launchctl", ["bootout", `gui/${uid}/${MAC_LABEL}`], { timeout: 5e3 });
+    } catch {
+    }
+    const envEntries = Object.entries(runtime.env).map(([k, v]) => `    <key>${xmlEscape(k)}</key>
+    <string>${xmlEscape(v)}</string>`).join("\n");
+    const envBlock = envEntries ? `  <key>EnvironmentVariables</key>
+  <dict>
+${envEntries}
+  </dict>
+` : "";
+    const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${MAC_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${xmlEscape(runtime.bin)}</string>
+    <string>${xmlEscape(DAEMON_SCRIPT)}</string>
+  </array>
+${envBlock}  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>${xmlEscape(LOG_FILE2)}</string>
+  <key>StandardErrorPath</key>
+  <string>${xmlEscape(LOG_FILE2)}</string>
+</dict>
+</plist>
+`;
+    fs4.writeFileSync(plistPath, plist, "utf8");
+    await execFileAsync2("launchctl", ["bootstrap", `gui/${uid}`, plistPath], { timeout: 8e3 });
+  } else if (process.platform === "win32") {
+    const vbsPath = getWinStartupVbsPath();
+    fs4.mkdirSync(path4.dirname(vbsPath), { recursive: true });
+    const setEnvLines = Object.entries(runtime.env).map(([k, v]) => `sh.Environment("Process")("${vbsEscape(k)}") = "${vbsEscape(v)}"`).join("\r\n");
+    const cmd = `"""${vbsEscape(runtime.bin)}"" ""${vbsEscape(DAEMON_SCRIPT)}"""`;
+    const vbs = [
+      'Set sh = CreateObject("WScript.Shell")',
+      setEnvLines,
+      `sh.Run ${cmd}, 0, False`,
+      ""
+    ].filter(Boolean).join("\r\n");
+    fs4.writeFileSync(vbsPath, Buffer.concat([Buffer.from([255, 254]), Buffer.from(vbs, "utf16le")]));
+    const child = spawn7(runtime.bin, [DAEMON_SCRIPT], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+      env: { ...process.env, ...runtime.env }
+    });
+    child.unref();
+  } else {
+    const unitPath = getLinuxUnitPath();
+    fs4.mkdirSync(path4.dirname(unitPath), { recursive: true });
+    const envLines = Object.entries(runtime.env).map(([k, v]) => `Environment=${k}=${v}`).join("\n");
+    const unit = `[Unit]
+Description=AI Gateway Bridge (OpenAI <-> Anthropic)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart="${runtime.bin}" "${DAEMON_SCRIPT}"
+${envLines}
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+`;
+    fs4.writeFileSync(unitPath, unit, "utf8");
+    let systemdOk = false;
+    try {
+      await execFileAsync2("systemctl", ["--user", "daemon-reload"], { timeout: 5e3 });
+      await execFileAsync2("systemctl", ["--user", "enable", "--now", "ai-gateway-bridge.service"], { timeout: 5e3 });
+      systemdOk = true;
+    } catch {
+    }
+    if (!systemdOk) {
+      const child = spawn7(runtime.bin, [DAEMON_SCRIPT], {
+        detached: true,
+        stdio: "ignore",
+        env: { ...process.env, ...runtime.env }
+      });
+      child.unref();
+    }
+  }
+  const health = await waitForDaemonHealth(host, port, 6500);
+  if (!health) {
+    throw new Error("独立后台进程未能在预期时间内就绪，请点击「日志」查看详情");
+  }
+  return health;
+}
+async function stopAndUninstallDaemon({ host = "127.0.0.1", port = 18910 }) {
+  const meta = readPidMeta();
+  if (process.platform === "darwin") {
+    const uid = typeof process.getuid === "function" ? process.getuid() : 501;
+    try {
+      await execFileAsync2("launchctl", ["bootout", `gui/${uid}/${MAC_LABEL}`], { timeout: 6e3 });
+    } catch {
+    }
+    const plistPath = getMacPlistPath();
+    try {
+      if (fs4.existsSync(plistPath)) fs4.unlinkSync(plistPath);
+    } catch {
+    }
+  } else if (process.platform === "win32") {
+    const vbsPath = getWinStartupVbsPath();
+    try {
+      if (fs4.existsSync(vbsPath)) fs4.unlinkSync(vbsPath);
+    } catch {
+    }
+  } else {
+    try {
+      await execFileAsync2("systemctl", ["--user", "disable", "--now", "ai-gateway-bridge.service"], { timeout: 5e3 });
+    } catch {
+    }
+    const unitPath = getLinuxUnitPath();
+    try {
+      if (fs4.existsSync(unitPath)) fs4.unlinkSync(unitPath);
+    } catch {
+    }
+  }
+  await sendDaemonControl("stop", host, port);
+  if (meta?.pid) {
+    try {
+      process.kill(meta.pid, "SIGTERM");
+    } catch {
+    }
+  }
+  const end = Date.now() + 3500;
+  while (Date.now() < end) {
+    const h = await probeRunningBridge(host, port);
+    if (!h) break;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  try {
+    if (fs4.existsSync(PID_FILE)) fs4.unlinkSync(PID_FILE);
+  } catch {
+  }
+}
+async function restartDaemon({ host = "127.0.0.1", port = 18910 }) {
+  if (process.platform === "darwin") {
+    return await installAndStartDaemon({ host, port });
+  }
+  const meta = readPidMeta();
+  const stopPort = meta?.port || port;
+  await sendDaemonControl("stop", host, stopPort);
+  if (meta?.pid) {
+    try {
+      process.kill(meta.pid, "SIGTERM");
+    } catch {
+    }
+  }
+  const end = Date.now() + 3500;
+  while (Date.now() < end) {
+    const h = await probeRunningBridge(host, stopPort);
+    if (!h) break;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  return await installAndStartDaemon({ host, port });
+}
+function readDaemonLogs(maxLines = 120) {
+  try {
+    if (!fs4.existsSync(LOG_FILE2)) return [];
+    const lines = fs4.readFileSync(LOG_FILE2, "utf8").split(/\r?\n/).filter(Boolean);
+    return lines.slice(-maxLines);
+  } catch {
+    return [];
+  }
+}
+
+// src/server/ai-gateway/routes.ts
+var CONFIG_DIR2 = path5.join(os5.homedir(), ".ai-gateway-bridge");
+var CONFIG_FILE = path5.join(CONFIG_DIR2, "config.json");
+var DEFAULT_CONFIG = {
+  upstreamBase: "",
+  apiKey: "",
+  host: "127.0.0.1",
+  port: 18910,
+  autoStart: true,
+  keepRunningInBackground: false,
+  defaultModel: "",
+  targetAgyProviderId: "",
+  targetAgyProviderName: "",
+  modelConfigs: {}
+};
+var logs = [];
+function addLog(...args) {
+  const line = `[${(/* @__PURE__ */ new Date()).toLocaleTimeString("zh-CN", { hour12: false })}] ${args.map((a) => typeof a === "string" ? a : JSON.stringify(a)).join(" ")}`;
+  logs.push(line);
+  if (logs.length > 200) logs.splice(0, logs.length - 200);
+}
+function loadConfig() {
+  try {
+    if (fs5.existsSync(CONFIG_FILE)) {
+      const raw = JSON.parse(fs5.readFileSync(CONFIG_FILE, "utf8"));
+      return {
+        ...DEFAULT_CONFIG,
+        ...raw,
+        upstreamBase: normalizeUpstreamBase(raw.upstreamBase ?? DEFAULT_CONFIG.upstreamBase),
+        port: Number(raw.port) || DEFAULT_CONFIG.port
+      };
+    }
+  } catch (e) {
+    addLog("读取配置失败，使用默认值:", e.message);
+  }
+  return { ...DEFAULT_CONFIG };
+}
+function saveConfig(next) {
+  fs5.mkdirSync(CONFIG_DIR2, { recursive: true });
+  const clean = {
+    ...DEFAULT_CONFIG,
+    ...next,
+    upstreamBase: normalizeUpstreamBase(next.upstreamBase),
+    port: Math.max(1024, Math.min(65535, Math.trunc(Number(next.port) || 18910))),
+    host: "127.0.0.1"
+  };
+  fs5.writeFileSync(CONFIG_FILE, JSON.stringify(clean, null, 2), { mode: 384 });
+  return clean;
+}
+function maskKey2(k) {
+  if (!k || k.length <= 10) return k ? "****" : "";
+  return `${k.slice(0, 6)}...${k.slice(-4)}`;
+}
+var config = loadConfig();
+var bridge = createBridgeManager({ getConfig: () => config, onLog: addLog, mode: "sidecar" });
+async function getEffectiveStatus() {
+  const local = bridge.getStatus();
+  const daemonInstalled = isInstalled();
+  const daemonPlatformHint = getPlatformHint();
+  if (local.running) {
+    return { ...local, daemonInstalled, daemonPlatformHint };
+  }
+  const external = await probeRunningBridge(config.host, config.port);
+  if (external && external.running) {
+    return { ...external, daemonInstalled, daemonPlatformHint };
+  }
+  return {
+    ...local,
+    host: config.host,
+    port: config.port,
+    listenUrl: `http://${config.host}:${config.port}/v1`,
+    daemonInstalled,
+    daemonPlatformHint
+  };
+}
+async function maybeAutoHydrateKey() {
+  if (config.apiKey) return;
+  try {
+    const cc = await inspectCcSwitch(`http://${config.host}:${config.port}/v1`, config.upstreamBase);
+    const match = cc.importCandidates.find((c) => c.matchesCurrentUpstream) || cc.importCandidates[0];
+    if (match) {
+      const creds = await readCredentialsFromCcSwitch(match.id, match.appType);
+      config = saveConfig({ ...config, upstreamBase: creds.upstreamBase, apiKey: creds.apiKey });
+      addLog(`已从 CC Switch (${match.appType}/${match.name}) 自动读取网关配置`);
+    }
+  } catch {
+  }
+}
+function registerAiGatewayRoutes(app2) {
+  app2.page("/agw", () => new Response(fs5.readFileSync(path5.join(__dirname, "agw.html"), "utf8"), {
+    contentType: "text/html; charset=utf-8",
+    headers: { "Cache-Control": "no-store" }
+  }));
+  app2.api("/api/overview", async () => {
+    const status = await getEffectiveStatus();
+    const cc = await inspectCcSwitch(status.listenUrl, config.upstreamBase).catch(() => ({
+      installed: false,
+      agyProviders: [],
+      importCandidates: [],
+      activeAgy: null
+    }));
+    return {
+      ok: true,
+      status,
+      config: {
+        upstreamBase: config.upstreamBase,
+        hasApiKey: Boolean(config.apiKey),
+        apiKeyMask: maskKey2(config.apiKey),
+        host: config.host,
+        port: config.port,
+        autoStart: config.autoStart !== false,
+        keepRunningInBackground: Boolean(config.keepRunningInBackground || status.mode === "daemon" || status.daemonInstalled),
+        defaultModel: config.defaultModel,
+        targetAgyProviderId: config.targetAgyProviderId,
+        targetAgyProviderName: config.targetAgyProviderName,
+        modelConfigs: config.modelConfigs || {},
+        allowedEfforts: ALLOWED_EFFORTS
+      },
+      ccSwitch: cc
+    };
+  }, "GET");
+  app2.api("/api/config", async (data) => {
+    const prevPort = config.port;
+    const prevUpstream = config.upstreamBase;
+    const patch = {};
+    if (data?.upstreamBase !== void 0) patch.upstreamBase = normalizeUpstreamBase(data.upstreamBase);
+    if (data?.apiKey !== void 0 && String(data.apiKey).trim() !== "") patch.apiKey = String(data.apiKey).trim();
+    if (data?.clearApiKey === true) patch.apiKey = "";
+    if (data?.port !== void 0) patch.port = Math.max(1024, Math.min(65535, Math.trunc(Number(data.port) || 18910)));
+    if (data?.autoStart !== void 0) patch.autoStart = Boolean(data.autoStart);
+    if (data?.defaultModel !== void 0) patch.defaultModel = String(data.defaultModel || "");
+    if (data?.targetAgyProviderId !== void 0) patch.targetAgyProviderId = String(data.targetAgyProviderId || "");
+    if (data?.targetAgyProviderName !== void 0) patch.targetAgyProviderName = String(data.targetAgyProviderName || "");
+    config = saveConfig({ ...config, ...patch });
+    if (config.upstreamBase !== prevUpstream) bridge.clearCache();
+    const curStatus = await getEffectiveStatus();
+    if (curStatus.mode === "daemon" && curStatus.running) {
+      const ok = await sendDaemonControl("reload", config.host, prevPort);
+      if (!ok || config.port !== prevPort) {
+        await new Promise((r) => setTimeout(r, 300));
+        const after = await probeRunningBridge(config.host, config.port);
+        if (!after) await restartDaemon({ host: config.host, port: config.port });
+      }
+    } else if (config.port !== prevPort && bridge.getStatus().running) {
+      await bridge.restart();
+    }
+    return { ok: true, status: await getEffectiveStatus(), apiKeyMask: maskKey2(config.apiKey), hasApiKey: Boolean(config.apiKey) };
+  }, "POST");
+  app2.api("/api/daemon/toggle", async (data) => {
+    const enable = Boolean(data?.enable);
+    if (enable) {
+      config = saveConfig({ ...config, keepRunningInBackground: true });
+      await bridge.stop();
+      try {
+        await installAndStartDaemon({ host: config.host, port: config.port });
+        addLog(`已开启后台独立常驻模式 (${config.host}:${config.port})`);
+        return { ok: true, status: await getEffectiveStatus() };
+      } catch (e) {
+        config = saveConfig({ ...config, keepRunningInBackground: false });
+        if (config.autoStart !== false) {
+          try {
+            await bridge.start();
+          } catch {
+          }
+        }
+        addLog("开启后台独立常驻失败，已回滚到随插件运行:", e.message);
+        return { ok: false, error: e.message, status: await getEffectiveStatus() };
+      }
+    } else {
+      config = saveConfig({ ...config, keepRunningInBackground: false });
+      await stopAndUninstallDaemon({ host: config.host, port: config.port });
+      if (config.autoStart !== false) {
+        try {
+          await bridge.start();
+        } catch (e) {
+          addLog("切回随插件运行启动失败:", e.message);
+        }
+      }
+      addLog("已关闭后台独立常驻并切换回随插件运行");
+      return { ok: true, status: await getEffectiveStatus() };
+    }
+  }, "POST");
+  app2.api("/api/bridge/start", async () => {
+    const cur = await getEffectiveStatus();
+    if (cur.running) return { ok: true, status: cur };
+    if (config.keepRunningInBackground || isInstalled()) {
+      await installAndStartDaemon({ host: config.host, port: config.port });
+    } else {
+      await bridge.start();
+    }
+    return { ok: true, status: await getEffectiveStatus() };
+  }, "POST");
+  app2.api("/api/bridge/stop", async () => {
+    const cur = await getEffectiveStatus();
+    if (cur.mode === "daemon" || cur.daemonInstalled) {
+      config = saveConfig({ ...config, keepRunningInBackground: false });
+      await stopAndUninstallDaemon({ host: config.host, port: config.port });
+      addLog("已停止独立常驻后台服务");
+    }
+    await bridge.stop();
+    return { ok: true, status: await getEffectiveStatus() };
+  }, "POST");
+  app2.api("/api/bridge/restart", async () => {
+    const cur = await getEffectiveStatus();
+    if (cur.mode === "daemon" || cur.daemonInstalled) {
+      await bridge.stop();
+      await restartDaemon({ host: config.host, port: config.port });
+      addLog("已重启独立常驻后台服务");
+    } else {
+      await bridge.restart();
+    }
+    return { ok: true, status: await getEffectiveStatus() };
+  }, "POST");
+  app2.api("/api/models", async (data) => {
+    const force = Boolean(data?.force);
+    const rawModels = await bridge.fetchModels(void 0, force);
+    const status = await getEffectiveStatus();
+    const cc = await inspectCcSwitch(status.listenUrl, config.upstreamBase).catch(() => null);
+    const targetAgy = cc?.agyProviders?.find((p) => p.id === config.targetAgyProviderId) || cc?.agyProviders?.find((p) => p.isBridged) || cc?.agyProviders?.find((p) => p.id !== "default") || null;
+    const ccOpts = targetAgy?.modelOptions || {};
+    const userCfgs = config.modelConfigs || {};
+    const models = rawModels.map((m) => {
+      const base = defaultModelOption(m.id);
+      const fromCc = ccOpts[m.id] || {};
+      const fromUser = userCfgs[m.id] || {};
+      const effortVariants = Array.isArray(fromUser.effortVariants) ? normalizeEffortVariants(fromUser.effortVariants) : Array.isArray(fromCc.effortVariants) && fromCc.effortVariants.length > 0 ? normalizeEffortVariants(fromCc.effortVariants) : base.effortVariants || [];
+      return {
+        ...m,
+        effortVariants: effortVariants || [],
+        defaultEffort: typeof fromUser.defaultEffort === "string" ? fromUser.defaultEffort : "",
+        maxTokens: Number(fromUser.maxTokens || fromCc.maxTokens || base.maxTokens),
+        maxOutputTokens: Number(fromUser.maxOutputTokens || fromCc.maxOutputTokens || base.maxOutputTokens),
+        supportsImages: typeof fromUser.supportsImages === "boolean" ? fromUser.supportsImages : typeof fromCc.supportsImages === "boolean" ? fromCc.supportsImages : Boolean(base.supportsImages)
+      };
+    });
+    return { ok: true, models, status };
+  }, "POST");
+  app2.api("/api/models/config", async (data) => {
+    const nextConfigs = { ...config.modelConfigs || {} };
+    const items = Array.isArray(data?.items) ? data.items : data?.modelId ? [data] : [];
+    if (items.length === 0) return { ok: false, error: "缺少模型配置参数" };
+    for (const item of items) {
+      const modelId = String(item?.modelId || "").trim();
+      if (!modelId) continue;
+      const prev = nextConfigs[modelId] || {};
+      const updated = { ...prev };
+      if (Array.isArray(item.effortVariants)) {
+        updated.effortVariants = normalizeEffortVariants(item.effortVariants) || [];
+      }
+      if (item.defaultEffort !== void 0) {
+        const eff = String(item.defaultEffort || "").trim().toLowerCase();
+        updated.defaultEffort = eff === "off" || ALLOWED_EFFORTS.includes(eff) ? eff : "";
+      }
+      if (item.maxTokens !== void 0 && Number.isFinite(Number(item.maxTokens))) {
+        updated.maxTokens = Math.max(16384, Math.trunc(Number(item.maxTokens)));
+      }
+      if (item.maxOutputTokens !== void 0 && Number.isFinite(Number(item.maxOutputTokens))) {
+        updated.maxOutputTokens = Math.max(1024, Math.trunc(Number(item.maxOutputTokens)));
+      }
+      if (typeof item.supportsImages === "boolean") {
+        updated.supportsImages = item.supportsImages;
+      }
+      nextConfigs[modelId] = updated;
+    }
+    config = saveConfig({ ...config, modelConfigs: nextConfigs });
+    const st = await getEffectiveStatus();
+    if (st.mode === "daemon" && st.running) await sendDaemonControl("reload", config.host, config.port);
+    addLog(`已更新 ${items.length} 个模型的思考等级/参数配置`);
+    return { ok: true, modelConfigs: config.modelConfigs };
+  }, "POST");
+  app2.api("/api/models/test", async (data) => {
+    const modelId = String(data?.modelId || "").trim();
+    if (!modelId) return { ok: false, error: "缺少 modelId" };
+    const st = await getEffectiveStatus();
+    if (!st.running) return { ok: false, error: "本地桥接服务未运行，请先启动服务" };
+    const externalTarget = st.mode === "daemon" ? { host: st.host, port: st.port } : null;
+    return await bridge.testModel(modelId, void 0, externalTarget);
+  }, "POST");
+  app2.api("/api/ccswitch/import", async (data) => {
+    const providerId = String(data?.providerId || "").trim();
+    const appType = String(data?.appType || "").trim();
+    const creds = await readCredentialsFromCcSwitch(providerId, appType);
+    config = saveConfig({ ...config, upstreamBase: creds.upstreamBase, apiKey: creds.apiKey });
+    bridge.clearCache();
+    const st = await getEffectiveStatus();
+    if (st.mode === "daemon" && st.running) await sendDaemonControl("reload", config.host, config.port);
+    addLog(`已从 CC Switch 导入渠道「${creds.name}」(${creds.upstreamBase})`);
+    return {
+      ok: true,
+      upstreamBase: creds.upstreamBase,
+      apiKeyMask: maskKey2(creds.apiKey),
+      hasApiKey: true,
+      sourceName: creds.name
+    };
+  }, "POST");
+  app2.api("/api/ccswitch/sync", async (data) => {
+    let status = await getEffectiveStatus();
+    if (!status.running) {
+      if (config.keepRunningInBackground || isInstalled()) {
+        await installAndStartDaemon({ host: config.host, port: config.port });
+      } else {
+        await bridge.start();
+      }
+      status = await getEffectiveStatus();
+    }
+    const models = await bridge.fetchModels(void 0, false);
+    const targetProviderId = String(data?.targetProviderId ?? config.targetAgyProviderId ?? "").trim();
+    const providerName = String(data?.providerName ?? config.targetAgyProviderName ?? "").trim();
+    const defaultModel = String(data?.defaultModel ?? config.defaultModel ?? "").trim();
+    const res = await syncToCcSwitchAgy({
+      targetProviderId: targetProviderId === "__new__" ? "" : targetProviderId,
+      providerName,
+      listenUrl: status.listenUrl,
+      apiKey: config.apiKey,
+      models,
+      defaultModel,
+      modelConfigs: config.modelConfigs || {}
+    });
+    config = saveConfig({
+      ...config,
+      defaultModel: res.defaultModel,
+      targetAgyProviderId: res.id,
+      targetAgyProviderName: res.name
+    });
+    addLog(`已同步 ${res.modelCount} 个模型到 CC Switch (AGY / ${res.name})，默认模型: ${res.defaultModel}`);
+    return res;
+  }, "POST");
+  app2.api("/api/context-unlock/status", async () => {
+    try {
+      return { ok: true, ...getContextUnlockStatus() };
+    } catch (e) {
+      return { ok: false, error: e?.message || String(e), supported: false, unlocked: false };
+    }
+  }, "GET");
+  app2.api("/api/context-unlock/apply", async () => {
+    try {
+      const res = await applyContextUnlock();
+      if (res.ok) {
+        addLog(res.alreadyUnlocked ? "上下文解锁补丁已存在，无需重复写入" : "已写入 256K 上下文解锁补丁，请重启 Antigravity 生效");
+      } else {
+        addLog("上下文解锁失败:", res.error || "未知错误");
+      }
+      return res;
+    } catch (e) {
+      addLog("上下文解锁异常:", e?.message || String(e));
+      return { ok: false, error: e?.message || String(e) };
+    }
+  }, "POST");
+  app2.api("/api/logs", async () => {
+    const daemonLines = readDaemonLogs(100);
+    const merged = daemonLines.length > 0 ? [...logs, "--- 独立后台日志 (~/.ai-gateway-bridge/daemon.log) ---", ...daemonLines] : logs;
+    return { ok: true, logs: merged };
+  }, "GET");
+  bootAiGateway();
+}
+var __agwBooted = false;
+async function bootAiGateway() {
+  if (__agwBooted) return;
+  __agwBooted = true;
+  await maybeAutoHydrateKey();
+  const existing = await probeRunningBridge(config.host, config.port);
+  if (existing && existing.running) {
+    addLog(`检测到后台常驻桥接服务已在运行 (PID ${existing.pid} · ${existing.listenUrl})`);
+    return;
+  }
+  if (config.keepRunningInBackground || isInstalled()) {
+    try {
+      await installAndStartDaemon({ host: config.host, port: config.port });
+      addLog("已自动拉起后台独立常驻服务");
+      return;
+    } catch (e) {
+      addLog("后台独立常驻启动失败，回退随插件运行:", e.message);
+    }
+  }
+  if (config.autoStart !== false) {
+    try {
+      await bridge.start();
+    } catch (e) {
+      addLog("自动启动桥接服务失败:", e.message);
+    }
+  }
+}
+
 // src/server/app.ts
 function createSidecarApp() {
   const app2 = new SidecarApp();
@@ -15907,13 +19487,14 @@ function createSidecarApp() {
   registerZentaoRoutes(app2);
   registerUpdaterRoutes(app2);
   registerServiceRoutes(app2);
+  registerAiGatewayRoutes(app2);
   return app2;
 }
 
 // src/server/index.ts
 ensureIdeWorktreeDetectionDisabled();
 var app = createSidecarApp();
-app.page("/", () => new Response(readFileSync17(join17(__dirname, "index.html"), "utf-8"), {
+app.page("/", () => new Response2(readFileSync17(join17(__dirname, "index.html"), "utf-8"), {
   contentType: "text/html; charset=utf-8",
   headers: { "Cache-Control": "no-store" }
 }));

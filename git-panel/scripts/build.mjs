@@ -73,8 +73,24 @@ await esbuild({
   },
 });
 
+console.log('[build] 3.5/4 esbuild 打包 AI 协议转换独立后台守护 daemon (agw-daemon.mjs)...');
+await esbuild({
+  entryPoints: [join(ROOT, 'src/server/ai-gateway/daemon.ts')],
+  outfile: join(sidecarOutDir, 'agw-daemon.mjs'),
+  bundle: true,
+  platform: 'node',
+  target: 'node20',
+  format: 'esm',
+  charset: 'utf8',
+  legalComments: 'none',
+  banner: {
+    js: '// Built by git-panel (AI Gateway background daemon)\n',
+  },
+});
+
 console.log('[build] 4/4 生成插件清单与静态资源，并同步写入仓库根目录产物...');
 copyFileSync(builtHtmlPath, join(sidecarOutDir, 'index.html'));
+copyFileSync(join(ROOT, 'src/server/ai-gateway/agw.html'), join(sidecarOutDir, 'agw.html'));
 const logoSrcPath = existsSync(join(ROOT, 'assets', logoFileName))
   ? join(ROOT, 'assets', logoFileName)
   : join(ROOT, 'assets/logo.svg');
@@ -139,7 +155,7 @@ const repoSidecarDir = join(ROOT, 'sidecars', sidecarDirName);
 rmSync(join(ROOT, 'sidecars'), { recursive: true, force: true });
 mkdirSync(repoSidecarDir, { recursive: true });
 copyFileSync(join(DIST_PLUGIN, 'plugin.json'), join(ROOT, 'plugin.json'));
-for (const fname of ['index.html', 'main.mjs', 'package.json', 'sidecar.json', 'webpack_worktree_preload.cjs', 'win_hide_preload.cjs']) {
+for (const fname of ['index.html', 'main.mjs', 'agw.html', 'agw-daemon.mjs', 'package.json', 'sidecar.json', 'webpack_worktree_preload.cjs', 'win_hide_preload.cjs']) {
   const fsrc = join(sidecarOutDir, fname);
   if (existsSync(fsrc)) copyFileSync(fsrc, join(repoSidecarDir, fname));
 }

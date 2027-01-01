@@ -9,6 +9,7 @@ import { registerAiRoutes } from './routes/ai.js';
 import { registerZentaoRoutes } from './routes/zentao.js';
 import { registerUpdaterRoutes } from './routes/updater.js';
 import { registerServiceRoutes } from './routes/services.js';
+import { registerAiGatewayRoutes } from './ai-gateway/routes.js';
 
 /** Builds the full route table without binding a transport (Antigravity sidecar or SevMind plugin worker). */
 export function createSidecarApp(): SidecarApp {
@@ -23,5 +24,6 @@ export function createSidecarApp(): SidecarApp {
   registerZentaoRoutes(app);
   registerUpdaterRoutes(app);
   registerServiceRoutes(app);
+  registerAiGatewayRoutes(app);
   return app;
 }

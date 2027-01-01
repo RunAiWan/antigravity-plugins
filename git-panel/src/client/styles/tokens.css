@@ -24,6 +24,13 @@
   --gb-amber: #f0a020;
   --gb-red: #d03050;
   --gb-danger: #d03050;
+  /* Diff 配色统一变量：深色模式沿用亮色文字 + 低透明度底色 */
+  --gb-diff-add-fg: #86efac;
+  --gb-diff-add-bg: rgba(24, 160, 88, 0.16);
+  --gb-diff-del-fg: #fda4af;
+  --gb-diff-del-bg: rgba(208, 48, 80, 0.16);
+  --gb-diff-hunk-fg: #7dd3fc;
+  --gb-diff-hunk-bg: rgba(56, 189, 248, 0.10);
   --gb-radius: 6px;
   --gb-radius-sm: 4px;
   --gb-ease: cubic-bezier(0.4, 0, 0.2, 1);
@@ -40,6 +47,17 @@ html.light {
   --gb-shadow-pop: 0 8px 24px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.08);
   --gb-shadow-modal: 0 18px 46px rgba(15, 23, 42, 0.22);
   --gb-mask: rgba(15, 23, 42, 0.36);
+}
+/* Antigravity 不挂 html.light，由 main.ts 根据宿主 --gb-bg 亮度自动补 gb-light 类；
+   Windows / Antigravity 浅色模式下强制使用深色 diff 文字，避免浅绿字叠浅绿底看不清。 */
+html.light,
+html.gb-light {
+  --gb-diff-add-fg: #0b6b36;
+  --gb-diff-add-bg: rgba(24, 160, 88, 0.14);
+  --gb-diff-del-fg: #a11d38;
+  --gb-diff-del-bg: rgba(208, 48, 80, 0.12);
+  --gb-diff-hunk-fg: #075985;
+  --gb-diff-hunk-bg: rgba(56, 189, 248, 0.12);
 }
 html.dark {
   color-scheme: dark;

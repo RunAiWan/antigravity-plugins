@@ -41,6 +41,7 @@ import WorktreeList from '@/components/worktrees/WorktreeList.vue';
 import CommitList from '@/components/history/CommitList.vue';
 import StashList from '@/components/history/StashList.vue';
 import ServiceList from '@/components/services/ServiceList.vue';
+import AiGatewayTab from '@/components/ai-gateway/AiGatewayTab.vue';
 import MrPanel from '@/components/mr/MrPanel.vue';
 import CompareModal from '@/components/compare/CompareModal.vue';
 import AiSettingsModal from '@/components/modals/AiSettingsModal.vue';
@@ -85,6 +86,7 @@ const tabs = computed<Array<{ id: MainTab; label: string; count?: number; dot?: 
     { id: 'stash', label: '贮藏', count: r?.stashes.length ? r.stashes.length : undefined },
     { id: 'commits', label: '日志' },
     { id: 'services', label: '服务', count: svcCount > 0 ? svcCount : undefined, dot: svcCount > 0 },
+    { id: 'aigw', label: 'AI 协议转换' },
   ];
 });
 
@@ -92,6 +94,7 @@ const searchPlaceholder = computed(() => {
   if (repoStore.tab === 'commits') return '搜索提交说明 / Hash / 作者…';
   if (repoStore.tab === 'worktrees') return '搜索工作树或分支名…';
   if (repoStore.tab === 'services') return '搜索项目名 / 会话 / 端口 / 命令…';
+  if (repoStore.tab === 'aigw') return '搜索模型…';
   return '搜索分支名…';
 });
 
@@ -280,8 +283,8 @@ onUnmounted(() => {
 
     <!-- 主仓库可折叠主体区（.hidden 由折叠动画工具管理，不用 v-show）
          对齐旧版：加载期即渲染主体壳（tabs 栏 + 搜索框），计数待首帧数据后再出现 -->
-    <div ref="mainBodyRef" class="mainrepo-body">
-        <!-- 顶部标签栏：本地 | 远程 | 工作树 | 提交 | 贮藏 | 日志 | 服务 -->
+    <div ref="mainBodyRef" class="mainrepo-body" :class="{ 'aigw-mode': repoStore.tab === 'aigw' }">
+        <!-- 顶部标签栏：本地 | 远程 | 工作树 | 提交 | 贮藏 | 日志 | 服务 | AI 协议转换 -->
         <div class="tabs-bar">
           <button
             v-for="t in tabs"
@@ -303,7 +306,7 @@ onUnmounted(() => {
         </template>
 
         <!-- 搜索框（在「提交」和「贮藏」Tab 隐藏，对齐原版；带自动清空按钮） -->
-        <div v-if="repoStore.tab !== 'changes' && repoStore.tab !== 'stash'" class="input-clear-wrap search-wrap">
+        <div v-if="repoStore.tab !== 'changes' && repoStore.tab !== 'stash' && repoStore.tab !== 'aigw'" class="input-clear-wrap search-wrap">
           <input
             v-model="repoStore.searchQuery"
             class="search-input"
@@ -321,8 +324,9 @@ onUnmounted(() => {
         </div>
 
         <!-- 主滚动列表区：空态提示只替换列表内容，不影响上方 tabs 栏（对齐旧版）；「服务」Tab 在非 Git 会话下也可用 -->
-        <main class="main-scroll">
-          <ServiceList v-if="repoStore.tab === 'services'" />
+        <main class="main-scroll" :class="{ 'aigw-mode': repoStore.tab === 'aigw' }">
+          <AiGatewayTab v-if="repoStore.tab === 'aigw'" />
+          <ServiceList v-else-if="repoStore.tab === 'services'" />
           <template v-else-if="repoStore.repo">
             <LocalBranchList v-if="repoStore.tab === 'local'" />
             <RemoteBranchList v-else-if="repoStore.tab === 'remote'" />
@@ -336,8 +340,8 @@ onUnmounted(() => {
         </main>
     </div>
 
-    <template v-if="repoStore.repo">
-      <!-- 底部停靠的子仓库独立可下拉面板 -->
+    <template v-if="repoStore.repo && repoStore.tab !== 'aigw'">
+      <!-- 底部停靠的子仓库独立可下拉面板（AI 协议转换 Tab 下隐藏） -->
       <SubmodulesDock />
     </template>
 
@@ -468,5 +472,21 @@ onUnmounted(() => {
 }
 .main-scroll > * {
   flex-shrink: 0;
+}
+.mainrepo-body.aigw-mode {
+  flex: 1 1 0;
+  min-height: 0;
+  height: auto;
+}
+.main-scroll.aigw-mode {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+  padding-right: 0;
+  gap: 0;
+}
+.main-scroll.aigw-mode > * {
+  flex-shrink: 1;
+  min-height: 0;
 }
 </style>
