@@ -340,8 +340,8 @@ onUnmounted(() => {
         </main>
     </div>
 
-    <template v-if="repoStore.repo && repoStore.tab !== 'aigw'">
-      <!-- 底部停靠的子仓库独立可下拉面板（AI 协议转换 Tab 下隐藏） -->
+    <template v-if="repoStore.repo && repoStore.tab !== 'aigw' && repoStore.tab !== 'services'">
+      <!-- 底部停靠的子仓库独立可下拉面板（AI 协议转换 / 服务 Tab 下隐藏） -->
       <SubmodulesDock />
     </template>
 

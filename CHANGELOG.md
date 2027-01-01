@@ -1,5 +1,10 @@
 # 更新日志 (Changelog)
 
+## git-panel v2.1.1 (2027-01-01)
+- 切换到「服务」Tab 时同样隐藏底部 Git 子仓库面板
+- 修复 AI 协议转换「关闭思考」对默认开启思考的模型不生效：Anthropic 桥接显式发送 thinking disabled，OpenAI/GenAI 透传发送 reasoning_effort none，Responses 透传发送 reasoning.effort none
+- 修复客户端显式传入 thinking disabled / reasoning_effort none 时 Anthropic 桥接未显式关闭思考的问题
+
 ## git-panel v2.1.0 (2027-01-01)
 - 合并 AI 协议转换面板并修复浅色 diff 配色
 - 远程安装脚本改为仅安装 git-panel，不再安装 ghostty-terminal 与独立 ai-gateway-bridge 插件

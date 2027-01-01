@@ -275,7 +275,8 @@ export function openaiToAnthropicRequest(body, modelConfig = null) {
     : ''
   let thinkingEnabled = false
   if (configuredEffort === 'off' || configuredEffort === 'none') {
-    thinkingEnabled = false
+    // Anthropic 协议省略 thinking 时，部分模型默认仍开启思考；必须显式 disabled 才真正关闭
+    out.thinking = { type: 'disabled' }
   } else if (configuredEffort && effortBudgets[configuredEffort] && maxTokens > 1024) {
     let budget = effortBudgets[configuredEffort]
     if (budget >= maxTokens) budget = Math.max(1024, Math.floor(maxTokens * 0.6))
@@ -283,6 +284,8 @@ export function openaiToAnthropicRequest(body, modelConfig = null) {
       out.thinking = { type: 'enabled', budget_tokens: budget }
       thinkingEnabled = true
     }
+  } else if (body.thinking && typeof body.thinking === 'object' && body.thinking.type === 'disabled') {
+    out.thinking = { type: 'disabled' }
   } else if (body.thinking && typeof body.thinking === 'object' && body.thinking.type === 'enabled') {
     let budget = Number(body.thinking.budget_tokens || 8192)
     if (!Number.isFinite(budget) || budget < 1024) budget = 2048
@@ -295,7 +298,9 @@ export function openaiToAnthropicRequest(body, modelConfig = null) {
     const clientEffort = ((typeof body.reasoning_effort === 'string' && body.reasoning_effort.trim())
       || (typeof body.reasoning?.effort === 'string' && body.reasoning.effort.trim())
       || '').toLowerCase()
-    if (clientEffort && clientEffort !== 'none' && clientEffort !== 'off' && effortBudgets[clientEffort] && maxTokens > 1024) {
+    if (clientEffort === 'none' || clientEffort === 'off') {
+      out.thinking = { type: 'disabled' }
+    } else if (clientEffort && effortBudgets[clientEffort] && maxTokens > 1024) {
       let budget = effortBudgets[clientEffort]
       if (budget >= maxTokens) budget = Math.max(1024, Math.floor(maxTokens * 0.6))
       if (budget < maxTokens && budget >= 1024) {
@@ -837,7 +842,8 @@ export function createBridgeManager({ getConfig, onLog = () => {}, mode = 'sidec
     if (configuredEffort) {
       const patched = { ...reqBody }
       if (configuredEffort === 'off' || configuredEffort === 'none') {
-        delete patched.reasoning_effort
+        // 直接删除 reasoning_effort 会让默认开启思考的模型继续思考；显式 none 才能真正关闭
+        patched.reasoning_effort = 'none'
         delete patched.reasoning
         delete patched.thinking
       } else if (['minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(configuredEffort)) {
@@ -969,7 +975,7 @@ export function createBridgeManager({ getConfig, onLog = () => {}, mode = 'sidec
       : ''
     if (configuredEffort) {
       if (configuredEffort === 'off' || configuredEffort === 'none') {
-        delete patched.reasoning_effort
+        patched.reasoning_effort = 'none'
         delete patched.reasoning
         delete patched.thinking
       } else if (['minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(configuredEffort)) {
@@ -1096,10 +1102,10 @@ export function createBridgeManager({ getConfig, onLog = () => {}, mode = 'sidec
             ? modelCfg.defaultEffort.trim().toLowerCase()
             : ''
           if (configuredEffort) {
+            const prevReasoning = parsed.reasoning && typeof parsed.reasoning === 'object' ? parsed.reasoning : {}
             if (configuredEffort === 'off' || configuredEffort === 'none') {
-              delete parsed.reasoning
+              parsed.reasoning = { ...prevReasoning, effort: 'none' }
             } else if (['minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(configuredEffort)) {
-              const prevReasoning = parsed.reasoning && typeof parsed.reasoning === 'object' ? parsed.reasoning : {}
               parsed.reasoning = { ...prevReasoning, effort: configuredEffort }
             }
             rawBody = Buffer.from(JSON.stringify(parsed), 'utf8')

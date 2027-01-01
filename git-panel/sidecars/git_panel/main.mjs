@@ -16817,7 +16817,7 @@ function openaiToAnthropicRequest(body, modelConfig = null) {
   const configuredEffort = typeof modelConfig?.defaultEffort === "string" ? modelConfig.defaultEffort.trim().toLowerCase() : "";
   let thinkingEnabled = false;
   if (configuredEffort === "off" || configuredEffort === "none") {
-    thinkingEnabled = false;
+    out.thinking = { type: "disabled" };
   } else if (configuredEffort && effortBudgets[configuredEffort] && maxTokens > 1024) {
     let budget = effortBudgets[configuredEffort];
     if (budget >= maxTokens) budget = Math.max(1024, Math.floor(maxTokens * 0.6));
@@ -16825,6 +16825,8 @@ function openaiToAnthropicRequest(body, modelConfig = null) {
       out.thinking = { type: "enabled", budget_tokens: budget };
       thinkingEnabled = true;
     }
+  } else if (body.thinking && typeof body.thinking === "object" && body.thinking.type === "disabled") {
+    out.thinking = { type: "disabled" };
   } else if (body.thinking && typeof body.thinking === "object" && body.thinking.type === "enabled") {
     let budget = Number(body.thinking.budget_tokens || 8192);
     if (!Number.isFinite(budget) || budget < 1024) budget = 2048;
@@ -16835,7 +16837,9 @@ function openaiToAnthropicRequest(body, modelConfig = null) {
     }
   } else {
     const clientEffort = (typeof body.reasoning_effort === "string" && body.reasoning_effort.trim() || typeof body.reasoning?.effort === "string" && body.reasoning.effort.trim() || "").toLowerCase();
-    if (clientEffort && clientEffort !== "none" && clientEffort !== "off" && effortBudgets[clientEffort] && maxTokens > 1024) {
+    if (clientEffort === "none" || clientEffort === "off") {
+      out.thinking = { type: "disabled" };
+    } else if (clientEffort && effortBudgets[clientEffort] && maxTokens > 1024) {
       let budget = effortBudgets[clientEffort];
       if (budget >= maxTokens) budget = Math.max(1024, Math.floor(maxTokens * 0.6));
       if (budget < maxTokens && budget >= 1024) {
@@ -17338,7 +17342,7 @@ function createBridgeManager({ getConfig, onLog = () => {
     if (configuredEffort) {
       const patched = { ...reqBody };
       if (configuredEffort === "off" || configuredEffort === "none") {
-        delete patched.reasoning_effort;
+        patched.reasoning_effort = "none";
         delete patched.reasoning;
         delete patched.thinking;
       } else if (["minimal", "low", "medium", "high", "xhigh", "max"].includes(configuredEffort)) {
@@ -17462,7 +17466,7 @@ function createBridgeManager({ getConfig, onLog = () => {
     const configuredEffort = typeof modelCfg?.defaultEffort === "string" ? modelCfg.defaultEffort.trim().toLowerCase() : "";
     if (configuredEffort) {
       if (configuredEffort === "off" || configuredEffort === "none") {
-        delete patched.reasoning_effort;
+        patched.reasoning_effort = "none";
         delete patched.reasoning;
         delete patched.thinking;
       } else if (["minimal", "low", "medium", "high", "xhigh", "max"].includes(configuredEffort)) {
@@ -17575,10 +17579,10 @@ function createBridgeManager({ getConfig, onLog = () => {
           const modelCfg = parsed?.model ? getConfig()?.modelConfigs?.[String(parsed.model)] : null;
           const configuredEffort = typeof modelCfg?.defaultEffort === "string" ? modelCfg.defaultEffort.trim().toLowerCase() : "";
           if (configuredEffort) {
+            const prevReasoning = parsed.reasoning && typeof parsed.reasoning === "object" ? parsed.reasoning : {};
             if (configuredEffort === "off" || configuredEffort === "none") {
-              delete parsed.reasoning;
+              parsed.reasoning = { ...prevReasoning, effort: "none" };
             } else if (["minimal", "low", "medium", "high", "xhigh", "max"].includes(configuredEffort)) {
-              const prevReasoning = parsed.reasoning && typeof parsed.reasoning === "object" ? parsed.reasoning : {};
               parsed.reasoning = { ...prevReasoning, effort: configuredEffort };
             }
             rawBody2 = Buffer.from(JSON.stringify(parsed), "utf8");
