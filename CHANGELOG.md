@@ -2,6 +2,7 @@
 
 ## git-panel v2.1.0 (2027-01-01)
 - 合并 AI 协议转换面板并修复浅色 diff 配色
+- 远程安装脚本改为仅安装 git-panel，不再安装 ghostty-terminal 与独立 ai-gateway-bridge 插件
 
 ## git-panel v2.0.48 (2026-12-31)
 - 提亮 SevMind 面板文字、边框与选中态紫色/蓝色强调色，复选框改为统一高对比度自绘样式

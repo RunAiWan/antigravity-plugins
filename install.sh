@@ -5,7 +5,7 @@ REPO="https://github.com/RunAiWan/antigravity-plugins.git"
 MIRROR="https://ghfast.top/$REPO"
 DIR="$HOME/.antigravity-plugins"
 
-if [ -f "./install.mjs" ] && [ -d "./git-branches" ]; then
+if [ -f "./install.mjs" ] && [ -d "./git-panel" ]; then
   if [ ! -t 0 ] && [ -r /dev/tty ]; then
     exec node "./install.mjs" "$@" </dev/tty
   fi

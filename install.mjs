@@ -3,12 +3,11 @@
  * Antigravity 插件一键安装 / 更新 / 卸载脚本（支持 macOS / Windows / Linux）
  *
  * 用法：
- *   node install.mjs              # 交互式选择要安装的插件（回车默认全部）
- *   node install.mjs --all        # 不询问，直接安装/更新全部插件
- *   node install.mjs --only=git-panel,ai-gateway-bridge      # 仅安装指定插件
- *   node install.mjs --skip=ghostty-terminal                 # 跳过指定插件
+ *   node install.mjs              # 安装/更新 GitFlow 工作台（git-panel）
+ *   node install.mjs --all        # 不询问，直接安装/更新 GitFlow 工作台
+ *   node install.mjs --only=git-panel                        # 仅安装指定插件（当前仅提供 git-panel）
  *   node install.mjs --symlink    # 软链接/目录联接模式（部分客户端版本可能不识别软链）
- *   node install.mjs --uninstall  # 卸载插件（同样支持 --only / --skip / --all）
+ *   node install.mjs --uninstall  # 卸载插件（同样支持 --only / --all）
  */
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -59,9 +58,7 @@ const useSymlink = args.has('--symlink');
 const isUninstall = args.has('--uninstall');
 
 const PLUGINS = [
-  { dir: 'git-panel', title: 'GitFlow 工作台', desc: '分支 / 工作树 / Diff / AI 提交说明 / 解冲突 / 一键建 MR（Vue 3 + TS）' },
-  { dir: 'ghostty-terminal', title: '悬浮终端面板', desc: '顶栏悬浮终端与多标签交互终端（macOS PTY / Windows ConPTY）' },
-  { dir: 'ai-gateway-bridge', title: 'AI 协议转换', desc: '将仅支持 Anthropic 的上游网关模型转为 GenAI / OpenAI 协议接入 AGY / CC Switch' },
+  { dir: 'git-panel', title: 'GitFlow 工作台', desc: '分支 / 工作树 / Diff / AI 提交说明 / 内置 AI 协议转换 / 解冲突 / 一键建 MR（Vue 3 + TS）' },
 ];
 const PLUGIN_ID_RE = '(git[-_]panel|git[-_]branches|ghostty[-_]terminal|ai[-_]gateway[-_]bridge)';
 
@@ -107,8 +104,13 @@ async function resolveSelection() {
   };
 
   if (argv.includes('--all') || argv.includes('--yes') || argv.includes('-y')) return PLUGINS.map(p => p.dir);
-  const only = pick(findValue('--only'));
-  if (only) return only;
+  const onlyRaw = findValue('--only');
+  if (onlyRaw) {
+    const only = pick(onlyRaw);
+    if (only) return only;
+    console.log(`⚠️  未找到插件：${onlyRaw}（当前远程仓库仅提供 git-panel）`);
+    return [];
+  }
   const skip = new Set(pick(findValue('--skip')) || []);
   if (skip.size) return PLUGINS.map(p => p.dir).filter(d => !skip.has(d));
 
@@ -417,6 +419,10 @@ console.log(`目标插件目录: ${targetRoot}\n`);
 
 const SELECTED = new Set(await resolveSelection());
 const ACTIVE_PLUGINS = PLUGINS.filter((p) => SELECTED.has(p.dir));
+if (ACTIVE_PLUGINS.length === 0) {
+  console.log('未选择任何可安装的插件，已退出。');
+  process.exit(0);
+}
 console.log(`\n本次${isUninstall ? '卸载' : '安装'}: ${ACTIVE_PLUGINS.map((p) => p.dir).join(', ')}\n`);
 
 let winRestartExe = '';
@@ -598,42 +604,6 @@ function tryAutoInstallPython3() {
 console.log('\n--- 环境依赖检查 ---');
 const hasGit = checkCmd('git');
 console.log(`${hasGit ? '✅' : '⚠️ '} Git: ${hasGit ? '已就绪' : '未检测到 git，请先安装 Git 并加入 PATH'}`);
-const needPython = SELECTED.has('ghostty-terminal');
-if (needPython) {
-  let hasPy = hasPython3();
-  if (hasPy) {
-    console.log('✅ Python 3: 已就绪（终端插件可用）');
-  } else {
-    console.log('⚠️  Python 3: 未检测到');
-    console.log('   用途说明：仅「ghostty-terminal 侧边栏内嵌终端」需要用 Python 3 调用系统 ConPTY/PTY 桥接默认终端；');
-    console.log('             「git-panel GitFlow 工作台」「ai-gateway-bridge 协议转换」与 Antigravity 自带底部终端均不依赖 Python。');
-    let shouldInstallPy = args.has('--with-python');
-    if (!shouldInstallPy && process.stdin.isTTY) {
-      const rl = createInterface({ input: process.stdin, output: process.stdout });
-      try {
-        const answer = await rl.question('   是否现在自动安装 Python 3？(y/N): ');
-        shouldInstallPy = /^y(es)?$/i.test(answer.trim());
-      } finally {
-        rl.close();
-      }
-    }
-    if (shouldInstallPy) {
-      hasPy = tryAutoInstallPython3();
-      console.log(
-        `${hasPy ? '✅' : '⚠️ '} Python 3: ${
-          hasPy
-            ? '已就绪（终端插件可用）'
-            : '自动安装未完成（请通过 Microsoft Store / python.org 手动安装 Python 3 并勾选 Add to PATH）'
-        }`
-      );
-    } else {
-      console.log('ℹ️  已跳过安装 Python 3（不影响 git-panel / ai-gateway-bridge 使用，后续需要内嵌终端时再安装即可）。');
-    }
-  }
-} else {
-  console.log('ℹ️  本次未选择 ghostty-terminal，跳过 Python 3 依赖检查。');
-}
-
 const relaunched = winRestartExe ? relaunchWinAntigravity(winRestartExe) : false;
 if (relaunched) {
   console.log('\n🎉 安装完成！已为你自动重启 Antigravity 客户端，在右侧面板即可使用。');

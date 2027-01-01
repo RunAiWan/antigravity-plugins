@@ -8,7 +8,7 @@
  *   1. Prefer incremental git pull / shallow clone into ~/.antigravity-plugins (fast, 1-2s on updates).
  *   2. Fallback to zero-dependency ZIP download only if git is unavailable or fails.
  *   3. Re-attach real console input (/dev/tty on POSIX, `< CON` via cmd.exe on Windows) when piped
- *      so install.mjs restores interactive plugin selection and Python 3 prompt.
+ *      so install.mjs restores interactive plugin selection.
  */
 
 (async () => {

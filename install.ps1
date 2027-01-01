@@ -5,7 +5,7 @@
   $mirror = "https://ghfast.top/$repo"
   $dir = Join-Path $HOME '.antigravity-plugins'
 
-  if ((Test-Path '.\install.mjs') -and (Test-Path '.\git-branches')) {
+  if ((Test-Path '.\install.mjs') -and (Test-Path '.\git-panel')) {
     & node '.\install.mjs' @args
     return
   }
