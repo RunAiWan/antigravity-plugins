@@ -701,7 +701,7 @@
     <div class="card col" style="gap:8px;" id="contextUnlockCard">
       <div class="row-between">
         <span class="title">解锁 256K 上下文上限</span>
-        <label class="agb-switch" title="解锁 Antigravity 语言服务 256K 上下文上限" id="ctxUnlockSwitchLabel">
+        <label class="agb-switch" title="解锁 Antigravity 语言服务与 agy CLI 的 256K 上下文上限" id="ctxUnlockSwitchLabel">
           <input id="ctxUnlockSwitch" type="checkbox" disabled />
           <span class="agb-switch-track"></span>
           <span class="agb-switch-thumb"></span>
@@ -1100,18 +1100,30 @@
       stateText.textContent = '';
       return;
     }
+    const targets = Array.isArray(cu.targets) ? cu.targets : [];
     if (cu.unlocked) {
       sw.checked = true;
       sw.disabled = true;
       stateText.textContent = '已解锁';
       hint.textContent = cu.needsRestart
-        ? '已解锁：请重启 Antigravity 后生效（完全退出并重新打开一次即可）。'
-        : '已解锁：语言服务上下文上限已解除，按模型配置的 maxTokens 计算。';
+        ? '已解锁（Antigravity 语言服务 + agy CLI）：请重启 Antigravity 后生效（完全退出并重新打开一次即可；agy CLI 新命令直接生效）。'
+        : '已解锁：Antigravity 语言服务与 agy CLI 上下文上限已解除，按模型配置的 maxTokens 计算。';
     } else {
       sw.checked = false;
       sw.disabled = state.contextUnlockBusy;
-      stateText.textContent = state.contextUnlockBusy ? '正在解锁...' : '未解锁';
-      hint.textContent = '打开开关会修改 Antigravity 语言服务并自动重签名，需要重启 Antigravity 后生效。';
+      const lockedNames = targets.filter(t => t.supported && !t.unlocked).map(t => t.name);
+      if (state.contextUnlockBusy) {
+        stateText.textContent = '正在解锁...';
+        hint.textContent = '正在写入解锁补丁并重签名，请稍候...';
+      } else if (lockedNames.length > 0) {
+        const desktopLocked = targets.some(t => t.key === 'desktop' && !t.unlocked);
+        stateText.textContent = lockedNames.length === targets.length ? '未解锁' : `${lockedNames.join(' / ')} 未解锁`;
+        hint.textContent = `未解锁：${lockedNames.join('、')} 尚未解除 256K 上限；打开开关即可补全`
+          + (desktopLocked ? '（Antigravity 语言服务需重启 Antigravity 生效，agy CLI 新命令直接生效）。' : '（agy CLI 新命令直接生效）。');
+      } else {
+        stateText.textContent = '未解锁';
+        hint.textContent = '打开开关会修改 Antigravity 语言服务（及已安装的 agy CLI）并自动重签名，需要重启 Antigravity 后生效。';
+      }
     }
   }
 
@@ -1647,9 +1659,9 @@
       if (!res.ok) throw new Error(res.error || '解锁失败');
       state.contextUnlock = res.status || await api('/api/context-unlock/status');
       if (res.alreadyUnlocked) {
-        showToast('语言服务已解锁，无需重复操作');
+        showToast('Antigravity 语言服务与 agy CLI 均已解锁，无需重复操作');
       } else {
-        showToast('已解锁，请重启 Antigravity 后生效');
+        showToast('已解锁，请重启 Antigravity 后生效（agy CLI 新命令直接生效）');
       }
     } catch (err) {
       showToast(err.message, 'err');

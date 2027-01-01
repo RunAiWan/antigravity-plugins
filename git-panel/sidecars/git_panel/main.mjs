@@ -18427,7 +18427,7 @@ var FUNC_CHECKPOINT = "utils.GetCheckpointConfig";
 var FUNC_SELECT_EXP_KEY = "config.selectCheckpointExperimentKey";
 var FUNC_APPLY_EXP_OVERRIDE = "config.applyCheckpointExperimentOverride";
 var FUNC_APPLY_FP_OVERRIDE = "config.applyFeatureProviderCheckpointOverrideConfig";
-var statusCache = null;
+var statusCache = /* @__PURE__ */ new Map();
 var versionCache = null;
 function log(msg) {
   const line = `[${(/* @__PURE__ */ new Date()).toISOString()}] ${msg}`;
@@ -18453,6 +18453,13 @@ function sha256File(filePath) {
     fs3.closeSync(fd);
   }
   return hash.digest("hex");
+}
+function readState() {
+  try {
+    return JSON.parse(fs3.readFileSync(STATE_FILE, "utf8"));
+  } catch {
+    return {};
+  }
 }
 function writeState(state) {
   fs3.mkdirSync(STATE_DIR, { recursive: true });
@@ -18633,23 +18640,47 @@ function inspectBinary(buf) {
   }
   return { ok: true, gate3a, gate3b: matches[0] };
 }
-function getContextUnlockStatus(opts = {}) {
-  const targetPath = opts.targetPath || DEFAULT_TARGET;
+function resolveAgyCliPath() {
+  if (process.platform !== "darwin") return null;
+  const home = os3.homedir();
+  const candidates = [
+    path3.join(home, ".gemini", "bin", "agy"),
+    "/usr/local/bin/agy",
+    "/opt/homebrew/bin/agy"
+  ];
+  for (const p of candidates) {
+    try {
+      if (fs3.existsSync(p)) return p;
+    } catch {
+    }
+  }
+  return null;
+}
+function getUnlockTargets(opts = {}) {
+  if (opts.targetPath) return [{ key: "target", name: "目标二进制", targetPath: opts.targetPath }];
+  const list = [{ key: "desktop", name: "Antigravity 语言服务", targetPath: DEFAULT_TARGET }];
+  const cli = resolveAgyCliPath();
+  if (cli) list.push({ key: "agy-cli", name: "agy CLI", targetPath: cli });
+  return list;
+}
+function inspectSingleTarget(targetPath) {
   const platformSupported = process.platform === "darwin" && process.arch === "arm64";
   if (!platformSupported) {
     return {
       supported: false,
       unlocked: false,
+      partial: false,
       needsRestart: false,
       runningUnlocked: false,
       targetPath,
-      reason: "仅支持 macOS arm64 的 Antigravity 桌面端解锁"
+      reason: "仅支持 macOS arm64 的 Antigravity 语言服务 / agy CLI 解锁"
     };
   }
   if (!fs3.existsSync(targetPath)) {
     return {
       supported: false,
       unlocked: false,
+      partial: false,
       needsRestart: false,
       runningUnlocked: false,
       targetPath,
@@ -18660,16 +18691,17 @@ function getContextUnlockStatus(opts = {}) {
   try {
     stat = fs3.statSync(targetPath);
   } catch (e) {
-    return { supported: false, unlocked: false, needsRestart: false, runningUnlocked: false, targetPath, reason: e.message };
+    return { supported: false, unlocked: false, partial: false, needsRestart: false, runningUnlocked: false, targetPath, reason: e.message };
   }
-  if (statusCache && statusCache.targetPath === targetPath && statusCache.mtimeMs === stat.mtimeMs && statusCache.size === stat.size) {
-    return { ...statusCache.result, ...computeRuntimeFlags(statusCache.result, targetPath, stat.mtimeMs) };
+  const cached = statusCache.get(targetPath);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return { ...cached.result, ...computeRuntimeFlags(cached.result, targetPath, stat.mtimeMs) };
   }
   let buf;
   try {
     buf = fs3.readFileSync(targetPath);
   } catch (e) {
-    return { supported: false, unlocked: false, needsRestart: false, runningUnlocked: false, targetPath, reason: e.message };
+    return { supported: false, unlocked: false, partial: false, needsRestart: false, runningUnlocked: false, targetPath, reason: e.message };
   }
   const inspected = inspectBinary(buf);
   const version = getAntigravityVersion();
@@ -18677,13 +18709,14 @@ function getContextUnlockStatus(opts = {}) {
     const result2 = {
       supported: false,
       unlocked: false,
+      partial: false,
       needsRestart: false,
       runningUnlocked: false,
       targetPath,
       version,
       reason: inspected.reason
     };
-    statusCache = { targetPath, mtimeMs: stat.mtimeMs, size: stat.size, result: result2 };
+    statusCache.set(targetPath, { mtimeMs: stat.mtimeMs, size: stat.size, result: result2 });
     return result2;
   }
   const unlocked = inspected.gate3a.state === "patched" && inspected.gate3b.state === "patched";
@@ -18697,12 +18730,63 @@ function getContextUnlockStatus(opts = {}) {
     targetPath,
     version,
     sha256: sha256File(targetPath),
-    reason: partial ? "检测到半补丁状态，请先恢复原版 language_server 再重新解锁" : null,
+    reason: partial ? "检测到半补丁状态，请先恢复原版二进制再重新解锁" : null,
     gate3a: { state: inspected.gate3a.state, offset: inspected.gate3a.offset },
     gate3b: { state: inspected.gate3b.state, offset: inspected.gate3b.offset, fnName: inspected.gate3b.fnName }
   };
-  statusCache = { targetPath, mtimeMs: stat.mtimeMs, size: stat.size, result };
+  statusCache.set(targetPath, { mtimeMs: stat.mtimeMs, size: stat.size, result });
   return { ...result, ...computeRuntimeFlags(result, targetPath, stat.mtimeMs) };
+}
+function getContextUnlockStatus(opts = {}) {
+  const platformSupported = process.platform === "darwin" && process.arch === "arm64";
+  const defs = getUnlockTargets(opts);
+  const targets = defs.map((t) => {
+    const info = inspectSingleTarget(t.targetPath);
+    return {
+      key: t.key,
+      name: t.name,
+      targetPath: t.targetPath,
+      supported: info.supported,
+      unlocked: Boolean(info.unlocked),
+      partial: Boolean(info.partial),
+      needsRestart: Boolean(info.needsRestart),
+      runningUnlocked: Boolean(info.runningUnlocked),
+      version: info.version || null,
+      sha256: info.sha256 || null,
+      reason: info.reason || null,
+      gate3a: info.gate3a || null,
+      gate3b: info.gate3b || null
+    };
+  });
+  const primary = targets[0] || { targetPath: DEFAULT_TARGET, version: null, sha256: null };
+  const allSupported = platformSupported && targets.length > 0 && targets.every((t) => t.supported);
+  let supported = allSupported;
+  let reason = null;
+  if (!platformSupported) {
+    supported = false;
+    reason = "仅支持 macOS arm64 的 Antigravity 语言服务 / agy CLI 解锁";
+  } else if (!allSupported) {
+    reason = targets.find((t) => !t.supported && t.reason)?.reason || "无法识别目标二进制";
+    const primaryOk = primary && primary.supported;
+    supported = Boolean(primaryOk);
+  }
+  const unlocked = targets.length > 0 && targets.every((t) => t.unlocked);
+  const partial = targets.some((t) => t.partial);
+  const needsRestart = targets.some((t) => t.needsRestart);
+  const runningUnlocked = targets.some((t) => t.runningUnlocked);
+  if (partial) reason = "检测到半补丁状态，请先恢复原版二进制后再重新解锁";
+  return {
+    supported,
+    unlocked,
+    partial,
+    needsRestart,
+    runningUnlocked,
+    targetPath: primary.targetPath,
+    version: primary.version || getAntigravityVersion(),
+    sha256: primary.sha256 || null,
+    reason,
+    targets
+  };
 }
 function computeRuntimeFlags(result, targetPath, fileMtimeMs) {
   if (!result.supported || !result.unlocked) return { needsRestart: false, runningUnlocked: false };
@@ -18717,32 +18801,24 @@ function computeRuntimeFlags(result, targetPath, fileMtimeMs) {
   }
   return { needsRestart, runningUnlocked };
 }
-async function applyContextUnlock(opts = {}) {
-  const targetPath = opts.targetPath || DEFAULT_TARGET;
-  const platformSupported = process.platform === "darwin" && process.arch === "arm64";
-  if (!platformSupported) {
-    return { ok: false, error: "仅支持 macOS arm64 的 Antigravity 桌面端解锁" };
-  }
-  if (!fs3.existsSync(targetPath)) {
-    return { ok: false, error: `未找到目标文件: ${targetPath}` };
-  }
+function applySingleTarget(targetPath, targetName) {
   const buf = fs3.readFileSync(targetPath);
   const inspected = inspectBinary(buf);
   if (!inspected.ok) {
-    return { ok: false, error: inspected.reason || "无法识别目标二进制" };
+    return { ok: false, targetPath, error: inspected.reason || "无法识别目标二进制" };
   }
   const gate3a = inspected.gate3a;
   const gate3b = inspected.gate3b;
   if (gate3a.state === "patched" && gate3b.state === "patched") {
-    statusCache = null;
-    return { ok: true, alreadyUnlocked: true, status: getContextUnlockStatus({ targetPath }) };
+    return { ok: true, alreadyUnlocked: true, targetPath, name: targetName };
   }
   if (gate3a.state !== "orig" || gate3b.state !== "orig") {
-    return { ok: false, error: "检测到半补丁状态，请先还原原版 language_server 再重新解锁" };
+    return { ok: false, targetPath, error: "检测到半补丁状态，请先还原原版二进制再重新解锁" };
   }
   const currentSha = sha256File(targetPath);
+  const base = path3.basename(targetPath);
   fs3.mkdirSync(BACKUP_DIR, { recursive: true });
-  const backupPath = path3.join(BACKUP_DIR, `language_server_${currentSha.slice(0, 12)}.orig`);
+  const backupPath = path3.join(BACKUP_DIR, `${base}_${currentSha.slice(0, 12)}.orig`);
   if (!fs3.existsSync(backupPath)) {
     fs3.copyFileSync(targetPath, backupPath);
     const backupSha = sha256File(backupPath);
@@ -18751,11 +18827,11 @@ async function applyContextUnlock(opts = {}) {
         fs3.unlinkSync(backupPath);
       } catch {
       }
-      return { ok: false, error: "原版备份哈希校验不一致，已中止" };
+      return { ok: false, targetPath, error: "原版备份哈希校验不一致，已中止" };
     }
   }
   const version = getAntigravityVersion();
-  fs3.writeFileSync(path3.join(BACKUP_DIR, `language_server_${currentSha.slice(0, 12)}.json`), JSON.stringify({
+  fs3.writeFileSync(path3.join(BACKUP_DIR, `${base}_${currentSha.slice(0, 12)}.json`), JSON.stringify({
     targetPath,
     version,
     origSha256: currentSha,
@@ -18772,13 +18848,13 @@ async function applyContextUnlock(opts = {}) {
       codesignBin: "/usr/bin/codesign"
     });
   } catch (e) {
-    return { ok: false, error: `写入或重签名失败: ${e && e.message ? e.message : e}` };
+    return { ok: false, targetPath, error: `写入或重签名失败: ${e && e.message ? e.message : e}` };
   }
   const verifyBuf = fs3.readFileSync(targetPath);
   const verify3a = verifyBuf.subarray(gate3a.offset, gate3a.offset + 24).equals(PATCH_256K_ARM64);
   const verify3b = verifyBuf.readUInt32LE(gate3b.offset) === 3573751839;
   if (!verify3a || !verify3b) {
-    return { ok: false, error: "补丁写入后校验不通过" };
+    return { ok: false, targetPath, error: "补丁写入后校验不通过" };
   }
   const afterSha = sha256File(targetPath);
   const newState = {
@@ -18795,13 +18871,52 @@ async function applyContextUnlock(opts = {}) {
     gate3a: { offset: gate3a.offset, state: "patched" },
     gate3b: { offset: gate3b.offset, state: "patched", fnName: gate3b.fnName }
   };
-  writeState(newState);
-  statusCache = null;
-  log(`解锁补丁已写入: version=${version || "?"} origSha=${currentSha.slice(0, 12)} newSha=${afterSha.slice(0, 12)} sig=${writeRes.signatureMode || "?"} ent=${writeRes.entitlementsPreserved ? "yes" : "no"}`);
+  const prevState = readState();
+  const nextState = { targets: { ...prevState.targets || {} } };
+  nextState.targets[targetPath] = newState;
+  writeState(nextState);
+  statusCache.delete(targetPath);
+  log(`解锁补丁已写入(${base}): version=${version || "?"} origSha=${currentSha.slice(0, 12)} newSha=${afterSha.slice(0, 12)} sig=${writeRes.signatureMode || "?"} ent=${writeRes.entitlementsPreserved ? "yes" : "no"}`);
+  return { ok: true, alreadyUnlocked: false, targetPath, name: targetName };
+}
+async function applyContextUnlock(opts = {}) {
+  const platformSupported = process.platform === "darwin" && process.arch === "arm64";
+  if (!platformSupported) {
+    return { ok: false, error: "仅支持 macOS arm64 的 Antigravity 语言服务 / agy CLI 解锁" };
+  }
+  const defs = getUnlockTargets(opts);
+  const results = [];
+  const errors = [];
+  let anyPatched = false;
+  for (const t of defs) {
+    if (t.key === "desktop" && !fs3.existsSync(t.targetPath)) {
+      results.push({ ok: false, targetPath: t.targetPath, name: t.name, error: `未找到目标文件: ${t.targetPath}` });
+      errors.push(`${t.name}: 未找到目标文件`);
+      continue;
+    }
+    if (t.key === "agy-cli" && !fs3.existsSync(t.targetPath)) {
+      results.push({ ok: true, skipped: true, targetPath: t.targetPath, name: t.name });
+      continue;
+    }
+    try {
+      const r = applySingleTarget(t.targetPath, t.name);
+      results.push(r);
+      if (!r.ok) errors.push(`${t.name}: ${r.error || "未知错误"}`);
+      else if (!r.alreadyUnlocked) anyPatched = true;
+    } catch (e) {
+      const r = { ok: false, targetPath: t.targetPath, name: t.name, error: e && e.message ? e.message : String(e) };
+      results.push(r);
+      errors.push(`${t.name}: ${r.error}`);
+    }
+  }
+  const allOk = errors.length === 0;
+  const statusOpts = opts.targetPath ? { targetPath: opts.targetPath } : {};
   return {
-    ok: true,
-    alreadyUnlocked: false,
-    status: getContextUnlockStatus({ targetPath })
+    ok: allOk,
+    alreadyUnlocked: allOk && !anyPatched,
+    error: allOk ? void 0 : errors.join("；"),
+    results,
+    status: getContextUnlockStatus(statusOpts)
   };
 }
 
@@ -19433,7 +19548,7 @@ function registerAiGatewayRoutes(app2) {
     try {
       const res = await applyContextUnlock();
       if (res.ok) {
-        addLog(res.alreadyUnlocked ? "上下文解锁补丁已存在，无需重复写入" : "已写入 256K 上下文解锁补丁，请重启 Antigravity 生效");
+        addLog(res.alreadyUnlocked ? "上下文解锁补丁已存在（Antigravity 语言服务 + agy CLI），无需重复写入" : "已写入 256K 上下文解锁补丁（Antigravity 语言服务 / agy CLI），请重启 Antigravity 生效");
       } else {
         addLog("上下文解锁失败:", res.error || "未知错误");
       }

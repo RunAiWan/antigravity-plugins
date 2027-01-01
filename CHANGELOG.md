@@ -1,5 +1,9 @@
 # 更新日志 (Changelog)
 
+## git-panel v2.1.2 (2027-01-01)
+- 256K 上下文解锁扩展到 agy CLI：开关同时解锁 Antigravity 语言服务与 `~/.gemini/bin/agy`，状态分目标展示，任一方未解锁时开关保持可操作
+- agy CLI 解锁后新执行的命令行进程直接生效，无需重启 Antigravity（桌面语言服务仍需重启一次）
+
 ## git-panel v2.1.1 (2027-01-01)
 - 切换到「服务」Tab 时同样隐藏底部 Git 子仓库面板
 - 修复 AI 协议转换「关闭思考」对默认开启思考的模型不生效：Anthropic 桥接显式发送 thinking disabled，OpenAI/GenAI 透传发送 reasoning_effort none，Responses 透传发送 reasoning.effort none

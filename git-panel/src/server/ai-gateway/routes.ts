@@ -383,7 +383,7 @@ app.api('/api/context-unlock/apply', async () => {
   try {
     const res = await applyContextUnlock()
     if (res.ok) {
-      addLog(res.alreadyUnlocked ? '上下文解锁补丁已存在，无需重复写入' : '已写入 256K 上下文解锁补丁，请重启 Antigravity 生效')
+      addLog(res.alreadyUnlocked ? '上下文解锁补丁已存在（Antigravity 语言服务 + agy CLI），无需重复写入' : '已写入 256K 上下文解锁补丁（Antigravity 语言服务 / agy CLI），请重启 Antigravity 生效')
     } else {
       addLog('上下文解锁失败:', res.error || '未知错误')
     }
