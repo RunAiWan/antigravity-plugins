@@ -37,6 +37,7 @@ const activeQuery = computed(() => (props.searchQuery !== undefined ? props.sear
 const pendingKey = (name: string) => (props.isSubmodule ? `${activeWorkspace.value}:${name}` : name);
 
 const busyBranch = ref('');
+const switchingPath = ref('');
 const busyAction = ref('');
 const PROTECTED = new Set(['master', 'main', 'uat', 'test', 'demo', 'stage', 'pre_prod']);
 
@@ -178,11 +179,21 @@ async function runMenuAsync(key: string, requireConfirm: boolean, fn: () => Prom
   }
 }
 
+async function switchToWorktree(b: LocalBranchItem): Promise<void> {
+  if (!b.worktreePath || switchingPath.value) return;
+  switchingPath.value = b.worktreePath;
+  try {
+    await openWorktreeSession(b.worktreePath, b.name, false);
+  } finally {
+    if (switchingPath.value === b.worktreePath) switchingPath.value = '';
+  }
+}
+
 async function checkoutBranch(b: LocalBranchItem): Promise<void> {
   const ws = activeWorkspace.value;
-  if (!ws || b.isCurrent || busyBranch.value) return;
+  if (!ws || b.isCurrent || busyBranch.value || switchingPath.value) return;
   if (!props.isSubmodule && b.worktreePath) {
-    await openWorktreeSession(b.worktreePath, b.name, false);
+    await switchToWorktree(b);
     return;
   }
   busyBranch.value = b.name;
@@ -440,10 +451,12 @@ onUnmounted(() => {
         <template v-else-if="!isSubmodule && b.worktreePath">
           <button
             class="btn btn-sm btn-primary"
+            :class="{ 'is-loading': switchingPath === b.worktreePath }"
+            :disabled="Boolean(switchingPath)"
             data-tip="切入该分支所在的工作树及对应会话窗口"
-            @click="openWorktreeSession(b.worktreePath!, b.name, false)"
+            @click="switchToWorktree(b)"
           >
-            切入
+            {{ switchingPath === b.worktreePath ? '切入中…' : '切入' }}
           </button>
           <NewSessionButton
             :worktree-path="b.worktreePath"

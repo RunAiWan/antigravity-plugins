@@ -186,19 +186,32 @@ async function handleWindowFocus(): Promise<void> {
 
 let lastFrameShown = false;
 let frameShownTimer: number | null = null;
+let lastForceResyncAt = 0;
 function checkFrameShownAndRefresh(): void {
   const shown = isFrameVisibleForPolling();
   const wasShown = lastFrameShown;
   lastFrameShown = shown;
-  if (!shown || wasShown) return;
+  if (!shown) {
+    // 隐藏时取消尚未执行的刷新，避免快速显示/隐藏后在隐藏 iframe 上发多余请求
+    if (frameShownTimer !== null) {
+      window.clearTimeout(frameShownTimer);
+      frameShownTimer = null;
+    }
+    return;
+  }
+  if (wasShown) return;
   if (frameShownTimer !== null) window.clearTimeout(frameShownTimer);
   frameShownTimer = window.setTimeout(() => {
     frameShownTimer = null;
-    // 缓存的会话 iframe 从隐藏态重新显示：向宿主确认当前工作区并强制刷新一次，避免停留在旧分支
-    resyncWorkspaceFromHost({ forceRefresh: true }).catch(() => {});
+    if (!isFrameVisibleForPolling()) return;
+    const now = Date.now();
+    const forceRefresh = now - lastForceResyncAt >= 300;
+    if (forceRefresh) lastForceResyncAt = now;
+    // 缓存的会话 iframe 从隐藏态重新显示：向宿主确认当前工作区并按需强制刷新一次，避免停留在旧分支
+    resyncWorkspaceFromHost({ forceRefresh }).catch(() => {});
     syncConflictFinishEvents();
     if (Date.now() - servicesStore.lastLoadedAt >= 2500) loadServices(true);
-  }, 60);
+  }, 90);
 }
 
 let disposeConflictSyncListener: (() => void) | null = null;

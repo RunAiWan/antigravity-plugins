@@ -20,6 +20,7 @@ import NewSessionButton from '@/components/common/NewSessionButton.vue';
 const PROTECTED_BRANCHES = new Set(['master', 'main', 'uat', 'test', 'demo', 'stage', 'pre_prod']);
 
 const busyPath = ref('');
+const switchingPath = ref('');
 const cleaningMerged = ref(false);
 const pruning = ref(false);
 
@@ -223,6 +224,16 @@ async function handleMoreButtonClick(wt: WorktreeItem, ev: MouseEvent): Promise<
       opacity: '1',
       pointerEvents: 'auto',
     };
+  }
+}
+
+async function switchToWorktree(wt: WorktreeItem): Promise<void> {
+  if (!wt?.path || switchingPath.value) return;
+  switchingPath.value = wt.path;
+  try {
+    await openWorktreeSession(wt.path, wt.branch || '', false);
+  } finally {
+    if (switchingPath.value === wt.path) switchingPath.value = '';
   }
 }
 
@@ -657,11 +668,12 @@ onUnmounted(() => {
             <button
               v-if="!wt.isActive && wt.exists"
               class="btn btn-sm btn-primary"
-              :disabled="busyPath === wt.path"
+              :class="{ 'is-loading': switchingPath === wt.path }"
+              :disabled="Boolean(switchingPath) || busyPath === wt.path"
               data-tip="切入此工作树并自动切换/创建对应会话窗口"
-              @click="openWorktreeSession(wt.path, wt.branch || '', false)"
+              @click="switchToWorktree(wt)"
             >
-              切入
+              {{ switchingPath === wt.path ? '切入中…' : '切入' }}
             </button>
             <NewSessionButton
               v-if="wt.exists"
