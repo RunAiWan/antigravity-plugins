@@ -259,7 +259,7 @@ export async function loadState(silent = false, fast = false, refreshBugs = fals
   await task;
 }
 
-export function syncFromHostWorkspaces(uris: string[]): void {
+export function syncFromHostWorkspaces(uris: string[], opts: { forceRefresh?: boolean } = {}): void {
   const cleaned = (uris || []).map((u) => String(u || '').trim()).filter(Boolean);
   repoStore.workspaces = cleaned;
   const primary = cleaned[0] || '';
@@ -283,6 +283,11 @@ export function syncFromHostWorkspaces(uris: string[]): void {
       repoStore.repo = null;
       repoStore.error = '';
     }
+    loadState(false);
+    return;
+  }
+  if (opts.forceRefresh || (!repoStore.repo && !repoStore.loading)) {
+    repoStore.etag = '';
     loadState(false);
   }
 }
@@ -342,6 +347,11 @@ export async function openWorktreeSession(
       if (repoStore.tab === 'worktrees') markPendingTab('worktrees');
       if (res.conversationId !== window.sidecar.conversationId || forceNew) {
         window.sidecar.ui.toggleConversation(res.conversationId);
+      } else if (!samePath(wtPath, repoStore.activeWorkspace)) {
+        // 宿主未切换 iframe（同一会话 ID）时，至少确保当前面板数据与目标工作区一致
+        repoStore.activeWorkspace = wtPath;
+        repoStore.etag = '';
+        await loadState(false);
       }
       resetMainScrollTop();
       showToast(res.message || '已切换会话窗口', 'ok');
@@ -650,11 +660,20 @@ export function stopRepoPolling(): void {
     pollTimer = null;
   }
 }
+export function isFrameVisibleForPolling(): boolean {
+  if (typeof document === 'undefined') return false;
+  const de = document.documentElement;
+  // Antigravity 会把未激活会话的 sidecar iframe 以 0×0 + visibility:hidden 缓存，
+  // 此时 document.visibilityState 仍为 visible；直接跳过，等切回显示时再主动刷新。
+  if (de && (de.clientWidth === 0 || de.clientHeight === 0)) return false;
+  return document.visibilityState === 'visible';
+}
+
 export function startRepoPolling(onTick?: () => void): void {
   if (pollTimer !== null) return;
   const interval = isWinPlatform(repoStore.repo?.platform) ? 10000 : 3000;
   pollTimer = window.setInterval(() => {
-    if (document.visibilityState === 'visible') {
+    if (isFrameVisibleForPolling()) {
       loadState(true);
       onTick?.();
     }

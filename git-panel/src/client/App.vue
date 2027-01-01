@@ -10,6 +10,7 @@ import {
   loadInstalledIdes,
   checkPluginUpdate,
   startRepoPolling,
+  isFrameVisibleForPolling,
   openFileInIdeOrPane,
   resetMainScrollTop,
 } from '@/stores/repo';
@@ -135,9 +136,43 @@ function handleWindowMessage(event: MessageEvent): void {
   }
 }
 
-function handleWindowFocus(): void {
+async function resyncWorkspaceFromHost(opts: { forceRefresh?: boolean } = {}): Promise<boolean> {
+  let uris: string[] | null = null;
+  try {
+    const sc: any = (window as any).sidecar;
+    if (sc && typeof sc.getWorkspaceUris === 'function') {
+      uris = await sc.getWorkspaceUris();
+    } else if (Array.isArray(sc?.workspaceUris)) {
+      uris = sc.workspaceUris;
+    }
+  } catch {}
+  const prev = repoStore.activeWorkspace || '';
+  if (!Array.isArray(uris) || uris.length === 0) {
+    if (opts.forceRefresh && prev) {
+      repoStore.etag = '';
+      loadState(false);
+    }
+    return false;
+  }
+  const primary = String(uris[0] || '').trim();
+  const isSub = (repoStore.repo?.submodules || []).some((s) => samePath(s.path, prev));
+  if (isSub && prev && primary && !samePath(prev, primary)) {
+    // 用户正在查看子仓库视图：不要被宿主主工作区覆盖，仅按需刷新当前子仓库状态
+    if (opts.forceRefresh) {
+      repoStore.etag = '';
+      loadState(false);
+    }
+    return false;
+  }
+  const changed = Boolean(prev && primary && !samePath(prev, primary));
+  syncFromHostWorkspaces(uris, { forceRefresh: opts.forceRefresh });
+  return changed;
+}
+
+async function handleWindowFocus(): Promise<void> {
   // 切回主会话窗口时立刻同步服务端解冲突进度/终态（纯内存接口 <1ms，不受 12~20s 节流限制）
   syncConflictFinishEvents();
+  await resyncWorkspaceFromHost();
   if (Date.now() - repoStore.lastLoadAt >= 2000) {
     loadState(true);
     if (mrStore.conflictEnvs.length && repoStore.showMrPanel) {
@@ -147,6 +182,23 @@ function handleWindowFocus(): void {
   if (Date.now() - servicesStore.lastLoadedAt >= 2500) {
     loadServices(true);
   }
+}
+
+let lastFrameShown = false;
+let frameShownTimer: number | null = null;
+function checkFrameShownAndRefresh(): void {
+  const shown = isFrameVisibleForPolling();
+  const wasShown = lastFrameShown;
+  lastFrameShown = shown;
+  if (!shown || wasShown) return;
+  if (frameShownTimer !== null) window.clearTimeout(frameShownTimer);
+  frameShownTimer = window.setTimeout(() => {
+    frameShownTimer = null;
+    // 缓存的会话 iframe 从隐藏态重新显示：向宿主确认当前工作区并强制刷新一次，避免停留在旧分支
+    resyncWorkspaceFromHost({ forceRefresh: true }).catch(() => {});
+    syncConflictFinishEvents();
+    if (Date.now() - servicesStore.lastLoadedAt >= 2500) loadServices(true);
+  }, 60);
 }
 
 let disposeConflictSyncListener: (() => void) | null = null;
@@ -171,6 +223,8 @@ watch(
 onMounted(async () => {
   window.addEventListener('message', handleWindowMessage);
   window.addEventListener('focus', handleWindowFocus);
+  window.addEventListener('resize', checkFrameShownAndRefresh);
+  lastFrameShown = isFrameVisibleForPolling();
   disposeConflictSyncListener = initConflictSyncListener();
   initCustomSelectPopups();
   initGlobalTooltip();
@@ -233,15 +287,16 @@ onMounted(async () => {
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
-      // 切回可见时零延迟拉取解冲突推送进度/终态，第一时间刷新 MR 面板
+      // 切回可见时零延迟拉取解冲突推送进度/终态，并重新向宿主确认工作区（避免缓存 iframe 停留在旧分支）
       syncConflictFinishEvents();
-      const primary = repoStore.workspaces[0] || '';
-      const isSub = (repoStore.repo?.submodules || []).some((s) => samePath(s.path, repoStore.activeWorkspace));
-      if (primary && !isSub && !samePath(primary, repoStore.activeWorkspace)) {
-        syncFromHostWorkspaces(repoStore.workspaces);
-      } else if (Date.now() - repoStore.lastLoadAt >= 2000) {
-        loadState(true);
-      }
+      checkFrameShownAndRefresh();
+      resyncWorkspaceFromHost().then(() => {
+        if (Date.now() - repoStore.lastLoadAt >= 2000) loadState(true);
+      }).catch(() => {
+        if (Date.now() - repoStore.lastLoadAt >= 2000) loadState(true);
+      });
+    } else {
+      lastFrameShown = false;
     }
   });
 });
@@ -249,6 +304,8 @@ onMounted(async () => {
 onUnmounted(() => {
   window.removeEventListener('message', handleWindowMessage);
   window.removeEventListener('focus', handleWindowFocus);
+  window.removeEventListener('resize', checkFrameShownAndRefresh);
+  if (frameShownTimer !== null) { window.clearTimeout(frameShownTimer); frameShownTimer = null; }
   disposeConflictSyncListener?.();
   disposeConflictSyncListener = null;
   stopServicesPolling();

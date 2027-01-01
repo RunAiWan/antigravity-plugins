@@ -1,5 +1,9 @@
 # 更新日志 (Changelog)
 
+## git-panel v2.1.3 (2027-01-01)
+- 修复会话栏切换分支会话 / 点击「切入」时 git 面板有时刷新、有时不刷新的问题：隐藏的缓存 iframe 暂停轮询，切回显示（0×0 → 实际尺寸）或窗口聚焦/可见时重新向宿主获取当前工作区并强制刷新一次
+- 修复 visibilitychange / focus 兜底逻辑使用过期 `repoStore.workspaces` 而非宿主实时 `workspaceUris` 的问题；同会话切入时补全工作区状态同步
+
 ## git-panel v2.1.2 (2027-01-01)
 - 256K 上下文解锁扩展到 agy CLI：开关同时解锁 Antigravity 语言服务与 `~/.gemini/bin/agy`，状态分目标展示，任一方未解锁时开关保持可操作
 - agy CLI 解锁后新执行的命令行进程直接生效，无需重启 Antigravity（桌面语言服务仍需重启一次）
